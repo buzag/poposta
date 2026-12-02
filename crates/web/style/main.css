@@ -465,6 +465,12 @@ main.admin { background: var(--admin-page); min-height: 100dvh; }
 .thread-toolbar > div:last-child [data-tip]:hover::after, .top-actions [data-tip]:hover::after,
 .msg-actions [data-tip]:hover::after, .row-end [data-tip]:hover::after, .head-actions [data-tip]:hover::after,
 .domain-head [data-tip]:hover::after, .pager [data-tip]:hover::after { left: auto; right: 0; transform: none; }
+/* Scrollable tables clip in both directions (overflow-x: auto implies
+   overflow-y: auto): a tooltip under the last row made a scrollbar appear,
+   which moved the row away from the mouse and made the table blink. Open
+   them upwards (into the header row at worst), leftwards in the last column. */
+.table-wrap [data-tip]:hover::after { top: auto; bottom: calc(100% + 6px); left: 0; transform: none; }
+.table-wrap td:last-child [data-tip]:hover::after { left: auto; right: 0; }
 /* Safety net: nothing inside the app may widen the page sideways. */
 .shell > main { overflow-x: clip; }
 
