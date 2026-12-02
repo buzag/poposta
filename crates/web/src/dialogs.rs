@@ -6,7 +6,6 @@ use crate::state::{ctx, label_style, Dialog};
 use crate::util::icon;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::hooks::use_navigate;
 use poposta_api_types::*;
 
 #[component]
@@ -15,9 +14,8 @@ pub fn Dialogs() -> impl IntoView {
     view! {
         {move || ctx.dialog.get().map(|d| {
             let (title, body) = match d {
-                Dialog::Switcher => ("Switch inbox", view! { <Switcher/> }.into_any()),
                 Dialog::NewLabel(inbox) => ("Create label", view! { <NewLabel inbox/> }.into_any()),
-                Dialog::Settings(inbox) => ("Inbox settings", view! { <Settings inbox/> }.into_any()),
+                Dialog::Settings(inbox) => ("Settings", view! { <PersonalSettings inbox/> }.into_any()),
                 Dialog::Shortcuts => ("Keyboard shortcuts", view! { <Shortcuts/> }.into_any()),
             };
             view! {
@@ -31,40 +29,6 @@ pub fn Dialogs() -> impl IntoView {
                 </div>
             }
         })}
-    }
-}
-
-#[component]
-fn Switcher() -> impl IntoView {
-    let ctx = ctx();
-    let navigate = use_navigate();
-    let go = move |slug: String| {
-        ctx.dialog.set(None);
-        navigate(&format!("/i/{slug}/inbox"), Default::default());
-    };
-    let go_all = go.clone();
-    view! {
-        <div class="mailbox-options">
-            <button class="mailbox-option" on:click=move |_| go_all("all".into())>
-                <span class="workspace-mark">"All"</span>
-                <span><b>"All inboxes"</b><small>"Everything you have access to"</small></span>
-                <span class="mailbox-current">{move || {
-                    let n: i64 = ctx.me.with(|m| m.as_ref().map(|m| m.inboxes.iter().map(|i| i.counts.inbox_unread).sum()).unwrap_or(0));
-                    if n > 0 { n.to_string() } else { String::new() }
-                }}</span>
-            </button>
-            {move || ctx.me.get().map(|m| m.inboxes.into_iter().map(|i| {
-                let slug = i.slug.clone();
-                let go = go.clone();
-                view! {
-                    <button class="mailbox-option" on:click=move |_| go(slug.clone())>
-                        <span class="workspace-mark">{i.mark.clone()}</span>
-                        <span><b>{i.display_name.clone()}</b><small>{format!("{} · {}", i.address, i.role.label())}</small></span>
-                        <span class="mailbox-current">{(i.counts.inbox_unread > 0).then(|| i.counts.inbox_unread.to_string())}</span>
-                    </button>
-                }
-            }).collect_view())}
-        </div>
     }
 }
 
@@ -107,12 +71,41 @@ fn NewLabel(inbox: String) -> impl IntoView {
 }
 
 #[component]
-fn Settings(inbox: String) -> impl IntoView {
+fn PersonalSettings(inbox: Option<String>) -> impl IntoView {
+    let ctx = ctx();
+    let first = ctx.me.with_untracked(|m| m.as_ref().and_then(|m| m.inboxes.first().map(|i| i.id.clone())));
+    let selected = RwSignal::new(inbox.or(first));
+    view! {
+        <div class="settings">
+            {move || ctx.me.get().map(|m| view! {
+                <div class="menu-user settings-user">
+                    <span class=format!("avatar av-{}", m.user.color)>{m.user.initials.clone()}</span>
+                    <span class="menu-copy"><b>{m.user.name.clone()}</b><small>{m.user.email.clone()}</small></span>
+                </div>
+            })}
+            <p class="hint">"Your name and email come from your company sign-in. Pick a mailbox to choose your default signature there."</p>
+            <label>"Mailbox"
+                <select on:change=move |ev| selected.set(Some(event_target_value(&ev)))>
+                    {move || ctx.me.get().map(|m| m.inboxes.into_iter().map(|i| {
+                        let sel = selected.get_untracked().as_deref() == Some(i.id.as_str());
+                        view! { <option value=i.id.clone() selected=sel>{format!("{} · {}", i.display_name, i.address)}</option> }
+                    }).collect_view())}
+                </select>
+            </label>
+            {move || selected.get().map(|id| view! { <SignatureSettings inbox=id/> })}
+        </div>
+    }
+}
+
+/// Shared signature library of one inbox plus the user's own default.
+/// Used in personal Settings and on the Manage mailbox page.
+#[component]
+pub fn SignatureSettings(inbox: String) -> impl IntoView {
     let ctx = ctx();
     let list = RwSignal::new(None::<SignatureList>);
     let editing = RwSignal::new(None::<(Option<String>, String, String)>);
-    let inbox_info = ctx.inbox(&inbox);
-    let can_edit = inbox_info.as_ref().map(|i| i.role >= Role::Agent).unwrap_or(false);
+    let inbox_ref0 = inbox.clone();
+    let can_edit = Memo::new(move |_| ctx.inbox(&inbox_ref0).map(|i| i.role >= Role::Agent).unwrap_or(false));
     let inbox_ref = StoredValue::new(inbox.clone());
     let reload = move || {
         let inbox = inbox_ref.get_value();
@@ -123,7 +116,7 @@ fn Settings(inbox: String) -> impl IntoView {
             }
         });
     };
-    reload();
+    Effect::new(move |_| reload());
 
     let choose = move |id: Option<String>| {
         let inbox = inbox_ref.get_value();
@@ -175,7 +168,6 @@ fn Settings(inbox: String) -> impl IntoView {
 
     view! {
         <div class="settings">
-            <h3>{inbox_info.as_ref().map(|i| format!("{} · {}", i.display_name, i.address))}</h3>
             <p class="hint">"Signatures are shared by everyone in this inbox. Your default is personal. Placeholders: "
                 <code>"{{name}}"</code>", "<code>"{{email}}"</code>", "<code>"{{inbox}}"</code>"."</p>
             <label>"My default signature"
@@ -198,7 +190,7 @@ fn Settings(inbox: String) -> impl IntoView {
                         <div class="sig-item">
                             <div><b>{s.name.clone()}</b><small>{s.updated_by.clone().map(|u| format!("Last edited by {u}")).unwrap_or_default()}</small></div>
                             <pre>{s.body.clone()}</pre>
-                            {can_edit.then(|| view! {
+                            {can_edit.get().then(|| view! {
                                 <div class="dialog-actions">
                                     <button class="icon-text" on:click=move |_| editing.set(Some(edit.clone()))>"Edit"</button>
                                     <button class="icon-text danger" on:click=move |_| remove(id.clone())>"Delete"</button>
@@ -220,7 +212,7 @@ fn Settings(inbox: String) -> impl IntoView {
                     </form>
                 }.into_any(),
                 None => view! {
-                    <Show when=move || can_edit>
+                    <Show when=move || can_edit.get()>
                         <button class="icon-text" on:click=move |_| editing.set(Some((None, String::new(), "Best regards,\n{{name}}\n{{inbox}}".into())))>
                             <i inner_html=icon("plus")></i>"New signature"
                         </button>

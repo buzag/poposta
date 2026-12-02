@@ -110,7 +110,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin/inboxes/{inbox}/members", put(admin::change_role))
         .route("/admin/inboxes/{inbox}/aliases", post(admin::add_alias))
         .route("/admin/inboxes/{inbox}/aliases/{address}", delete(admin::remove_alias))
-        .route("/admin/audit", get(admin::audit_handler));
+        .route("/admin/audit", get(admin::audit_handler))
+        .route("/admin/users", get(admin::users))
+        .route("/admin/users/{id}", put(admin::update_user))
+        .route("/admin/users/{id}/signout", post(admin::sign_out_user))
+        .route("/admin/system", get(admin::system));
 
     let app = Router::new()
         .nest("/api/v1", api)
@@ -123,6 +127,7 @@ async fn main() -> anyhow::Result<()> {
             move || poposta_web::shell(opts.clone())
         })
         .fallback(leptos_axum::file_and_error_handler::<AppState, _>(poposta_web::shell))
+        .layer(tower_http::compression::CompressionLayer::new())
         .with_state(state);
 
     tracing::info!("PoPosta listening on http://{addr}");

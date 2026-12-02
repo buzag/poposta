@@ -442,3 +442,100 @@ async fn reconcile(s: &AppState) -> ApiResult<()> {
     }
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Users and system (mail-admins only)
+// ---------------------------------------------------------------------------
+
+pub async fn users(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<Vec<AdminUser>>> {
+    require_admin(&user)?;
+    let rows: Vec<(Uuid, String, String, bool, Option<DateTime<Utc>>, i64)> = sqlx::query_as(
+        "SELECT u.id, u.name, u.email, u.is_admin, u.last_login,
+                (SELECT count(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > now())
+         FROM users u ORDER BY lower(u.name)",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    let ms: Vec<(Uuid, String, String, String)> = sqlx::query_as(
+        "SELECT m.principal_id, i.slug, i.display_name, m.role FROM memberships m JOIN inboxes i ON i.id = m.inbox_id ORDER BY i.display_name",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(|(id, name, email, is_admin, last, sessions)| AdminUser {
+                person: access::person(id, &name, &email),
+                is_admin,
+                last_login: last.map(|t| t.timestamp_millis()),
+                sessions,
+                memberships: ms
+                    .iter()
+                    .filter(|m| m.0 == id)
+                    .map(|m| UserMembership { inbox_slug: m.1.clone(), inbox_name: m.2.clone(), role: Role::parse(&m.3).unwrap_or(Role::Viewer) })
+                    .collect(),
+            })
+            .collect(),
+    ))
+}
+
+pub async fn update_user(
+    State(s): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+    Json(req): Json<AdminUserUpdate>,
+) -> ApiResult<Json<ActionResult>> {
+    require_admin(&user)?;
+    let id = Uuid::parse_str(&id).map_err(|_| AppError::NotFound("User not found".into()))?;
+    if !req.is_admin {
+        let (admins,): (i64,) = sqlx::query_as("SELECT count(*) FROM users WHERE is_admin AND id <> $1")
+            .bind(id)
+            .fetch_one(&s.db)
+            .await?;
+        if admins == 0 {
+            return Err(AppError::Conflict("There must be at least one mail-admin".into()));
+        }
+    }
+    let n = sqlx::query("UPDATE users SET is_admin = $2 WHERE id = $1")
+        .bind(id)
+        .bind(req.is_admin)
+        .execute(&s.db)
+        .await?
+        .rows_affected();
+    if n == 0 {
+        return Err(AppError::NotFound("User not found".into()));
+    }
+    let what = if req.is_admin { "user.admin_granted" } else { "user.admin_revoked" };
+    audit(&s.db, Some(user.id), None, what, None, Some(&id.to_string()), "web").await?;
+    s.hub.to_user(id, ServerMsg::MembershipChanged).await;
+    Ok(Json(ActionResult { undo_token: None, message: if req.is_admin { "Mail-admin rights granted".into() } else { "Mail-admin rights removed".into() } }))
+}
+
+pub async fn sign_out_user(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<ActionResult>> {
+    require_admin(&user)?;
+    let id = Uuid::parse_str(&id).map_err(|_| AppError::NotFound("User not found".into()))?;
+    let n = sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&s.db).await?.rows_affected();
+    audit(&s.db, Some(user.id), None, "user.signed_out", None, Some(&id.to_string()), "web").await?;
+    Ok(Json(ActionResult { undo_token: None, message: format!("Ended {n} session{}", if n == 1 { "" } else { "s" }) }))
+}
+
+pub async fn system(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<SystemInfo>> {
+    require_admin(&user)?;
+    let domains = s.st.domains().await;
+    let count = |sql: &'static str| {
+        let db = s.db.clone();
+        async move { sqlx::query_as::<_, (i64,)>(sql).fetch_one(&db).await.map(|r| r.0) }
+    };
+    Ok(Json(SystemInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        public_url: s.cfg.public_url.clone(),
+        oidc_issuer: s.cfg.oidc_issuer.clone(),
+        first_admin: s.cfg.first_admin_email.clone(),
+        stalwart_url: s.cfg.stalwart.base_url.clone(),
+        stalwart_ok: domains.is_ok(),
+        domains: domains.map(|d| d.into_iter().map(|(_, n)| n).collect()).unwrap_or_default(),
+        users: count("SELECT count(*) FROM users").await?,
+        inboxes: count("SELECT count(*) FROM inboxes").await?,
+        messages: count("SELECT count(*) FROM mail_index WHERE NOT is_draft").await?,
+        pending_invites: count("SELECT count(*) FROM invites WHERE expires_at > now()").await?,
+    }))
+}

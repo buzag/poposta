@@ -91,24 +91,9 @@ fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoVie
         }
     };
 
-    let is_manager = move || {
-        ctx.me.with(|m| m.as_ref().map(|m| m.is_admin || m.inboxes.iter().any(|i| i.role == Role::Manager)).unwrap_or(false))
-    };
-
     view! {
         <aside class="sidebar" aria-label="Mailboxes">
             <div class="brand"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span></div>
-            <button class="workspace" on:click=move |_| ctx.dialog.set(Some(Dialog::Switcher)) aria-label="Switch inbox">
-                <span class="workspace-mark">{move || current.get().map(|c| c.mark).unwrap_or_else(|| "All".into())}</span>
-                <span class="workspace-copy">
-                    <b>{move || current.get().map(|c| c.display_name).unwrap_or_else(|| "All inboxes".into())}</b>
-                    <small>{move || current.get().map(|c| c.address).unwrap_or_else(|| {
-                        let n = ctx.me.with(|m| m.as_ref().map(|m| m.inboxes.len()).unwrap_or(0));
-                        format!("{n} inboxes")
-                    })}</small>
-                </span>
-                <i inner_html=icon("switch")></i>
-            </button>
             <button class="primary compose" on:click=compose><i inner_html=icon("pen")></i>"Compose"</button>
             <nav>
                 {Folder::RAIL.into_iter().map(|f| {
@@ -165,21 +150,6 @@ fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoVie
                     </For>
                 </nav>
             </Show>
-            <div class="sidebar-bottom">
-                <Show when=is_manager>
-                    <a class="nav-button" href="/admin"><i inner_html=icon("shield")></i><span>"Admin"</span></a>
-                </Show>
-                <button class="nav-button" on:click=move |_| ctx.dialog.set(Some(Dialog::Shortcuts))>
-                    <i inner_html=icon("keyboard")></i><span>"Keyboard shortcuts"</span>
-                </button>
-                <div class="profile">
-                    {move || ctx.me.get().map(|m| view! {
-                        <span class=format!("avatar av-{}", m.user.color)>{m.user.initials.clone()}</span>
-                        <span class="profile-copy"><b>{m.user.name.clone()}</b><small>{m.user.email.clone()}</small></span>
-                    })}
-                    <a class="icon" href="/auth/logout" rel="external" title="Sign out" aria-label="Sign out"><i inner_html=icon("logout")></i></a>
-                </div>
-            </div>
         </aside>
     }
 }
@@ -191,20 +161,30 @@ fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSig
     let query = use_query_map();
     let pathname = use_location().pathname;
     let q = RwSignal::new(String::new());
+    let on_search = move || pathname.get().ends_with("/search");
     Effect::new(move |_| {
-        if pathname.get().ends_with("/search") {
+        if on_search() {
             q.set(query.read().get("q").unwrap_or_default());
         } else {
             q.set(String::new());
         }
     });
+    let nav_submit = navigate.clone();
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let text = q.get_untracked();
         if text.trim().is_empty() {
             return;
         }
-        navigate(&format!("/i/{}/search?q={}", slug.get_untracked(), crate::api::enc(text.trim())), Default::default());
+        nav_submit(&format!("/i/{}/search?q={}", slug.get_untracked(), crate::api::enc(text.trim())), Default::default());
+    };
+    // Clear the box; when showing results, also leave the search.
+    let clear = move |_| {
+        q.set(String::new());
+        if on_search() {
+            navigate(&format!("/i/{}/inbox", slug.get_untracked()), Default::default());
+        }
+        util::focus("search");
     };
     // People active anywhere in the current inbox (from live presence).
     let active_people = move || {
@@ -228,9 +208,14 @@ fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSig
             <button class="icon mobile-menu" aria-label="Menu" on:click=move |_| menu_open.update(|m| *m = !*m)><i inner_html=icon("menu")></i></button>
             <form class="search" role="search" on:submit=submit>
                 <i inner_html=icon("search")></i>
-                <input id="search" type="search" placeholder="Search mail — from:, has:attachment, label:, is:unread"
-                    prop:value=move || q.get() on:input=move |ev| q.set(event_target_value(&ev)) aria-label="Search mail"/>
-                <kbd>"/"</kbd>
+                <input id="search" type="text" autocomplete="off" placeholder="Search mail — from:, has:attachment, label:, is:unread"
+                    prop:value=move || q.get() on:input=move |ev| q.set(event_target_value(&ev)) aria-label="Search mail"
+                    on:keydown=move |ev| if ev.key() == "Escape" { q.set(String::new()); }/>
+                <Show when=move || !q.get().is_empty() || on_search() fallback=|| view! { <kbd>"/"</kbd> }>
+                    <button type="button" class="icon search-clear" title="Clear search" aria-label="Clear search" on:click=clear.clone()>
+                        <i inner_html=icon("close")></i>
+                    </button>
+                </Show>
             </form>
             <div class="top-actions">
                 <span class="online" title=move || if ctx.online.get() { "Live updates connected" } else { "Reconnecting…" }>
@@ -245,14 +230,104 @@ fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSig
                         if !ctx.online.get() { "Reconnecting…".to_string() } else if n == 0 { "Live".to_string() } else { format!("{n} active") }
                     }}
                 </span>
-                <Show when=move || current.get().is_some()>
-                    <button class="icon" title="Inbox settings" aria-label="Inbox settings"
-                        on:click=move |_| if let Some(c) = current.get_untracked() { ctx.dialog.set(Some(Dialog::Settings(c.id))) }>
-                        <i inner_html=icon("settings")></i>
-                    </button>
-                </Show>
+                <AccountMenu slug current/>
             </div>
         </header>
+    }
+}
+
+/// Top-right dropdown: mailbox switcher, admin, the signed-in user, settings,
+/// keyboard shortcuts and sign-out.
+#[component]
+fn AccountMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoView {
+    let ctx = ctx();
+    let open = RwSignal::new(false);
+    let pathname = use_location().pathname;
+    Effect::new(move |_| {
+        let _ = pathname.get();
+        open.set(false);
+    });
+    let is_admin = move || ctx.me.with(|m| m.as_ref().map(|m| m.is_admin).unwrap_or(false));
+    let any_manager = move || ctx.me.with(|m| m.as_ref().map(|m| m.is_admin || m.inboxes.iter().any(|i| i.role == Role::Manager)).unwrap_or(false));
+    view! {
+        <div class="account">
+            <button class="account-button" aria-haspopup="menu" aria-expanded=move || open.get().to_string()
+                on:click=move |_| open.update(|o| *o = !*o) title="Switch mailbox and account">
+                <span class="workspace-mark">{move || current.get().map(|c| c.mark).unwrap_or_else(|| "All".into())}</span>
+                <span class="account-copy">
+                    <b>{move || current.get().map(|c| c.display_name).unwrap_or_else(|| "All inboxes".into())}</b>
+                    <small>{move || ctx.me.with(|m| m.as_ref().map(|m| m.user.name.clone()).unwrap_or_default())}</small>
+                </span>
+                <i class="chev" inner_html=icon("chevron")></i>
+            </button>
+            <Show when=move || open.get()>
+                <div class="menu-backdrop" on:click=move |_| open.set(false)></div>
+                <div class="account-menu" role="menu" on:keydown=move |ev| if ev.key() == "Escape" { open.set(false) }>
+                    <div class="menu-section">"Mailboxes"</div>
+                    <div class="menu-row" class:current=move || slug.get() == "all">
+                        <A href="/i/all/inbox" attr:class="menu-main" on:click=move |_| open.set(false)>
+                            <span class="workspace-mark">"All"</span>
+                            <span class="menu-copy"><b>"All inboxes"</b><small>"Everything you have access to"</small></span>
+                            <span class="mailbox-current">{move || {
+                                let n: i64 = ctx.me.with(|m| m.as_ref().map(|m| m.inboxes.iter().map(|i| i.counts.inbox_unread).sum()).unwrap_or(0));
+                                (n > 0).then(|| n.to_string())
+                            }}</span>
+                        </A>
+                        <a class="icon" href="/i/all/inbox" target="_blank" rel="external noopener" title="Open in new window" aria-label="Open all inboxes in a new window">
+                            <i inner_html=icon("external")></i>
+                        </a>
+                    </div>
+                    {move || ctx.me.get().map(|m| {
+                        let admin = m.is_admin;
+                        m.inboxes.into_iter().map(|i| {
+                            let s1 = i.slug.clone();
+                            let s2 = i.slug.clone();
+                            let can_manage = admin || i.role == Role::Manager;
+                            view! {
+                                <div class="menu-row" class:current=move || slug.get() == s1>
+                                    <A href=format!("/i/{}/inbox", i.slug) attr:class="menu-main" on:click=move |_| open.set(false)>
+                                        <span class="workspace-mark">{i.mark.clone()}</span>
+                                        <span class="menu-copy"><b>{i.display_name.clone()}</b><small>{format!("{} · {}", i.address, i.role.label())}</small></span>
+                                        <span class="mailbox-current">{(i.counts.inbox_unread > 0).then(|| i.counts.inbox_unread.to_string())}</span>
+                                    </A>
+                                    {can_manage.then(|| {
+                                        let s = s2.clone();
+                                        view! { <A href=format!("/admin/mailboxes/{s}") attr:class="menu-link" on:click=move |_| open.set(false)>"Manage"</A> }
+                                    })}
+                                    <a class="icon" href=format!("/i/{s2}/inbox") target="_blank" rel="external noopener" title="Open in new window" aria-label="Open in new window">
+                                        <i inner_html=icon("external")></i>
+                                    </a>
+                                </div>
+                            }
+                        }).collect_view()
+                    })}
+                    <Show when=is_admin>
+                        <A href="/admin/mailboxes/new" attr:class="menu-item" on:click=move |_| open.set(false)>
+                            <i inner_html=icon("plus")></i>"New mailbox"
+                        </A>
+                    </Show>
+                    <Show when=any_manager>
+                        <A href="/admin" attr:class="menu-item" on:click=move |_| open.set(false)>
+                            <i inner_html=icon("shield")></i>"Admin"<small>"Mailboxes, users, system settings"</small>
+                        </A>
+                    </Show>
+                    <div class="menu-divider"></div>
+                    {move || ctx.me.get().map(|m| view! {
+                        <div class="menu-user">
+                            <span class=format!("avatar av-{}", m.user.color)>{m.user.initials.clone()}</span>
+                            <span class="menu-copy"><b>{m.user.name.clone()}</b><small>{m.user.email.clone()}</small></span>
+                        </div>
+                    })}
+                    <button class="menu-item" on:click=move |_| { open.set(false); ctx.dialog.set(Some(Dialog::Settings(current.get_untracked().map(|c| c.id)))); }>
+                        <i inner_html=icon("settings")></i>"Settings"
+                    </button>
+                    <button class="menu-item" on:click=move |_| { open.set(false); ctx.dialog.set(Some(Dialog::Shortcuts)); }>
+                        <i inner_html=icon("keyboard")></i>"Keyboard shortcuts"<kbd>"?"</kbd>
+                    </button>
+                    <a class="menu-item" href="/auth/logout" rel="external"><i inner_html=icon("logout")></i>"Sign out"</a>
+                </div>
+            </Show>
+        </div>
     }
 }
 

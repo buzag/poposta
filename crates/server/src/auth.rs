@@ -158,6 +158,14 @@ pub async fn callback(State(s): State<AppState>, jar: CookieJar, Query(q): Query
     .bind(SESSION_DAYS as i32)
     .execute(&s.db)
     .await?;
+    // Providers like Dex keep one refresh token per user and client: a new
+    // login invalidates the previous one. All of the user's sessions share the
+    // newest token, so signing in elsewhere never signs this browser out.
+    sqlx::query("UPDATE sessions SET idp_refresh_token = (SELECT idp_refresh_token FROM sessions WHERE id = $2) WHERE user_id = $1 AND id <> $2")
+        .bind(user_id)
+        .bind(hash_token(&raw))
+        .execute(&s.db)
+        .await?;
     let cookie = Cookie::build((SESSION_COOKIE, raw))
         .path("/")
         .http_only(true)
@@ -304,14 +312,17 @@ pub fn spawn_idp_refresh(s: AppState) {
 
 async fn refresh_due(s: &AppState) -> anyhow::Result<()> {
     sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(&s.db).await?;
-    let due: Vec<(String, Uuid, String)> = sqlx::query_as(
-        "SELECT id, user_id, idp_refresh_token FROM sessions
-         WHERE idp_refresh_token IS NOT NULL AND idp_checked_at < now() - interval '15 minutes' LIMIT 50",
+    // One check per user (not per session), using the user's newest token.
+    let due: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT DISTINCT ON (user_id) user_id, idp_refresh_token FROM sessions
+         WHERE idp_refresh_token IS NOT NULL
+           AND user_id IN (SELECT user_id FROM sessions WHERE idp_checked_at < now() - interval '15 minutes')
+         ORDER BY user_id, created_at DESC LIMIT 50",
     )
     .fetch_all(&s.db)
     .await?;
-    for (sid, user_id, rt) in due {
-        let rt = RefreshToken::new(rt);
+    for (user_id, token) in due {
+        let rt = RefreshToken::new(token.clone());
         let req = match s.oidc.client.exchange_refresh_token(&rt) {
             Ok(r) => r,
             Err(_) => continue,
@@ -319,13 +330,26 @@ async fn refresh_due(s: &AppState) -> anyhow::Result<()> {
         match req.request_async(&s.oidc.http).await {
             Ok(tok) => {
                 let next = tok.refresh_token().map(|r| r.secret().clone());
-                sqlx::query("UPDATE sessions SET idp_checked_at = now(), idp_refresh_token = COALESCE($2, idp_refresh_token) WHERE id = $1")
-                    .bind(&sid)
-                    .bind(next)
-                    .execute(&s.db)
-                    .await?;
+                sqlx::query(
+                    "UPDATE sessions SET idp_checked_at = now(), idp_refresh_token = COALESCE($2, idp_refresh_token) WHERE user_id = $1",
+                )
+                .bind(user_id)
+                .bind(next)
+                .execute(&s.db)
+                .await?;
             }
             Err(openidconnect::RequestTokenError::ServerResponse(e)) => {
+                // A login that happened meanwhile brought a newer token: not a revocation.
+                let (newest,): (Option<String>,) = sqlx::query_as(
+                    "SELECT idp_refresh_token FROM sessions WHERE user_id = $1 ORDER BY created_at DESC LIMIT 1",
+                )
+                .bind(user_id)
+                .fetch_optional(&s.db)
+                .await?
+                .unwrap_or((None,));
+                if newest.as_deref() != Some(token.as_str()) {
+                    continue;
+                }
                 tracing::info!(user = %user_id, error = ?e.error(), "provider refused refresh; ending sessions");
                 sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(user_id).execute(&s.db).await?;
                 crate::admin::audit(&s.db, Some(user_id), None, "sessions.revoked_by_idp", None, None, "web").await?;

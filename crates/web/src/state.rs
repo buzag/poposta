@@ -39,9 +39,9 @@ pub enum Cmd {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
-    Switcher,
     NewLabel(String),
-    Settings(String),
+    /// Personal settings, opened on the given inbox if any.
+    Settings(Option<String>),
     Shortcuts,
 }
 

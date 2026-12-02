@@ -17,7 +17,7 @@ poposta-web = { workspace = true, features = ["ssr"] }
 axum = { workspace = true }
 axum-extra = { version = "0.10", features = ["cookie"] }
 tokio = { workspace = true }
-tower-http = { version = "0.6", features = ["fs", "trace"] }
+tower-http = { version = "0.6", features = ["fs", "trace", "compression-gzip", "compression-br"] }
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
 reqwest = { workspace = true }
 openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }

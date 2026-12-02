@@ -561,3 +561,39 @@ pub struct ApiError {
     pub error: String,
     pub message: String,
 }
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UserMembership {
+    pub inbox_slug: String,
+    pub inbox_name: String,
+    pub role: Role,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminUser {
+    pub person: Person,
+    pub is_admin: bool,
+    pub last_login: Option<Millis>,
+    pub sessions: i64,
+    pub memberships: Vec<UserMembership>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminUserUpdate {
+    pub is_admin: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SystemInfo {
+    pub version: String,
+    pub public_url: String,
+    pub oidc_issuer: String,
+    pub first_admin: String,
+    pub stalwart_url: String,
+    pub stalwart_ok: bool,
+    pub domains: Vec<String>,
+    pub users: i64,
+    pub inboxes: i64,
+    pub messages: i64,
+    pub pending_invites: i64,
+}

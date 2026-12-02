@@ -88,7 +88,15 @@ pub fn App() -> impl IntoView {
             <Routes fallback=|| view! { <div class="empty">"Page not found."</div> }>
                 <Route path=path!("/login") view=LoginPage/>
                 <Route path=path!("/") view=Home/>
-                <Route path=path!("/admin") view=admin::AdminPage/>
+                <ParentRoute path=path!("/admin") view=admin::AdminShell>
+                    <Route path=path!("mailboxes/new") view=admin::NewMailbox/>
+                    <Route path=path!("mailboxes/:slug") view=admin::ManageMailbox/>
+                    <Route path=path!("mailboxes") view=admin::Mailboxes/>
+                    <Route path=path!("users") view=admin::Users/>
+                    <Route path=path!("system") view=admin::System/>
+                    <Route path=path!("audit") view=admin::AuditLog/>
+                    <Route path=path!("") view=admin::Mailboxes/>
+                </ParentRoute>
                 <ParentRoute path=path!("/i/:inbox") view=shell::MailShell>
                     <Route path=path!("t/:thread") view=thread::ThreadPage/>
                     <Route path=path!("label/:label") view=mailbox::MailboxPage/>

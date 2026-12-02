@@ -54,6 +54,14 @@ debug = 0
 opt-level = 1
 debug = 0
 
+# Dev WASM: size-optimised so pages hydrate quickly over the VPN.
+[profile.wasm-dev]
+inherits = "dev"
+opt-level = "s"
+
+[profile.wasm-dev.package."*"]
+opt-level = "s"
+
 [[workspace.metadata.leptos]]
 name = "poposta"
 bin-package = "poposta-server"
@@ -69,4 +77,5 @@ lib-features = ["hydrate"]
 lib-default-features = false
 bin-default-features = false
 lib-profile-release = "wasm-release"
+lib-profile-dev = "wasm-dev"
 env = "DEV"
