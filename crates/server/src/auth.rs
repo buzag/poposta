@@ -262,21 +262,99 @@ fn system_page_with(key: &str, value: &str) -> Response {
     Redirect::to(&format!("/admin/system?{key}={v}")).into_response()
 }
 
-/// Admin: try the pending provider settings by signing in with them.
+const LAST_TEST: &str = "auth.last_test";
+
+#[derive(serde::Serialize, Deserialize)]
+struct StoredTest {
+    at: chrono::DateTime<chrono::Utc>,
+    ok: bool,
+    message: String,
+    issuer: String,
+    client_id: String,
+}
+
+/// The latest test sign-in. Before the first recorded test, the latest
+/// activation from the audit log stands in (it was a passed test).
+pub async fn last_test(db: &sqlx::PgPool) -> ApiResult<Option<poposta_api_types::AuthTest>> {
+    let stored: Option<(String,)> = sqlx::query_as("SELECT value FROM settings WHERE key = $1").bind(LAST_TEST).fetch_optional(db).await?;
+    let t = match stored.and_then(|(v,)| serde_json::from_str::<StoredTest>(&v).ok()) {
+        Some(t) => t,
+        None => {
+            let row: Option<(chrono::DateTime<chrono::Utc>, Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT a.at, a.reason, u.email FROM audit_log a LEFT JOIN users u ON u.id = a.principal_id
+                 WHERE a.action = 'auth.settings_activated' ORDER BY a.id DESC LIMIT 1",
+            )
+            .fetch_optional(db)
+            .await?;
+            let Some((at, reason, email)) = row else { return Ok(None) };
+            let reason = reason.unwrap_or_default();
+            let (issuer, client_id) = reason.split_once(" · ").unwrap_or((&reason, ""));
+            StoredTest {
+                at,
+                ok: true,
+                message: format!("Signed in as {}; settings activated", email.unwrap_or_else(|| "an admin".into())),
+                issuer: issuer.to_string(),
+                client_id: client_id.to_string(),
+            }
+        }
+    };
+    Ok(Some(poposta_api_types::AuthTest { at: t.at.timestamp_millis(), ok: t.ok, message: t.message, issuer: t.issuer, client_id: t.client_id }))
+}
+
+async fn record_test(db: &sqlx::PgPool, by: Option<Uuid>, v: &OidcSettings, ok: bool, message: &str) -> ApiResult<()> {
+    let t = StoredTest { at: chrono::Utc::now(), ok, message: message.to_string(), issuer: v.issuer.clone(), client_id: v.client_id.clone() };
+    sqlx::query(
+        "INSERT INTO settings (key, value, updated_by) VALUES ($1, $2, $3)
+         ON CONFLICT (key) DO UPDATE SET value = $2, updated_by = $3, updated_at = now()",
+    )
+    .bind(LAST_TEST)
+    .bind(serde_json::to_string(&t).map_err(anyhow::Error::from)?)
+    .bind(by)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Records a failed test and shows the reason on the system page.
+async fn test_failed(s: &AppState, by: Option<Uuid>, v: &OidcSettings, message: String) -> ApiResult<Response> {
+    record_test(&s.db, by, v, false, &message).await?;
+    Ok(system_page_with("auth_error", &message))
+}
+
+/// Admin: test sign-in. With pending settings it tries those (and activates
+/// them if it works); otherwise it re-checks the live provider, e.g. after a
+/// change on the provider side.
 pub async fn test_login(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Response> {
     if !user.is_admin {
         return Err(AppError::Forbidden("PoPosta admin rights required".into()));
     }
-    let Some(pending) = load_settings(&s.db, PENDING).await? else {
-        return Ok(system_page_with("auth_error", "There are no new settings to test."));
-    };
-    let oidc = match Oidc::discover(pending, &s.cfg.public_url, 0).await {
-        Ok(o) => o,
-        Err(e) => return Ok(system_page_with("auth_error", &e.to_string())),
+    let (oidc, purpose) = match load_settings(&s.db, PENDING).await? {
+        Some(pending) => match Oidc::discover(pending.clone(), &s.cfg.public_url, 0).await {
+            Ok(o) => (std::sync::Arc::new(o), "test"),
+            Err(e) => return test_failed(&s, Some(user.id), &pending, format!("Provider check failed: {e}")).await,
+        },
+        None => (s.oidc.get(), "check"),
     };
     let (url, csrf, nonce, verifier) = oidc.authorize();
-    store_login_state(&s, &csrf, &nonce, &verifier, None, "test").await?;
+    store_login_state(&s, &csrf, &nonce, &verifier, None, purpose).await?;
     Ok(Redirect::to(url.as_str()).into_response())
+}
+
+/// Finishes a re-check of the live provider; changes nothing but the record.
+async fn finish_check(s: &AppState, code: String, verifier: String, nonce: String) -> ApiResult<Response> {
+    let oidc = s.oidc.get();
+    let who = match oidc.identify(code, verifier, nonce).await {
+        Ok(w) => w,
+        Err(e) => return test_failed(s, None, &oidc.settings, format!("Test sign-in failed: {e}")).await,
+    };
+    let by: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1").bind(&who.email).fetch_optional(&s.db).await?;
+    let by = by.map(|r| r.0);
+    if !who.verified {
+        let msg = format!("Signed in as {}, but the provider does not mark the email as verified; invitations and re-linking need it.", who.email);
+        return test_failed(s, by, &oidc.settings, msg).await;
+    }
+    record_test(&s.db, by, &oidc.settings, true, &format!("Signed in as {}", who.email)).await?;
+    Ok(Redirect::to("/admin/system?auth=tested").into_response())
 }
 
 /// Finishes a test sign-in: the pending settings go live only if the person
@@ -287,24 +365,23 @@ async fn finish_test(s: &AppState, code: String, verifier: String, nonce: String
     };
     let oidc = match Oidc::discover(pending.clone(), &s.cfg.public_url, 0).await {
         Ok(o) => o,
-        Err(e) => return Ok(system_page_with("auth_error", &e.to_string())),
+        Err(e) => return test_failed(s, None, &pending, format!("Provider check failed: {e}")).await,
     };
     let who = match oidc.identify(code, verifier, nonce).await {
         Ok(w) => w,
-        Err(e) => return Ok(system_page_with("auth_error", &format!("Test sign-in failed: {e}"))),
+        Err(e) => return test_failed(s, None, &pending, format!("Test sign-in failed: {e}")).await,
     };
     if !who.verified {
-        return Ok(system_page_with("auth_error", &format!("{} is not a verified email at the provider; turn on verified email (or user info in the ID token).", who.email)));
+        let msg = format!("{} is not a verified email at the provider; turn on verified email (or user info in the ID token).", who.email);
+        return test_failed(s, None, &pending, msg).await;
     }
     let admin: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1 AND is_admin")
         .bind(&who.email)
         .fetch_optional(&s.db)
         .await?;
     let Some((admin_id,)) = admin else {
-        return Ok(system_page_with(
-            "auth_error",
-            &format!("Signed in as {}, which is not a PoPosta admin here. Test with an admin's email so someone can still manage PoPosta.", who.email),
-        ));
+        let msg = format!("Signed in as {}, which is not a PoPosta admin here. Test with an admin's email so someone can still manage PoPosta.", who.email);
+        return test_failed(s, None, &pending, msg).await;
     };
     let old = s.oidc.get().settings.clone();
     save_settings(&s.db, "", &pending, admin_id).await?;
@@ -323,6 +400,7 @@ async fn finish_test(s: &AppState, code: String, verifier: String, nonce: String
                 .await?;
         }
     }
+    record_test(&s.db, Some(admin_id), &pending, true, &format!("Signed in as {}; settings activated", who.email)).await?;
     crate::admin::audit(&s.db, Some(admin_id), None, "auth.settings_activated", None, Some(&format!("{} · {}", pending.issuer, pending.client_id)), "web")
         .await?;
     tracing::info!(issuer = %pending.issuer, "sign-in provider settings activated");
@@ -334,10 +412,28 @@ pub struct CallbackQuery {
     code: Option<String>,
     state: Option<String>,
     error: Option<String>,
+    error_description: Option<String>,
 }
 
 pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJar, Query(q): Query<CallbackQuery>) -> ApiResult<Response> {
     if let Some(e) = q.error {
+        // A provider error during a test sign-in is a test result too.
+        if let Some(state) = &q.state {
+            let row: Option<(String,)> =
+                sqlx::query_as("DELETE FROM login_states WHERE state = $1 AND purpose IN ('test', 'check') RETURNING purpose")
+                    .bind(state)
+                    .fetch_optional(&s.db)
+                    .await?;
+            if let Some((purpose,)) = row {
+                let tested = match purpose.as_str() {
+                    "test" => load_settings(&s.db, PENDING).await?,
+                    _ => None,
+                }
+                .unwrap_or_else(|| s.oidc.get().settings.clone());
+                let detail = q.error_description.as_deref().map(|d| format!(": {d}")).unwrap_or_default();
+                return test_failed(&s, None, &tested, format!("The provider refused the test sign-in ({e}){detail}")).await;
+            }
+        }
         return Err(AppError::BadRequest(format!("Sign-in failed: {e}")));
     }
     let (Some(code), Some(state)) = (q.code, q.state) else {
@@ -353,6 +449,9 @@ pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJa
     };
     if purpose == "test" {
         return finish_test(&s, code, verifier, nonce).await;
+    }
+    if purpose == "check" {
+        return finish_check(&s, code, verifier, nonce).await;
     }
     let who = s.oidc.get().identify(code, verifier, nonce).await.map_err(|e| AppError::BadRequest(format!("Sign-in failed: {e}")))?;
     let (subject, email, verified, name, refresh) = (who.subject, who.email, who.verified, who.name, who.refresh);

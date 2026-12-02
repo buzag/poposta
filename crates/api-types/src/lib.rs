@@ -712,6 +712,20 @@ pub struct AuthSettings {
     pub env_override: bool,
     /// New values waiting for a successful test sign-in.
     pub pending: Option<PendingAuth>,
+    /// The most recent test sign-in, passed or failed.
+    pub last_test: Option<AuthTest>,
+}
+
+/// Outcome of a test sign-in against the provider.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuthTest {
+    /// Unix milliseconds.
+    pub at: i64,
+    pub ok: bool,
+    /// Who signed in, or why it failed.
+    pub message: String,
+    pub issuer: String,
+    pub client_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

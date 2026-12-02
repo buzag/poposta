@@ -831,6 +831,7 @@ async fn auth_info(s: &AppState) -> ApiResult<AuthSettings> {
         scopes: "openid email profile offline_access".into(),
         env_override: crate::auth::env_override(),
         pending: pending.map(|p| PendingAuth { issuer: p.issuer, client_id: p.client_id }),
+        last_test: crate::auth::last_test(&s.db).await?,
     })
 }
 

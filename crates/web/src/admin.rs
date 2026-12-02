@@ -1388,8 +1388,10 @@ fn SignInSettings() -> impl IntoView {
     // Back from a test sign-in.
     Effect::new(move |_| {
         let q = query.read();
-        if q.get("auth").as_deref() == Some("activated") {
-            ctx.toast("New sign-in settings are active", None);
+        match q.get("auth").as_deref() {
+            Some("activated") => ctx.toast("Test passed: the new sign-in settings are active", None),
+            Some("tested") => ctx.toast("Test sign-in passed", None),
+            _ => {}
         }
         if let Some(e) = q.get("auth_error") {
             error.set(Some(e));
@@ -1434,18 +1436,41 @@ fn SignInSettings() -> impl IntoView {
         });
     };
     let row = |k: &'static str, v: String| view! { <tr><th>{k}</th><td>{v}</td></tr> };
+    let can_edit = move || info.with(|i| i.as_ref().is_some_and(|i| !i.env_override));
     view! {
         <section class="card">
             <div class="card-head">
                 <h2>"Sign-in (OIDC)"</h2>
-                <Show when=move || !editing.get() && info.with(|i| i.as_ref().is_some_and(|i| !i.env_override))>
-                    <button class="icon-text" on:click=start_edit><i inner_html=icon("pen")></i>"Change"</button>
+                <Show when=move || !editing.get() && info.with(|i| i.is_some())>
+                    <div class="head-actions">
+                        <a class="icon-text" href="/auth/test" rel="external"
+                            title="Sign in at the provider once to check that it still works with PoPosta, e.g. after changing something there">
+                            <i inner_html=icon("refresh")></i>"Test sign-in"</a>
+                        <Show when=can_edit>
+                            <button class="icon-text" on:click=start_edit><i inner_html=icon("pen")></i>"Change"</button>
+                        </Show>
+                    </div>
                 </Show>
             </div>
             {move || error.get().map(|e| view! { <div class="notice warn">{e}</div> })}
             {move || info.get().map(|i| {
                 let redirect = i.redirect_uri.clone();
                 let redirect_copy = i.redirect_uri.clone();
+                let cur_issuer = i.issuer.clone();
+                let cur_client = i.client_id.clone();
+                let secret_text = if i.has_secret { "•••••••• (set)" } else { "not set" };
+                let last = match i.last_test.clone() {
+                    Some(t) => {
+                        let other = (t.issuer != i.issuer || t.client_id != i.client_id).then(|| format!("Tested with {} · {}", t.issuer, t.client_id));
+                        view! {
+                            <span class=if t.ok { "chip primary-chip small-chip" } else { "chip danger-chip small-chip" }>{if t.ok { "Passed" } else { "Failed" }}</span>
+                            " " {util::full_time(t.at)}
+                            <br/><small class="muted">{t.message.clone()}</small>
+                            {other.map(|o| view! { <br/><small class="muted">{o}</small> })}
+                        }.into_any()
+                    }
+                    None => view! { <span class="muted">"Never tested"</span> }.into_any(),
+                };
                 view! {
                     {i.pending.clone().map(|p| view! {
                         <div class="notice warn pending-auth">
@@ -1457,15 +1482,38 @@ fn SignInSettings() -> impl IntoView {
                     {i.env_override.then(|| view! {
                         <div class="notice">"POPOSTA_AUTH_FROM_ENV is set on the server, so these values come from poposta.env and can't be changed here."</div>
                     })}
-                    <table class="kv">
-                        {row("Provider (issuer)", i.issuer.clone())}
-                        {row("Client ID", i.client_id.clone())}
-                        {row("Client secret", if i.has_secret { "•••••••• (set)".into() } else { "not set".into() })}
-                        <tr><th>"Redirect URI"</th><td><code>{redirect.clone()}</code>" "
-                            <button class="link" on:click=move |_| { crate::ui::copy_text(&redirect_copy); ctx.toast("Redirect URI copied", None); }>"Copy"</button></td></tr>
-                        {row("Scopes", i.scopes.clone())}
-                        {row("Managed in", if i.source == "database" { "This page".to_string() } else { "poposta.env on the server".to_string() })}
-                    </table>
+                    <form class="auth-form" on:submit=save>
+                        <table class="kv">
+                            <tr><th>"Provider (issuer)"</th><td>{move || if editing.get() {
+                                view! { <input type="url" required=true placeholder="https://login.example.com" prop:value=move || issuer.get() on:input=move |ev| issuer.set(event_target_value(&ev))/> }.into_any()
+                            } else {
+                                view! { {cur_issuer.clone()} }.into_any()
+                            }}</td></tr>
+                            <tr><th>"Client ID"</th><td>{move || if editing.get() {
+                                view! { <input required=true prop:value=move || client_id.get() on:input=move |ev| client_id.set(event_target_value(&ev))/> }.into_any()
+                            } else {
+                                view! { {cur_client.clone()} }.into_any()
+                            }}</td></tr>
+                            <tr><th>"Client secret"</th><td>{move || if editing.get() {
+                                view! { <input type="password" autocomplete="new-password" placeholder="Leave empty to keep the current secret"
+                                    prop:value=move || secret.get() on:input=move |ev| secret.set(event_target_value(&ev))/> }.into_any()
+                            } else {
+                                view! { {secret_text} }.into_any()
+                            }}</td></tr>
+                            <tr><th>"Redirect URI"</th><td><code>{redirect.clone()}</code>" "
+                                <button class="link" type="button" on:click=move |_| { crate::ui::copy_text(&redirect_copy); ctx.toast("Redirect URI copied", None); }>"Copy"</button></td></tr>
+                            {row("Scopes", i.scopes.clone())}
+                            {row("Managed in", if i.source == "database" { "This page".to_string() } else { "poposta.env on the server".to_string() })}
+                            <tr><th>"Last test"</th><td>{last}</td></tr>
+                        </table>
+                        <Show when=move || editing.get()>
+                            <p class="hint">"Saving checks that the provider answers, then sends you there to sign in with your own account. Nothing changes for anyone until that test sign-in succeeds."</p>
+                            <div class="dialog-actions">
+                                <button class="primary" type="submit" prop:disabled=move || busy.get()>{move || if busy.get() { "Checking the provider…" } else { "Save and test sign-in" }}</button>
+                                <button class="icon-text" type="button" on:click=move |_| editing.set(false)>"Cancel"</button>
+                            </div>
+                        </Show>
+                    </form>
                     <details class="roles-help">
                         <summary><i inner_html=icon("help")></i>"Connect Zitadel (or another OIDC provider)"</summary>
                         <ol class="steps">
@@ -1474,24 +1522,12 @@ fn SignInSettings() -> impl IntoView {
                             <li>"Turn on "<b>"Refresh token"</b>" and "<b>"User info inside ID token"</b>", so PoPosta gets email, verified-email and name."</li>
                             <li>"Click "<b>"Change"</b>" above and enter the issuer (your Zitadel URL), client ID and client secret."</li>
                             <li>"You are sent to the provider to sign in once. The new settings go live only if that works and you sign in as a PoPosta admin, so a typo can't lock anyone out."</li>
+                            <li>"After changing something at the provider, click "<b>"Test sign-in"</b>" to check it again. The result is kept under "<b>"Last test"</b>"."</li>
                         </ol>
                         <p class="hint">"People are keyed by issuer + subject; after a provider change they are re-linked by verified email on their next sign-in, and current sessions stay signed in. If sign-in ever breaks, set "<code>"POPOSTA_AUTH_FROM_ENV=true"</code>" in poposta.env and restart to fall back to the values there."</p>
                     </details>
                 }
             })}
-            <Show when=move || editing.get()>
-                <form class="form-grid auth-form" on:submit=save>
-                    <label>"Issuer URL"<input type="url" required=true placeholder="https://login.example.com" prop:value=move || issuer.get() on:input=move |ev| issuer.set(event_target_value(&ev))/></label>
-                    <label>"Client ID"<input required=true prop:value=move || client_id.get() on:input=move |ev| client_id.set(event_target_value(&ev))/></label>
-                    <label>"Client secret"<input type="password" autocomplete="new-password" placeholder="Leave empty to keep the current secret"
-                        prop:value=move || secret.get() on:input=move |ev| secret.set(event_target_value(&ev))/></label>
-                    <p class="hint">"Saving checks that the provider answers, then sends you there to sign in with your own account. Nothing changes for anyone until that test sign-in succeeds."</p>
-                    <div class="dialog-actions">
-                        <button class="primary" type="submit" prop:disabled=move || busy.get()>{move || if busy.get() { "Checking the provider…" } else { "Save and test sign-in" }}</button>
-                        <button class="icon-text" type="button" on:click=move |_| editing.set(false)>"Cancel"</button>
-                    </div>
-                </form>
-            </Show>
         </section>
     }
 }

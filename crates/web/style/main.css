@@ -570,7 +570,11 @@ a.list-row:hover, .clickable tbody tr:hover { background: var(--row-hover); }
 tbody.loading { opacity: .5; }
 .pending-auth { justify-content: space-between; }
 .pending-auth span { flex: 1; min-width: 200px; }
-.auth-form { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
+.auth-form { margin: 0; }
+.auth-form .kv td input { padding: 6px 8px; }
+.auth-form .dialog-actions { margin-top: 12px; }
+.auth-form .hint { margin: 12px 0 0; }
+.head-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .nav-button .count.has-unread { color: var(--ink); font-weight: 750; }
 #labels .count.has-unread, .tabbar .count.has-unread { color: var(--tag-fg); font-weight: 750; }
 .big-avatar { width: 44px; height: 44px; font-size: .9rem; }
