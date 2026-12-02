@@ -2,7 +2,6 @@
 //! manage), Users, System settings and the audit log.
 
 use crate::api;
-use crate::dialogs::SignatureSettings;
 use crate::state::ctx;
 use crate::ui::MailboxMark;
 use crate::util::{self, icon};
@@ -78,7 +77,7 @@ pub fn AdminShell() -> impl IntoView {
         view! {
             <A href=href attr:class=move || {
                 let p = pathname.get();
-                let active = p == href || (href == "/admin/mailboxes" && (p == "/admin" || p.starts_with("/admin/mailboxes")));
+                let active = p == href || p.starts_with(&format!("{href}/")) || (href == "/admin/mailboxes" && (p == "/admin" || p == "/admin/domains"));
                 if active { "nav-button active" } else { "nav-button" }
             }>
                 <i inner_html=icon(glyph)></i><span>{label}</span>
@@ -95,7 +94,6 @@ pub fn AdminShell() -> impl IntoView {
                     {link("/admin/mailboxes", "inbox", "Mailboxes")}
                     <Show when=is_admin>
                         {link("/admin/users", "users", "Users")}
-                        {link("/admin/domains", "globe", "Domains")}
                         {link("/admin/system", "server", "System settings")}
                         {link("/admin/audit", "list", "Audit log")}
                     </Show>
@@ -107,6 +105,7 @@ pub fn AdminShell() -> impl IntoView {
             </main>
         </div>
         <AdminToasts/>
+        <crate::dialogs::ConfirmHost/>
     }
 }
 
@@ -126,89 +125,241 @@ fn AdminToasts() -> impl IntoView {
 // Mailboxes
 // ---------------------------------------------------------------------------
 
+const DEFAULT_SIGNATURE: &str = "Best regards,\n{{name}}\n{{inbox}}";
+
+/// Mailboxes grouped by domain, with every domain feature (add, DNS
+/// records, delete) and "New mailbox" per domain.
 #[component]
 pub fn Mailboxes() -> impl IntoView {
     let ctx = ctx();
     let d = data();
-    let is_admin = move || ctx.me.with(|m| m.as_ref().map(|m| m.is_admin).unwrap_or(false));
+    let is_admin = Memo::new(move |_| ctx.me.with(|m| m.as_ref().map(|m| m.is_admin).unwrap_or(false)));
+    let domains = RwSignal::new(None::<Vec<DomainInfo>>);
+    let dversion = RwSignal::new(0u64);
+    Effect::new(move |_| {
+        let _ = (dversion.get(), d.version.get());
+        if !is_admin.get() {
+            return;
+        }
+        spawn_local(async move {
+            match api::get::<Vec<DomainInfo>>("/admin/domains").await {
+                Ok(r) => domains.set(Some(r)),
+                Err(e) => ctx.error(&e),
+            }
+        });
+    });
+    let changed = Callback::new(move |_: ()| {
+        dversion.update(|v| *v += 1);
+        d.reload();
+    });
+
+    let adding = RwSignal::new(false);
+    let new_domain = RwSignal::new(String::new());
+    let add_domain = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let req = DomainRequest { name: new_domain.get_untracked().trim().to_lowercase() };
+        spawn_local(async move {
+            match api::post::<_, ActionResult>("/admin/domains", &req).await {
+                Ok(r) => {
+                    ctx.toast(r.message, None);
+                    new_domain.set(String::new());
+                    adding.set(false);
+                    changed.run(());
+                }
+                Err(e) => ctx.error(&e),
+            }
+        });
+    };
+
+    // Domains that exist in Stalwart (admins) plus the domains of the
+    // mailboxes we can see, each with its mailboxes sorted by address.
+    let groups = move || {
+        let mut groups = by_domain(d.overview.get().map(|o| o.inboxes).unwrap_or_default());
+        let infos = domains.get().unwrap_or_default();
+        for dm in &infos {
+            let n = dm.name.to_lowercase();
+            if !groups.iter().any(|(g, _)| *g == n) {
+                groups.push((n, vec![]));
+            }
+        }
+        groups.sort_by(|a, b| a.0.cmp(&b.0));
+        groups
+            .into_iter()
+            .map(|(name, list)| {
+                let info = infos.iter().find(|x| x.name.eq_ignore_ascii_case(&name)).cloned();
+                (name, list, info)
+            })
+            .collect::<Vec<_>>()
+    };
+
     view! {
         <div class="admin-body">
             <div class="page-head">
                 <h1>"Mailboxes"</h1>
-                <Show when=is_admin>
-                    <A href="/admin/mailboxes/new" attr:class="primary"><i inner_html=icon("plus")></i>"New mailbox"</A>
+                <span class="muted">"grouped by domain"</span>
+                <Show when=move || is_admin.get()>
+                    <button class="icon-text" on:click=move |_| adding.update(|a| *a = !*a)><i inner_html=icon("plus")></i>"Add domain"</button>
                 </Show>
             </div>
-            <div class="card list-card">
-                {move || d.overview.get().map(|o| o.inboxes.into_iter().map(|i| {
-                    let members = i.members.iter().filter(|m| !m.pending).count();
-                    let pending = i.members.iter().filter(|m| m.pending).count();
-                    view! {
-                        <div class="list-row">
-                            <MailboxMark mark=poposta_core::display::initials(&i.display_name) icon=i.icon.clone()/>
-                            <span class="menu-copy">
-                                <b>{i.display_name.clone()}</b>
-                                <small>{std::iter::once(i.address.clone()).chain(i.aliases.iter().cloned()).collect::<Vec<_>>().join(", ")}</small>
-                            </span>
-                            <span class="muted">{format!("{members} member{}{}", if members == 1 { "" } else { "s" }, if pending > 0 { format!(", {pending} invited") } else { String::new() })}</span>
-                            <A href=format!("/admin/mailboxes/{}", i.slug) attr:class="icon-text">"Manage"</A>
-                        </div>
-                    }
-                }).collect_view())}
-            </div>
+            <Show when=move || adding.get()>
+                <form class="card form-grid" on:submit=add_domain>
+                    <h2>"Add a domain"</h2>
+                    <p class="hint">"Mailboxes and aliases can live on any of your domains. Stalwart creates DKIM keys for a new domain; publish the DNS records it lists before moving mail over."</p>
+                    <div class="inline-form">
+                        <input required=true autofocus=true placeholder="example.com" prop:value=move || new_domain.get() on:input=move |ev| new_domain.set(event_target_value(&ev))/>
+                        <button class="primary" type="submit">"Add domain"</button>
+                        <button class="icon-text" type="button" on:click=move |_| adding.set(false)>"Cancel"</button>
+                    </div>
+                </form>
+            </Show>
+            {move || groups().into_iter().map(|(name, list, info)| view! {
+                <DomainSection name inboxes=list info is_admin on_change=changed/>
+            }).collect_view()}
         </div>
     }
 }
 
 #[component]
-pub fn NewMailbox() -> impl IntoView {
+fn DomainSection(name: String, inboxes: Vec<AdminInbox>, info: Option<DomainInfo>, is_admin: Memo<bool>, on_change: Callback<()>) -> impl IntoView {
+    let ctx = ctx();
     let d = data();
     let navigate = use_navigate();
+    let domain = StoredValue::new(name.clone());
+    let show_dns = RwSignal::new(false);
+    let creating = RwSignal::new(false);
     let local = RwSignal::new(String::new());
-    let domain = RwSignal::new(String::new());
-    let name = RwSignal::new(String::new());
-    let sig = RwSignal::new("Best regards,\n{{name}}\n{{inbox}}".to_string());
+    let display = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
-    let domains = move || d.overview.with(|o| o.as_ref().map(|o| o.domains.clone()).unwrap_or_default());
-    let submit = move |ev: leptos::ev::SubmitEvent| {
+    let create = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        let dom = if domain.get_untracked().is_empty() { domains().first().cloned().unwrap_or_default() } else { domain.get_untracked() };
         let req = CreateInboxRequest {
-            local_part: local.get_untracked(),
-            domain: dom,
-            display_name: name.get_untracked(),
+            local_part: local.get_untracked().trim().to_lowercase(),
+            domain: domain.get_value(),
+            display_name: display.get_untracked().trim().to_string(),
             signature_name: "Default".into(),
-            signature_body: sig.get_untracked(),
+            signature_body: DEFAULT_SIGNATURE.into(),
         };
         busy.set(true);
         let navigate = navigate.clone();
-        let fut: Fut<AdminInbox> = Box::pin(async move { api::post::<_, AdminInbox>("/admin/inboxes", &req).await });
-        let done = move |i: AdminInbox| navigate(&format!("/admin/mailboxes/{}", i.slug), Default::default());
-        run(fut, "Mailbox created", done);
-        util::after(1500, move || busy.set(false));
+        spawn_local(async move {
+            match api::post::<_, AdminInbox>("/admin/inboxes", &req).await {
+                Ok(i) => {
+                    ctx.toast("Mailbox created", None);
+                    d.reload();
+                    navigate(&format!("/admin/mailboxes/{}", i.slug), Default::default());
+                }
+                Err(e) => {
+                    busy.set(false);
+                    ctx.error(&e);
+                }
+            }
+        });
     };
+    let in_use = !inboxes.is_empty() || info.as_ref().is_some_and(|i| !i.addresses.is_empty());
+    let delete_domain = move |_| {
+        let n = domain.get_value();
+        ctx.ask(format!("Delete {n}?"), "Its DKIM keys are removed from Stalwart too. This cannot be undone.", "Delete domain", move || {
+            let url = format!("/admin/domains/{}", api::enc(&domain.get_value()));
+            spawn_local(async move {
+                match api::delete::<ActionResult>(&url).await {
+                    Ok(r) => {
+                        ctx.toast(r.message, None);
+                        on_change.run(());
+                    }
+                    Err(e) => ctx.error(&e),
+                }
+            });
+        });
+    };
+    let count = inboxes.len();
+    let aliases_here = info.as_ref().map(|i| i.addresses.len().saturating_sub(count)).unwrap_or(0);
+    let status = {
+        let mut parts = vec![format!("{count} mailbox{}", if count == 1 { "" } else { "es" })];
+        if aliases_here > 0 {
+            parts.push(format!("{aliases_here} alias{}", if aliases_here == 1 { "" } else { "es" }));
+        }
+        if let Some(i) = &info {
+            if !i.enabled {
+                parts.push("disabled".into());
+            }
+            parts.push(format!("plus addressing {}", if i.sub_addressing { "on" } else { "off" }));
+        }
+        parts.join(" · ")
+    };
+    let zone = info.as_ref().map(|i| i.dns_zone.clone()).unwrap_or_default();
+    let zone_copy = zone.clone();
+    let has_info = info.is_some();
+
     view! {
-        <div class="admin-body">
-            <div class="page-head"><h1>"New mailbox"</h1></div>
-            <form class="card form-grid" on:submit=submit>
-                <p class="hint">"Creates the group inbox in Stalwart, gives PoPosta's service account access and makes you its Manager. Add people afterwards."</p>
-                <label>"Address"
-                    <div class="address-input">
-                        <input required=true placeholder="sales" prop:value=move || local.get() on:input=move |ev| local.set(event_target_value(&ev))/>
-                        <span>"@"</span>
-                        <select on:change=move |ev| domain.set(event_target_value(&ev))>
-                            {move || domains().into_iter().map(|d| view! { <option value=d.clone()>{d.clone()}</option> }).collect_view()}
-                        </select>
+        <section class="card domain-card">
+            <div class="domain-head">
+                <i class="domain-icon" inner_html=icon("globe")></i>
+                <div class="domain-title"><h2>{name.clone()}</h2><small class="muted">{status}</small></div>
+                <Show when=move || is_admin.get()>
+                    <div class="head-actions">
+                        <Show when=move || has_info>
+                            <button class="icon-text" on:click=move |_| show_dns.update(|s| *s = !*s)>
+                                {move || if show_dns.get() { "Hide DNS records" } else { "DNS records" }}
+                            </button>
+                        </Show>
+                        <button class="icon-text" on:click=move |_| creating.update(|c| *c = !*c)><i inner_html=icon("plus")></i>"New mailbox"</button>
+                        <Show when=move || has_info>
+                            <button class="icon danger" prop:disabled=in_use aria-label="Delete domain"
+                                data-tip=if in_use { "Remove its mailboxes and aliases first" } else { "Delete this domain" }
+                                on:click=delete_domain><i inner_html=icon("trash")></i></button>
+                        </Show>
                     </div>
-                </label>
-                <label>"Display name"<input required=true placeholder="Sales" prop:value=move || name.get() on:input=move |ev| name.set(event_target_value(&ev))/></label>
-                <label>"First shared signature"<textarea prop:value=move || sig.get() on:input=move |ev| sig.set(event_target_value(&ev))></textarea></label>
-                <div class="dialog-actions">
-                    <button class="primary" type="submit" prop:disabled=move || busy.get()>{move || if busy.get() { "Creating…" } else { "Create mailbox" }}</button>
-                    <A href="/admin/mailboxes" attr:class="icon-text">"Cancel"</A>
+                </Show>
+            </div>
+            <Show when=move || creating.get()>
+                <form class="new-mailbox" on:submit=create.clone()>
+                    <label>"Display name"<input required=true autofocus=true placeholder="Sales" prop:value=move || display.get() on:input=move |ev| display.set(event_target_value(&ev))/></label>
+                    <label>"Email address"
+                        <span class="address-input">
+                            <input required=true placeholder="sales" prop:value=move || local.get() on:input=move |ev| local.set(event_target_value(&ev))/>
+                            <span class="muted">{format!("@{}", domain.get_value())}</span>
+                        </span>
+                    </label>
+                    <div class="new-mailbox-actions">
+                        <button class="primary" type="submit" prop:disabled=move || busy.get()>{move || if busy.get() { "Creating…" } else { "Create mailbox" }}</button>
+                        <button class="icon-text" type="button" on:click=move |_| creating.set(false)>"Cancel"</button>
+                    </div>
+                    <small class="hint">"Starts with a default signature and you as its Manager. Add people, addresses and edit the signature on the mailbox's page."</small>
+                </form>
+            </Show>
+            {if inboxes.is_empty() {
+                view! { <p class="muted empty-domain">"No mailboxes on this domain yet."</p> }.into_any()
+            } else {
+                view! {
+                    <div class="list-card">
+                        {inboxes.into_iter().map(|i| {
+                            let members = i.members.iter().filter(|m| !m.pending).count();
+                            let pending = i.members.iter().filter(|m| m.pending).count();
+                            view! {
+                                <A href=format!("/admin/mailboxes/{}", i.slug) attr:class="list-row">
+                                    <MailboxMark mark=poposta_core::display::initials(&i.display_name) icon=i.icon.clone()/>
+                                    <span class="menu-copy">
+                                        <b>{i.display_name.clone()}</b>
+                                        <small>{std::iter::once(i.address.clone()).chain(i.aliases.iter().map(|a| a.address.clone())).collect::<Vec<_>>().join(", ")}</small>
+                                    </span>
+                                    <span class="muted">{format!("{members} member{}{}", if members == 1 { "" } else { "s" }, if pending > 0 { format!(", {pending} invited") } else { String::new() })}</span>
+                                    <i class="row-chev" inner_html=icon("chevron")></i>
+                                </A>
+                            }
+                        }).collect_view()}
+                    </div>
+                }.into_any()
+            }}
+            <Show when=move || show_dns.get()>
+                <div class="dns">
+                    <div class="dns-head">
+                        <span class="hint">"Publish these records at your DNS provider (MX, SPF, DKIM, DMARC, MTA-STS, TLS reporting, autoconfig)."</span>
+                        <button class="icon-text" on:click={ let z = zone_copy.clone(); move |_| { crate::ui::copy_text(&z); ctx.toast("DNS records copied", None); } }>"Copy"</button>
+                    </div>
+                    <pre class="zone">{zone.clone()}</pre>
                 </div>
-            </form>
-        </div>
+            </Show>
+        </section>
     }
 }
 
@@ -234,29 +385,64 @@ pub fn ManageMailbox() -> impl IntoView {
 #[component]
 fn ManageBody(inbox: AdminInbox) -> impl IntoView {
     let ctx = ctx();
-    let d = data();
     let navigate = use_navigate();
     let id = StoredValue::new(inbox.id.clone());
+    let is_admin = Memo::new(move |_| ctx.me.with(|m| m.as_ref().map(|m| m.is_admin).unwrap_or(false)));
     let display = RwSignal::new(inbox.display_name.clone());
-    let autolabel = RwSignal::new(inbox.autolabel_mode.clone());
+    let editing_name = RwSignal::new(false);
+    let autolabel_on = RwSignal::new(inbox.autolabel_mode == "create");
     let alias = RwSignal::new(String::new());
+    let alias_name = RwSignal::new(String::new());
     let invite_emails = RwSignal::new(String::new());
     let invite_role = RwSignal::new(Role::Agent);
+    let signature_body = RwSignal::new(inbox.signature.clone());
     let confirm_delete = RwSignal::new(String::new());
-    let is_admin = Memo::new(move |_| ctx.me.with(|m| m.as_ref().map(|m| m.is_admin).unwrap_or(false)));
+    let icon_src = RwSignal::new(inbox.icon.clone());
+    let icon_busy = RwSignal::new(false);
+    let slug = inbox.slug.clone();
 
-    let save_settings = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
+    let save_settings = move |msg: &'static str| {
         let url = format!("/admin/inboxes/{}", id.get_value());
-        let req = InboxSettingsRequest { display_name: display.get_untracked(), autolabel_mode: autolabel.get_untracked() };
-        run(Box::pin(async move { api::put::<_, AdminInbox>(&url, &req).await }), "Settings saved", |_| {});
+        let req = InboxSettingsRequest {
+            display_name: display.get_untracked(),
+            autolabel_mode: if autolabel_on.get_untracked() { "create".into() } else { "existing".into() },
+        };
+        run(Box::pin(async move { api::put::<_, AdminInbox>(&url, &req).await }), msg, |_| {});
+    };
+    let original_name = StoredValue::new(inbox.display_name.clone());
+    let finish_rename = move || {
+        editing_name.set(false);
+        let name = display.get_untracked();
+        if name.trim().is_empty() {
+            display.set(original_name.get_value());
+        } else if name != original_name.get_value() {
+            original_name.set_value(name);
+            save_settings("Mailbox renamed");
+        }
+    };
+    let set_icon = move |data_url: Option<String>| {
+        let url = format!("/admin/inboxes/{}/icon", id.get_value());
+        let removing = data_url.is_none();
+        let req = IconRequest { data_url };
+        run(
+            Box::pin(async move { api::put::<_, AdminInbox>(&url, &req).await }),
+            if removing { "Icon removed" } else { "Icon updated" },
+            move |i| icon_src.set(i.icon),
+        );
     };
     let add_alias = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let url = format!("/admin/inboxes/{}/aliases", id.get_value());
-        let req = AliasRequest { address: alias.get_untracked() };
+        let name = alias_name.get_untracked();
+        let req = AliasRequest { address: alias.get_untracked(), display_name: (!name.trim().is_empty()).then_some(name) };
         alias.set(String::new());
-        run(Box::pin(async move { api::post::<_, AdminInbox>(&url, &req).await }), "Alias added", |_| {});
+        alias_name.set(String::new());
+        run(Box::pin(async move { api::post::<_, AdminInbox>(&url, &req).await }), "Address added", |_| {});
+    };
+    let rename_alias = move |address: String, name: String| {
+        let url = format!("/admin/inboxes/{}/aliases/{}/name", id.get_value(), api::enc(&address));
+        let req = AliasRequest { address, display_name: (!name.trim().is_empty()).then_some(name) };
+        run(Box::pin(async move { api::put::<_, AdminInbox>(&url, &req).await }), "Display name saved", |_| {});
     };
     let invite = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -275,18 +461,32 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
         run(Box::pin(async move { api::post::<_, AdminInbox>(&url, &req).await }), "People added", |_| {});
     };
     let set_role = move |email: String, role: Option<Role>| {
-        if role.is_none() && !util::confirm(&format!("Remove {email} from this mailbox? Access ends immediately.")) {
-            return;
-        }
         let url = format!("/admin/inboxes/{}/members", id.get_value());
-        let req = RoleChange { email, role };
-        run(
-            Box::pin(async move { api::put::<_, AdminInbox>(&url, &req).await }),
-            if role.is_some() { "Role updated" } else { "Member removed" },
-            |_| {},
-        );
+        let apply = {
+            let email = email.clone();
+            move || {
+                let (url, req) = (url.clone(), RoleChange { email: email.clone(), role });
+                run(
+                    Box::pin(async move { api::put::<_, AdminInbox>(&url, &req).await }),
+                    if role.is_some() { "Role updated" } else { "Member removed" },
+                    |_| {},
+                );
+            }
+        };
+        if role.is_none() {
+            ctx.ask("Remove from mailbox?", format!("{email} loses access to this mailbox immediately."), "Remove", apply);
+        } else {
+            apply();
+        }
+    };
+    let save_signature = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let url = format!("/admin/inboxes/{}/signature", id.get_value());
+        let req = MailboxSignatureUpdate { body: signature_body.get_untracked() };
+        run(Box::pin(async move { api::put::<_, AdminInbox>(&url, &req).await }), "Mailbox signature saved", |_| {});
     };
     let address = inbox.address.clone();
+    let address_for_check = address.clone();
     let delete = move |_| {
         let url = format!("/admin/inboxes/{}", id.get_value());
         let navigate = navigate.clone();
@@ -296,69 +496,183 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
             move |_| navigate("/admin/mailboxes", Default::default()),
         );
     };
+    let d = data();
     let users = move || d.overview.with(|o| o.as_ref().map(|o| o.users.clone()).unwrap_or_default());
-    let datalist_id = format!("users-{}", inbox.slug);
-    let address_for_check = address.clone();
-    let icon_id = inbox.id.clone();
-    let icon_mark = poposta_core::display::initials(&inbox.display_name);
-    let icon_src = inbox.icon.clone();
+    // Add-people picker: people who use PoPosta but have no access here,
+    // filtered by what is being typed after the last comma.
+    let member_emails = StoredValue::new(inbox.members.iter().map(|m| m.email.to_lowercase()).collect::<Vec<_>>());
+    let picker_open = RwSignal::new(false);
+    let highlight = RwSignal::new(0usize);
+    let seps: &[char] = &[',', ';', ' ', '\n'];
+    let current_token = move || invite_emails.with(|t| t.rsplit(seps).next().unwrap_or("").trim().to_lowercase());
+    let candidates = move || {
+        let token = current_token();
+        let typed: Vec<String> = invite_emails.with(|t| t.split(seps).map(|x| x.trim().to_lowercase()).collect());
+        users()
+            .into_iter()
+            .filter(|u| {
+                let e = u.email.to_lowercase();
+                !member_emails.with_value(|m| m.contains(&e)) && !typed.contains(&e)
+            })
+            .filter(|u| token.is_empty() || u.email.to_lowercase().contains(&token) || u.name.to_lowercase().contains(&token))
+            .collect::<Vec<_>>()
+    };
+    let pick = move |email: String| {
+        let typed = invite_emails.get_untracked();
+        let cut = typed.rfind(seps).map(|i| i + 1).unwrap_or(0);
+        let mut next = typed[..cut].trim_end().to_string();
+        if !next.is_empty() {
+            next.push(' ');
+        }
+        next.push_str(&email);
+        next.push_str(", ");
+        invite_emails.set(next);
+        highlight.set(0);
+    };
+    let picker_keys = move |ev: leptos::ev::KeyboardEvent| {
+        let list = candidates();
+        match ev.key().as_str() {
+            "ArrowDown" => {
+                ev.prevent_default();
+                picker_open.set(true);
+                highlight.update(|h| *h = (*h + 1).min(list.len().saturating_sub(1)));
+            }
+            "ArrowUp" => {
+                ev.prevent_default();
+                highlight.update(|h| *h = h.saturating_sub(1));
+            }
+            "Enter" if picker_open.get_untracked() && !current_token().is_empty() && !list.is_empty() => {
+                ev.prevent_default();
+                if let Some(u) = list.get(highlight.get_untracked().min(list.len() - 1)) {
+                    pick(u.email.clone());
+                }
+            }
+            "Escape" => picker_open.set(false),
+            _ => {}
+        }
+    };
+    let mark = poposta_core::display::initials(&inbox.display_name);
+    let sig_preview = {
+        let inbox_id = inbox.id.clone();
+        move || match (ctx.me.get(), ctx.inbox(&inbox_id)) {
+            (Some(me), Some(i)) => crate::dialogs::preview(&signature_body.get(), &i, &me),
+            _ => signature_body.get(),
+        }
+    };
 
     view! {
         <div class="admin-body">
             <A href="/admin/mailboxes" attr:class="back-crumb"><i inner_html=icon("back")></i>"All mailboxes"</A>
-            <div class="page-head">
-                <MailboxMark mark=poposta_core::display::initials(&inbox.display_name) icon=inbox.icon.clone() big=true/>
-                <div><h1>{inbox.display_name.clone()}</h1><small>{inbox.address.clone()}</small></div>
-                <A href=format!("/i/{}/inbox", inbox.slug) attr:class="icon-text">"Open mailbox"</A>
+            <div class="page-head manage-head">
+                <label class="mark-edit" class:editable=move || is_admin.get() data-tip=move || if is_admin.get() { "Change icon (any image, cropped to a square)" } else { "" }>
+                    {move || view! { <MailboxMark mark=mark.clone() icon=icon_src.get() big=true/> }}
+                    <Show when=move || is_admin.get()>
+                        <span class="mark-pen">{move || if icon_busy.get() { "…" } else { "✎" }}</span>
+                        <input type="file" accept="image/*" hidden=true on:change=move |ev| {
+                            icon_busy.set(true);
+                            spawn_local(async move {
+                                match crate::ui::crop_icon_from_input(&ev).await {
+                                    Ok(Some(data)) => set_icon(Some(data)),
+                                    Ok(None) => {}
+                                    Err(e) => ctx.toast(e, None),
+                                }
+                                icon_busy.set(false);
+                            });
+                        }/>
+                    </Show>
+                </label>
+                <div class="title-edit">
+                    {move || if editing_name.get() {
+                        view! {
+                            <input class="title-input" autofocus=true prop:value=move || display.get()
+                                on:input=move |ev| display.set(event_target_value(&ev))
+                                on:blur=move |_| finish_rename()
+                                on:keydown=move |ev| match ev.key().as_str() {
+                                    "Enter" => finish_rename(),
+                                    "Escape" => { display.set(original_name.get_value()); editing_name.set(false); }
+                                    _ => {}
+                                }/>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <h1 class="editable-title" data-tip="Click to rename" on:click=move |_| editing_name.set(true)>
+                                {move || display.get()}<i inner_html=icon("pen")></i>
+                            </h1>
+                        }.into_any()
+                    }}
+                    <small>{inbox.address.clone()}</small>
+                </div>
+                <div class="head-actions">
+                    <Show when=move || is_admin.get() && icon_src.with(|i| i.is_some())>
+                        <button class="icon-text" on:click=move |_| set_icon(None)>"Remove icon"</button>
+                    </Show>
+                    <A href=format!("/i/{}/inbox", inbox.slug) attr:class="icon-text">"Open mailbox"</A>
+                </div>
             </div>
-
-            <Show when=move || is_admin.get()>
-                <IconCard inbox_id=icon_id.clone() mark=icon_mark.clone() current_icon=icon_src.clone()/>
-            </Show>
-
-            <section class="card">
-                <h2>"General"</h2>
-                <form class="inline-form" on:submit=save_settings>
-                    <label>"Display name"<input prop:value=move || display.get() on:input=move |ev| display.set(event_target_value(&ev))/></label>
-                    <label>"Plus-address labels"
-                        <select on:change=move |ev| autolabel.set(event_target_value(&ev))>
-                            <option value="existing" selected=inbox.autolabel_mode != "create">"Only existing labels"</option>
-                            <option value="create" selected=inbox.autolabel_mode == "create">"Create missing labels (max 200)"</option>
-                        </select>
-                    </label>
-                    <button class="primary" type="submit">"Save"</button>
-                </form>
-                <p class="hint">{format!("Mail to {}+anything@… lands here and gets the label “anything” when it exists.", inbox.slug)}</p>
-            </section>
 
             <section class="card">
                 <h2>"Addresses"</h2>
-                <ul class="chips">
-                    <li class="chip primary-chip">{inbox.address.clone()}</li>
-                    {inbox.aliases.iter().map(|a| {
-                        let a2 = a.clone();
-                        view! {
-                            <li class="chip">{a.clone()}
-                                {move || is_admin.get().then(|| { let a2 = a2.clone(); view! {
-                                    <button class="tag-x" aria-label="Remove alias" on:click=move |_| {
-                                        let url = format!("/admin/inboxes/{}/aliases/{}", id.get_value(), api::enc(&a2));
-                                        run(Box::pin(async move { api::delete::<AdminInbox>(&url).await }), "Alias removed", |_| {});
-                                    }>"×"</button>
-                                }})}
-                            </li>
-                        }
-                    }).collect_view()}
-                </ul>
+                <p class="hint">"Each address can send with its own display name. The main address uses the mailbox name (click it at the top to change)."</p>
+                <table class="members addresses">
+                    <thead><tr><th>"Address"</th><th>"Display name when sending"</th><th></th></tr></thead>
+                    <tbody>
+                        <tr>
+                            <td><b>{inbox.address.clone()}</b>" "<span class="chip primary-chip">"Main"</span></td>
+                            <td class="muted">{move || display.get()}</td>
+                            <td></td>
+                        </tr>
+                        {inbox.aliases.iter().map(|a| {
+                            let addr = a.address.clone();
+                            let addr2 = a.address.clone();
+                            view! {
+                                <tr>
+                                    <td>{a.address.clone()}</td>
+                                    <td><input class="inline-input" placeholder=move || format!("{} (mailbox name)", display.get()) value=a.display_name.clone().unwrap_or_default()
+                                        on:change=move |ev| rename_alias(addr.clone(), event_target_value(&ev))/></td>
+                                    <td>
+                                        <Show when=move || is_admin.get()>
+                                            <button class="icon" data-tip="Remove this address" aria-label="Remove address" on:click={
+                                                let addr = addr2.clone();
+                                                move |_| {
+                                                    let url = format!("/admin/inboxes/{}/aliases/{}", id.get_value(), api::enc(&addr));
+                                                    ctx.ask("Remove address?", format!("Mail sent to {addr} will no longer arrive in this mailbox."), "Remove address", move || {
+                                                        let url = url.clone();
+                                                        run(Box::pin(async move { api::delete::<AdminInbox>(&url).await }), "Address removed", |_| {});
+                                                    });
+                                                }
+                                            }><i inner_html=icon("trash")></i></button>
+                                        </Show>
+                                    </td>
+                                </tr>
+                            }
+                        }).collect_view()}
+                    </tbody>
+                </table>
                 <Show when=move || is_admin.get()>
                     <form class="inline-form" on:submit=add_alias>
-                        <input type="email" placeholder="alias@domain" prop:value=move || alias.get() on:input=move |ev| alias.set(event_target_value(&ev))/>
-                        <button class="icon-text" type="submit">"Add alias"</button>
+                        <input type="email" required=true placeholder="another@address" prop:value=move || alias.get() on:input=move |ev| alias.set(event_target_value(&ev))/>
+                        <input placeholder="Display name (optional)" prop:value=move || alias_name.get() on:input=move |ev| alias_name.set(event_target_value(&ev))/>
+                        <button class="icon-text" type="submit"><i inner_html=icon("plus")></i>"Add address"</button>
                     </form>
                 </Show>
+                <div class="switch-row">
+                    <label class="switch">
+                        <input type="checkbox" prop:checked=move || autolabel_on.get() on:change=move |ev| {
+                            autolabel_on.set(event_target_checked(&ev));
+                            save_settings(if autolabel_on.get_untracked() { "Auto-create labels on" } else { "Auto-create labels off" });
+                        }/>
+                        <span class="slider"></span>
+                    </label>
+                    <div>
+                        <b>"Auto-create labels"</b>
+                        <small>{format!("Mail sent to {slug}+invoices@… gets the label “invoices”. Off: only labels that already exist are applied. On: missing labels are created too (up to 200), so anyone on the internet can add labels by inventing plus addresses.")}</small>
+                    </div>
+                </div>
             </section>
 
             <section class="card">
                 <h2>"Members"</h2>
+                <div class="table-wrap">
                 <table class="members">
                     <thead><tr><th>"Person"</th><th>"Role"</th><th></th></tr></thead>
                     <tbody>
@@ -381,16 +695,42 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
                                             }).collect_view()}
                                         </select>
                                     </td>
-                                    <td><button class="icon-text danger" on:click=move |_| set_role(email2.clone(), None)>"Remove"</button></td>
+                                    <td><button class="icon" data-tip="Remove from mailbox" aria-label="Remove" on:click=move |_| set_role(email2.clone(), None)><i inner_html=icon("trash")></i></button></td>
                                 </tr>
                             }
                         }).collect_view()}
                     </tbody>
                 </table>
-                <form class="inline-form" on:submit=invite>
-                    <input list=datalist_id.clone() placeholder="Add people by email (comma separated)" prop:value=move || invite_emails.get()
-                        on:input=move |ev| invite_emails.set(event_target_value(&ev))/>
-                    <datalist id=datalist_id>{move || users().into_iter().map(|u| view! { <option value=u.email.clone()>{u.name.clone()}</option> }).collect_view()}</datalist>
+                </div>
+                <div class="add-people-box">
+                <h3>"Add people"</h3>
+                <form class="add-people" on:submit=invite>
+                    <div class="people-picker">
+                        <input placeholder="Pick a person or type an email address" aria-label="People to add" autocomplete="off"
+                            role="combobox" aria-expanded=move || picker_open.get().to_string()
+                            prop:value=move || invite_emails.get()
+                            on:focus=move |_| picker_open.set(true)
+                            on:blur=move |_| picker_open.set(false)
+                            on:keydown=picker_keys
+                            on:input=move |ev| { invite_emails.set(event_target_value(&ev)); picker_open.set(true); highlight.set(0); }/>
+                        <Show when=move || picker_open.get() && !candidates().is_empty()>
+                            <ul class="picker-list" role="listbox">
+                                <li class="picker-head">"People without access to this mailbox"</li>
+                                {move || candidates().into_iter().enumerate().map(|(n, u)| {
+                                    let email = u.email.clone();
+                                    view! {
+                                        <li role="option" class:active=move || highlight.get() == n
+                                            on:mouseenter=move |_| highlight.set(n)
+                                            on:mousedown=move |ev| { ev.prevent_default(); pick(email.clone()); }>
+                                            <span class=format!("avatar mini av-{}", u.color)>{u.initials.clone()}</span>
+                                            <b>{u.name.clone()}</b>
+                                            <small>{u.email.clone()}</small>
+                                        </li>
+                                    }
+                                }).collect_view()}
+                            </ul>
+                        </Show>
+                    </div>
                     <select on:change=move |ev| invite_role.set(Role::parse(&event_target_value(&ev)).unwrap_or(Role::Agent))>
                         <option value="viewer">"Viewer"</option>
                         <option value="agent" selected=true>"Agent"</option>
@@ -398,13 +738,22 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
                     </select>
                     <button class="primary" type="submit">"Add"</button>
                 </form>
-                <RolesHelp/>
+                <small class="hint">"Pick people from the list or type any email address; separate several with commas. Anyone who hasn’t signed in yet gets access on their first sign-in."</small>
+                </div>
+                <div class="help-block"><RolesHelp/></div>
             </section>
 
-            <section class="card">
-                <h2>"Signatures"</h2>
-                <SignatureSettings inbox=inbox.id.clone()/>
-            </section>
+            <form class="card sig-form" on:submit=save_signature>
+                <h2>"Signature"</h2>
+                <p class="hint">"One signature per mailbox. New messages start with it; each person can switch to their own custom signature in the top-right menu."</p>
+                <textarea prop:value=move || signature_body.get() on:input=move |ev| signature_body.set(event_target_value(&ev)) placeholder="Best regards,\n{{name}}\n{{inbox}}"></textarea>
+                <crate::dialogs::PlaceholderHelp/>
+                <div class="sig-preview-box">
+                    <small>"Preview (as it would look for you)"</small>
+                    <pre>{sig_preview}</pre>
+                </div>
+                <div class="dialog-actions"><button class="primary" type="submit">"Save signature"</button></div>
+            </form>
 
             <Show when=move || is_admin.get()>
                 <section class="card danger-zone">
@@ -425,10 +774,105 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
 // Users
 // ---------------------------------------------------------------------------
 
+/// Every mailbox with a role select ("No access" included). `current` holds
+/// (slug or id, role) pairs; changes go to `on_change` as (inbox id, role).
+#[component]
+fn MailboxRoles(#[prop(into)] current: Signal<Vec<(String, Role)>>, on_change: Callback<(String, Option<Role>)>) -> impl IntoView {
+    let d = data();
+    view! {
+        <div class="table-wrap">
+        <table class="members mailbox-roles">
+            <thead><tr><th>"Mailbox"</th><th>"Role"</th></tr></thead>
+            <tbody>
+                {move || {
+                    let roles = current.get();
+                    d.overview.get().map(|o| by_domain(o.inboxes).into_iter().map(|(domain, list)| view! {
+                        <tr class="group-row"><th colspan="2"><i inner_html=icon("globe")></i>{domain}</th></tr>
+                        {list.into_iter().map(|i| {
+                        let role = roles.iter().find(|(k, _)| *k == i.slug || *k == i.id).map(|(_, r)| *r);
+                        let inbox_id = i.id.clone();
+                        view! {
+                            <tr class:no-access=role.is_none()>
+                                <td><span class="person">
+                                    <MailboxMark mark=poposta_core::display::initials(&i.display_name) icon=i.icon.clone()/>
+                                    <span><b>{i.display_name.clone()}</b><small>{i.address.clone()}</small></span>
+                                </span></td>
+                                <td>
+                                    <select aria-label=format!("Role in {}", i.display_name)
+                                        on:change=move |ev| on_change.run((inbox_id.clone(), Role::parse(&event_target_value(&ev))))>
+                                        <option value="" selected=role.is_none()>"No access"</option>
+                                        {[Role::Viewer, Role::Agent, Role::Manager].into_iter().map(|r| view! {
+                                            <option value=r.as_str() selected=role == Some(r)>{r.label()}</option>
+                                        }).collect_view()}
+                                    </select>
+                                </td>
+                            </tr>
+                        }
+                        }).collect_view()}
+                    }).collect_view())
+                }}
+            </tbody>
+        </table>
+        </div>
+    }
+}
+
+/// The domain part of an address.
+fn domain_of(address: &str) -> String {
+    address.rsplit_once('@').map(|(_, d)| d.to_lowercase()).unwrap_or_default()
+}
+
+/// Mailboxes grouped by the domain of their main address, domains and
+/// mailboxes sorted by address.
+fn by_domain(mut inboxes: Vec<AdminInbox>) -> Vec<(String, Vec<AdminInbox>)> {
+    inboxes.sort_by_key(|i| (domain_of(&i.address), i.address.to_lowercase()));
+    let mut out: Vec<(String, Vec<AdminInbox>)> = Vec::new();
+    for i in inboxes {
+        let d = domain_of(&i.address);
+        match out.last_mut() {
+            Some((last, list)) if *last == d => list.push(i),
+            _ => out.push((d, vec![i])),
+        }
+    }
+    out
+}
+
+fn mailbox_chips(list: &[UserMembership]) -> AnyView {
+    if list.is_empty() {
+        view! { <span class="muted">"No mailboxes yet"</span> }.into_any()
+    } else {
+        view! { <div class="chips">{list.iter().map(|m| view! {
+            <span class="chip">{format!("{} · {}", m.inbox_name, m.role.label())}</span>
+        }).collect_view()}</div> }.into_any()
+    }
+}
+
+fn invite_expired(u: &AdminUser) -> bool {
+    u.invite_expires.is_some_and(|t| t < util::now_ms())
+}
+
+/// Runs an admin call, toasts the result, then `after(ok)`.
+fn act_then(fut: Fut<ActionResult>, after: impl FnOnce(bool) + 'static) {
+    let ctx = ctx();
+    let d = data();
+    spawn_local(async move {
+        match fut.await {
+            Ok(r) => {
+                ctx.toast(r.message, None);
+                d.reload();
+                after(true);
+            }
+            Err(e) => {
+                ctx.error(&e);
+                after(false);
+            }
+        }
+    });
+}
+
 #[component]
 pub fn Users() -> impl IntoView {
     let ctx = ctx();
-    let d = data();
     let rows = RwSignal::new(None::<Vec<AdminUser>>);
     let version = RwSignal::new(0u64);
     Effect::new(move |_| {
@@ -441,121 +885,135 @@ pub fn Users() -> impl IntoView {
         });
     });
     let me = ctx.me_id();
-    let act = move |fut: Fut<ActionResult>| {
-        spawn_local(async move {
-            match fut.await {
-                Ok(r) => {
-                    ctx.toast(r.message, None);
-                    version.update(|v| *v += 1);
-                    ctx.refresh_me();
-                    d.reload();
-                }
-                Err(e) => ctx.error(&e),
+    let bump = move |_| version.update(|v| *v += 1);
+
+    // Invite: one email, a role per mailbox.
+    let show_invite = RwSignal::new(false);
+    let email = RwSignal::new(String::new());
+    let picks = RwSignal::new(Vec::<(String, Role)>::new());
+    let pick = Callback::new(move |(inbox_id, role): (String, Option<Role>)| {
+        picks.update(|p| {
+            p.retain(|(id, _)| *id != inbox_id);
+            if let Some(r) = role {
+                p.push((inbox_id, r));
             }
         });
-    };
-
-    // Invite: one email, chosen mailboxes, one role.
-    let email = RwSignal::new(String::new());
-    let role = RwSignal::new(Role::Agent);
-    let picked = RwSignal::new(Vec::<String>::new());
+    });
     let invite = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        let req = AdminInviteRequest { email: email.get_untracked(), inbox_ids: picked.get_untracked(), role: role.get_untracked() };
-        email.set(String::new());
-        picked.set(vec![]);
-        act(Box::pin(async move { api::post::<_, ActionResult>("/admin/invites", &req).await }));
-    };
-    // People invited but not signed in yet, from the mailbox overview.
-    let pending = move || {
-        d.overview.with(|o| {
-            let mut out: Vec<(String, Vec<String>)> = Vec::new();
-            for i in o.iter().flat_map(|o| o.inboxes.iter()) {
-                for m in i.members.iter().filter(|m| m.pending) {
-                    let label = format!("{} · {}", i.display_name, m.role.label());
-                    match out.iter_mut().find(|(e, _)| *e == m.email) {
-                        Some((_, v)) => v.push(label),
-                        None => out.push((m.email.clone(), vec![label])),
-                    }
-                }
+        let req = AdminInviteRequest {
+            email: email.get_untracked(),
+            mailboxes: picks.get_untracked().into_iter().map(|(inbox_id, role)| InviteMailbox { inbox_id, role }).collect(),
+        };
+        act_then(Box::pin(async move { api::post::<_, ActionResult>("/admin/invites", &req).await }), move |ok| {
+            if ok {
+                email.set(String::new());
+                picks.set(vec![]);
+                show_invite.set(false);
             }
-            out
+            version.update(|v| *v += 1);
+        });
+    };
+    let summary = move || {
+        rows.with(|r| {
+            r.as_ref()
+                .map(|r| {
+                    let pending = r.iter().filter(|u| u.pending).count();
+                    let people = r.len() - pending;
+                    match pending {
+                        0 => format!("{people} people"),
+                        n => format!("{people} people · {n} pending invitation{}", if n == 1 { "" } else { "s" }),
+                    }
+                })
+                .unwrap_or_default()
         })
     };
 
     view! {
         <div class="admin-body">
-            <div class="page-head"><h1>"Users"</h1></div>
+            <div class="page-head">
+                <h1>"Users"</h1>
+                <span class="muted">{summary}</span>
+                <button class="primary" on:click=move |_| show_invite.update(|s| *s = !*s)>
+                    <i inner_html=icon("plus")></i>"Invite person"
+                </button>
+            </div>
 
-            <form class="card form-grid" on:submit=invite>
-                <h2>"Invite a person"</h2>
-                <p class="hint">"Sign-in goes through your company identity provider, so PoPosta never creates passwords. Invite someone by email: when they first sign in with that verified email, they get these mailboxes. People who already signed in get access immediately."</p>
-                <div class="inline-form">
-                    <label>"Email"<input type="email" required=true placeholder="name@company.com" prop:value=move || email.get() on:input=move |ev| email.set(event_target_value(&ev))/></label>
-                    <label>"Role"
-                        <select on:change=move |ev| role.set(Role::parse(&event_target_value(&ev)).unwrap_or(Role::Agent))>
-                            <option value="viewer">"Viewer"</option>
-                            <option value="agent" selected=true>"Agent"</option>
-                            <option value="manager">"Manager"</option>
-                        </select>
-                    </label>
-                </div>
-                <div class="checks">
-                    {move || d.overview.get().map(|o| o.inboxes.into_iter().map(|i| {
-                        let id = i.id.clone();
-                        let id2 = i.id.clone();
-                        view! {
-                            <label class="checkline check-card">
-                                <input type="checkbox" prop:checked=move || picked.with(|p| p.contains(&id))
-                                    on:change=move |ev| {
-                                        let on = event_target_checked(&ev);
-                                        let id = id2.clone();
-                                        picked.update(|p| { p.retain(|x| *x != id); if on { p.push(id); } });
-                                    }/>
-                                <MailboxMark mark=poposta_core::display::initials(&i.display_name) icon=i.icon.clone()/>
-                                <span class="menu-copy"><b>{i.display_name.clone()}</b><small>{i.address.clone()}</small></span>
-                            </label>
-                        }
-                    }).collect_view())}
-                </div>
-                <div class="dialog-actions">
-                    <button class="primary" type="submit" prop:disabled=move || picked.with(|p| p.is_empty())>"Invite"</button>
-                </div>
-            </form>
+            <Show when=move || show_invite.get()>
+                <form class="card form-grid" on:submit=invite>
+                    <h2>"Invite a person"</h2>
+                    <p class="hint">"Sign-in goes through your identity provider, so PoPosta never creates passwords or sends invitation mail. When this person first signs in with the verified email below, they get these mailboxes. Someone who already signed in gets access immediately."</p>
+                    <label>"Email"<input type="email" required=true autofocus=true placeholder="name@company.com" prop:value=move || email.get() on:input=move |ev| email.set(event_target_value(&ev))/></label>
+                    <div>
+                        <b class="field-title">"Mailboxes and roles"</b>
+                        <MailboxRoles current=Signal::derive(move || picks.get()) on_change=pick/>
+                    </div>
+                    <div class="dialog-actions">
+                        <button class="primary" type="submit" prop:disabled=move || picks.with(|p| p.is_empty())>
+                            {move || match picks.with(|p| p.len()) {
+                                0 => "Pick at least one mailbox".to_string(),
+                                1 => "Invite to 1 mailbox".to_string(),
+                                n => format!("Invite to {n} mailboxes"),
+                            }}
+                        </button>
+                        <button class="icon-text" type="button" on:click=move |_| show_invite.set(false)>"Cancel"</button>
+                    </div>
+                </form>
+            </Show>
 
             <section class="card">
-                <h2>"People"</h2>
+                <p class="hint">"Everyone who has signed in, including people without mailboxes, and invitations that are still waiting for a first sign-in. Click a row to change mailboxes and roles."</p>
                 <div class="table-wrap">
-                <table class="members users">
-                    <thead><tr><th>"Person"</th><th>"Mailboxes"</th><th>"Last sign-in"</th><th>"Mail-admin"</th><th>"Sessions"</th></tr></thead>
+                <table class="members users clickable">
+                    <thead><tr><th>"Person"</th><th>"Mailboxes"</th><th>"Last sign-in"</th><th></th></tr></thead>
                     <tbody>
                         {move || rows.get().map(|list| list.into_iter().map(|u| {
-                            let id = u.person.id.clone();
-                            let id2 = u.person.id.clone();
-                            let is_me = u.person.id == me;
+                            let navigate = use_navigate();
+                            let href = if u.pending {
+                                format!("/admin/invites/{}", api::enc(&u.person.email))
+                            } else {
+                                format!("/admin/users/{}", u.person.id)
+                            };
+                            let is_me = !u.pending && u.person.id == me;
+                            let expired = invite_expired(&u);
+                            let invited = u.person.email.clone();
                             view! {
-                                <tr>
-                                    <td><span class="person"><span class=format!("avatar av-{}", u.person.color)>{u.person.initials.clone()}</span>
-                                        <span><b>{u.person.name.clone()}{is_me.then(|| " (you)")}</b><small>{u.person.email.clone()}</small></span></span></td>
-                                    <td><div class="chips">{u.memberships.iter().map(|m| view! {
-                                        <A href=format!("/admin/mailboxes/{}", m.inbox_slug) attr:class="chip">{format!("{} · {}", m.inbox_name, m.role.label())}</A>
-                                    }).collect_view()}</div></td>
-                                    <td class="muted">{u.last_login.map(util::list_time).unwrap_or_else(|| "—".into())}</td>
-                                    <td>
-                                        <input type="checkbox" aria-label="Mail-admin" prop:checked=u.is_admin on:change=move |ev| {
-                                            let on = event_target_checked(&ev);
-                                            let url = format!("/admin/users/{id}");
-                                            act(Box::pin(async move { api::put::<_, ActionResult>(&url, &AdminUserUpdate { is_admin: on }).await }));
-                                        }/>
-                                    </td>
-                                    <td class="nowrap">
-                                        <span class="muted">{u.sessions}</span>
-                                        <button class="link small" prop:disabled=u.sessions == 0 title="End every active session of this person"
-                                            on:click=move |_| {
-                                                if !util::confirm("Sign this person out on every device?") { return; }
-                                                let url = format!("/admin/users/{id2}/signout");
-                                                act(Box::pin(async move { api::post::<_, ActionResult>(&url, &()).await }));
-                                            }>"Sign out"</button>
+                                <tr class:pending-row=u.pending on:click=move |_| navigate(&href, Default::default())>
+                                    <td><span class="person">
+                                        <span class=format!("avatar av-{}", u.person.color)>{if u.pending { "?".to_string() } else { u.person.initials.clone() }}</span>
+                                        <span>
+                                            <b>{u.person.name.clone()}{is_me.then(|| " (you)")}
+                                                {u.is_admin.then(|| view! { " " <span class="chip primary-chip small-chip">"PoPosta admin"</span> })}
+                                                {u.pending.then(|| view! { " " <span class=if expired { "chip danger-chip small-chip" } else { "chip warn-chip small-chip" }>
+                                                    {if expired { "Invitation expired" } else { "Invitation pending" }}</span> })}
+                                            </b>
+                                            <small>{if u.pending { "Gets access on first sign-in".to_string() } else { u.person.email.clone() }}</small>
+                                        </span>
+                                    </span></td>
+                                    <td>{mailbox_chips(&u.memberships)}</td>
+                                    <td class="muted nowrap" title=if u.pending {
+                                        u.invite_expires.map(|t| format!("Invitation {} {}", if expired { "expired" } else { "expires" }, util::full_time(t))).unwrap_or_default()
+                                    } else {
+                                        u.last_login.map(util::full_time).unwrap_or_default()
+                                    }>{if u.pending {
+                                        u.invite_expires.map(|t| format!("{} {}", if expired { "Expired" } else { "Expires" }, util::list_time(t))).unwrap_or_default()
+                                    } else {
+                                        u.last_login.map(util::list_time).unwrap_or_else(|| "—".into())
+                                    }}</td>
+                                    <td class="row-end">
+                                        {u.pending.then(|| {
+                                            let invited = invited.clone();
+                                            view! {
+                                                <button class="icon" data-tip="Delete invitation" aria-label="Delete invitation" on:click=move |ev| {
+                                                    ev.stop_propagation();
+                                                    let url = format!("/admin/invites/{}", api::enc(&invited));
+                                                    ctx.ask("Delete invitation?", format!("{invited} will not get any mailboxes when they sign in."), "Delete invitation", move || {
+                                                        let url = url.clone();
+                                                        act_then(Box::pin(async move { api::delete::<ActionResult>(&url).await }), bump);
+                                                    });
+                                                }><i inner_html=icon("trash")></i></button>
+                                            }
+                                        })}
                                     </td>
                                 </tr>
                             }
@@ -565,27 +1023,276 @@ pub fn Users() -> impl IntoView {
                 </div>
             </section>
 
-            <Show when=move || !pending().is_empty()>
-                <section class="card">
-                    <h2>"Invited, not signed in yet"</h2>
-                    <div class="table-wrap">
-                    <table class="members">
-                        <tbody>
-                            {move || pending().into_iter().map(|(email, boxes)| view! {
-                                <tr><td><b>{email}</b></td><td><div class="chips">{boxes.into_iter().map(|b| view! { <span class="chip">{b}</span> }).collect_view()}</div></td></tr>
-                            }).collect_view()}
-                        </tbody>
-                    </table>
-                    </div>
-                </section>
-            </Show>
-
             <section class="card"><RolesHelp open=true/></section>
         </div>
     }
 }
 
-/// What Viewer, Agent, Manager and mail-admin can do.
+/// One person: mailboxes and roles, PoPosta admin rights, sessions, delete.
+#[component]
+pub fn UserDetail() -> impl IntoView {
+    let ctx = ctx();
+    let params = use_params_map();
+    let user_id = Memo::new(move |_| params.read().get("id").unwrap_or_default());
+    let detail = RwSignal::new(None::<AdminUserDetail>);
+    let missing = RwSignal::new(false);
+    let version = RwSignal::new(0u64);
+    Effect::new(move |_| {
+        let id = user_id.get();
+        let _ = version.get();
+        spawn_local(async move {
+            match api::get::<AdminUserDetail>(&format!("/admin/users/{}", api::enc(&id))).await {
+                Ok(u) => {
+                    detail.set(Some(u));
+                    missing.set(false);
+                }
+                Err(e) if e.status == 404 => missing.set(true),
+                Err(e) => ctx.error(&e),
+            }
+        });
+    });
+    let refresh = move |_| version.update(|v| *v += 1);
+    let set_role = Callback::new(move |(inbox_id, role): (String, Option<Role>)| {
+        let url = format!("/admin/users/{}/memberships", user_id.get_untracked());
+        let req = UserMembershipUpdate { inbox_id, role };
+        act_then(Box::pin(async move { api::put::<_, ActionResult>(&url, &req).await }), refresh);
+    });
+    let roles = Signal::derive(move || {
+        detail.with(|d| d.as_ref().map(|d| d.user.memberships.iter().map(|m| (m.inbox_slug.clone(), m.role)).collect()).unwrap_or_default())
+    });
+    let is_me = move || user_id.get() == ctx.me_id();
+    let navigate = use_navigate();
+    let delete_user = move |name: String| {
+        let url = format!("/admin/users/{}", user_id.get_untracked());
+        let navigate = navigate.clone();
+        ctx.ask(
+            format!("Delete {name}?"),
+            "Their mailbox access, sessions, custom signatures and read state are removed. This cannot be undone.",
+            "Delete user",
+            move || {
+                let url = url.clone();
+                let navigate = navigate.clone();
+                act_then(Box::pin(async move { api::delete::<ActionResult>(&url).await }), move |ok| {
+                    if ok {
+                        navigate("/admin/users", Default::default());
+                    }
+                });
+            },
+        );
+    };
+
+    view! {
+        <div class="admin-body">
+            <A href="/admin/users" attr:class="back-crumb"><i inner_html=icon("back")></i>"All users"</A>
+            <Show when=move || missing.get()>
+                <div class="card empty">"This person no longer exists."</div>
+            </Show>
+            {move || detail.get().map(|dt| {
+                let u = dt.user;
+                let name = u.person.name.clone();
+                let delete_user = delete_user.clone();
+                view! {
+                    <div class="page-head">
+                        <span class=format!("avatar big-avatar av-{}", u.person.color)>{u.person.initials.clone()}</span>
+                        <div><h1>{u.person.name.clone()}</h1><small>{u.person.email.clone()}</small></div>
+                        <span class="muted">{u.last_login.map(|t| format!("Last sign-in {}", util::full_time(t))).unwrap_or_else(|| "Never signed in".into())}</span>
+                    </div>
+                    <section class="card">
+                        <h2>"Mailboxes and roles"</h2>
+                        <MailboxRoles current=roles on_change=set_role/>
+                    </section>
+                    <section class="card">
+                        <h2>"Access"</h2>
+                        <div class="switch-row first">
+                            <label class="switch">
+                                <input type="checkbox" prop:checked=u.is_admin prop:disabled=is_me on:change=move |ev| {
+                                    let on = event_target_checked(&ev);
+                                    let url = format!("/admin/users/{}", user_id.get_untracked());
+                                    act_then(Box::pin(async move { api::put::<_, ActionResult>(&url, &AdminUserUpdate { is_admin: on }).await }), refresh);
+                                }/>
+                                <span class="slider"></span>
+                            </label>
+                            <div><b>"PoPosta admin"</b><small>"Can manage every mailbox, domain and user. You can't remove your own PoPosta admin rights."</small></div>
+                        </div>
+                    </section>
+                    <section class="card">
+                        <div class="card-head">
+                            <h2>"Active sessions"</h2>
+                            <button class="icon-text" prop:disabled=dt.sessions.is_empty() on:click=move |_| {
+                                let url = format!("/admin/users/{}/signout", user_id.get_untracked());
+                                ctx.ask("Sign out everywhere?", "Every browser and device this person is signed in on is signed out at once.", "Sign out everywhere", move || {
+                                    let url = url.clone();
+                                    act_then(Box::pin(async move { api::post::<_, ActionResult>(&url, &()).await }), refresh);
+                                });
+                            }><i inner_html=icon("logout")></i>"Sign out everywhere"</button>
+                        </div>
+                        {if dt.sessions.is_empty() {
+                            view! { <p class="muted">"Not signed in anywhere right now."</p> }.into_any()
+                        } else {
+                            view! {
+                                <div class="table-wrap">
+                                <table class="members sessions">
+                                    <thead><tr><th>"Browser"</th><th>"IP address"</th><th>"Signed in"</th><th>"Last used"</th><th></th></tr></thead>
+                                    <tbody>
+                                        {dt.sessions.into_iter().map(|sn| {
+                                            let url = format!("/admin/users/{}/sessions/{}", user_id.get_untracked(), api::enc(&sn.id));
+                                            let current = sn.current;
+                                            view! {
+                                                <tr>
+                                                    <td><span class="session-browser" title=sn.user_agent.clone().unwrap_or_default()>
+                                                        <i inner_html=icon("monitor")></i>
+                                                        <b>{sn.browser.clone()}</b>
+                                                        {current.then(|| view! { <span class="chip primary-chip small-chip">"This browser"</span> })}
+                                                    </span></td>
+                                                    <td class="mono">{sn.ip.clone().unwrap_or_else(|| "—".into())}</td>
+                                                    <td class="muted nowrap" title=util::full_time(sn.created_at)>{util::list_time(sn.created_at)}</td>
+                                                    <td class="muted nowrap" title=util::full_time(sn.last_seen)>{util::list_time(sn.last_seen)}</td>
+                                                    <td class="row-end">
+                                                        <button class="icon-text" on:click=move |_| {
+                                                            let msg = if current { "This is your current browser: you will need to sign in again." } else { "That browser or device is signed out at once." };
+                                                            let url = url.clone();
+                                                            ctx.ask("Sign out this session?", msg, "Sign out", move || {
+                                                                let url = url.clone();
+                                                                act_then(Box::pin(async move { api::delete::<ActionResult>(&url).await }), move |ok| {
+                                                                    if ok && current {
+                                                                        util::set_location("/login");
+                                                                    } else {
+                                                                        version.update(|v| *v += 1);
+                                                                    }
+                                                                });
+                                                            });
+                                                        }>"Sign out"</button>
+                                                    </td>
+                                                </tr>
+                                            }
+                                        }).collect_view()}
+                                    </tbody>
+                                </table>
+                                </div>
+                            }.into_any()
+                        }}
+                    </section>
+                    <section class="card danger-zone">
+                        <h2>"Delete user"</h2>
+                        <p class="hint">"Removes this person from PoPosta: mailbox access, sessions, custom signatures and read state. Mail in the shared mailboxes stays. If they sign in again they come back as a new person without mailboxes; to stop that, remove them in your identity provider."</p>
+                        <Show when=move || !is_me() fallback=|| view! { <p class="muted">"You can't delete your own account. Another PoPosta admin can."</p> }>
+                            <button class="icon-text danger" on:click={ let d = delete_user.clone(); let n = name.clone(); move |_| d(n.clone()) }>
+                                <i inner_html=icon("trash")></i>"Delete user"
+                            </button>
+                        </Show>
+                    </section>
+                    <section class="card"><RolesHelp/></section>
+                }
+            })}
+        </div>
+    }
+}
+
+/// A pending invitation: change its mailboxes and roles, or delete it.
+#[component]
+pub fn InviteDetail() -> impl IntoView {
+    let ctx = ctx();
+    let params = use_params_map();
+    let email = Memo::new(move |_| params.read().get("email").unwrap_or_default().to_lowercase());
+    let invite = RwSignal::new(None::<AdminUser>);
+    let loaded = RwSignal::new(false);
+    let version = RwSignal::new(0u64);
+    Effect::new(move |_| {
+        let e = email.get();
+        let _ = version.get();
+        spawn_local(async move {
+            match api::get::<Vec<AdminUser>>("/admin/users").await {
+                Ok(list) => {
+                    invite.set(list.into_iter().find(|u| u.pending && u.person.email == e));
+                    loaded.set(true);
+                }
+                Err(e) => ctx.error(&e),
+            }
+        });
+    });
+    let navigate = use_navigate();
+    let back = move || navigate("/admin/users", Default::default());
+    let set_role = {
+        let back = back.clone();
+        Callback::new(move |(inbox_id, role): (String, Option<Role>)| {
+            let last = invite.with_untracked(|i| i.as_ref().map(|i| i.memberships.len() <= 1).unwrap_or(false));
+            let url = format!("/admin/invites/{}/memberships", api::enc(&email.get_untracked()));
+            let req = UserMembershipUpdate { inbox_id, role };
+            let back = back.clone();
+            let apply = move || {
+                let (url, req, back) = (url.clone(), req.clone(), back.clone());
+                act_then(Box::pin(async move { api::put::<_, ActionResult>(&url, &req).await }), move |_| {
+                    if role.is_none() && last {
+                        back();
+                    } else {
+                        version.update(|v| *v += 1);
+                    }
+                });
+            };
+            if role.is_none() && last {
+                version.update(|v| *v += 1); // put the select back unless confirmed
+                ctx.ask("Delete the invitation?", "This is the only mailbox in the invitation, so the whole invitation is deleted.", "Delete invitation", apply);
+            } else {
+                apply();
+            }
+        })
+    };
+    let roles = Signal::derive(move || {
+        invite.with(|i| i.as_ref().map(|i| i.memberships.iter().map(|m| (m.inbox_slug.clone(), m.role)).collect()).unwrap_or_default())
+    });
+    let remove = move |_| {
+        let e = email.get_untracked();
+        let url = format!("/admin/invites/{}", api::enc(&e));
+        let back = back.clone();
+        ctx.ask("Delete invitation?", format!("{e} will not get any mailboxes when they sign in."), "Delete invitation", move || {
+            let (url, back) = (url.clone(), back.clone());
+            act_then(Box::pin(async move { api::delete::<ActionResult>(&url).await }), move |ok| {
+                if ok {
+                    back();
+                }
+            });
+        });
+    };
+
+    view! {
+        <div class="admin-body">
+            <A href="/admin/users" attr:class="back-crumb"><i inner_html=icon("back")></i>"All users"</A>
+            <Show when=move || loaded.get() && invite.with(|i| i.is_none())>
+                <div class="card empty">"There is no pending invitation for this address. They may have signed in already."</div>
+            </Show>
+            {move || invite.get().map(|u| {
+                let expired = invite_expired(&u);
+                let remove = remove.clone();
+                view! {
+                    <div class="page-head">
+                        <span class=format!("avatar big-avatar av-{}", u.person.color)>"?"</span>
+                        <div><h1>{u.person.email.clone()}</h1><small>"Gets these mailboxes on first sign-in with this verified email"</small></div>
+                        <span class=if expired { "chip danger-chip" } else { "chip warn-chip" }>
+                            {match (expired, u.invite_expires) {
+                                (true, Some(t)) => format!("Invitation expired {}", util::list_time(t)),
+                                (false, Some(t)) => format!("Invitation pending · expires {}", util::list_time(t)),
+                                _ => "Invitation pending".to_string(),
+                            }}
+                        </span>
+                    </div>
+                    <section class="card">
+                        <h2>"Mailboxes and roles"</h2>
+                        <p class="hint">"Changes apply to the invitation right away; nothing is sent to the person. Changing a role also renews the invitation for 30 days."</p>
+                        <MailboxRoles current=roles on_change=set_role/>
+                    </section>
+                    <section class="card danger-zone">
+                        <h2>"Delete invitation"</h2>
+                        <p class="hint">"If they sign in later anyway, they appear as a person without mailboxes."</p>
+                        <button class="icon-text danger" on:click=remove><i inner_html=icon("trash")></i>"Delete invitation"</button>
+                    </section>
+                    <section class="card"><RolesHelp/></section>
+                }
+            })}
+        </div>
+    }
+}
+
+/// What Viewer, Agent, Manager and PoPosta admin can do.
 #[component]
 pub fn RolesHelp(#[prop(optional)] open: bool) -> impl IntoView {
     view! {
@@ -598,153 +1305,10 @@ pub fn RolesHelp(#[prop(optional)] open: bool) -> impl IntoView {
                     <td>"Everything a Viewer can, plus: reply, send and forward from the mailbox's addresses, shared drafts, labels, archive, spam and trash, star, assign conversations, and edit the shared signatures."</td></tr>
                 <tr><th>"Manager"<small>"per mailbox"</small></th>
                     <td>"Everything an Agent can, plus: add and remove people in this mailbox, change their roles, and change the mailbox's display name and plus-address label setting."</td></tr>
-                <tr><th>"Mail-admin"<small>"global"</small></th>
-                    <td>"Runs PoPosta: creates and deletes mailboxes, adds aliases and domains, sets mailbox icons, manages every membership, grants mail-admin, signs people out, sees system settings and the audit log. A mail-admin reads a mailbox's mail only if they are also a member of it."</td></tr>
+                <tr><th>"PoPosta admin"<small>"global"</small></th>
+                    <td>"Runs PoPosta: creates and deletes mailboxes, adds aliases and domains, sets mailbox icons, manages every person and invitation, grants PoPosta admin, signs people out and deletes them, sees system settings and the audit log. A PoPosta admin reads a mailbox's mail only if they are also a member of it."</td></tr>
             </table>
         </details>
-    }
-}
-
-/// Mailbox icon: pick any image; it is cropped to a centred square and
-/// resized to 128×128 in the browser before upload.
-#[component]
-fn IconCard(inbox_id: String, mark: String, current_icon: Option<String>) -> impl IntoView {
-    let ctx = ctx();
-    let id = StoredValue::new(inbox_id);
-    let current = RwSignal::new(current_icon);
-    let busy = RwSignal::new(false);
-    let save = move |data_url: Option<String>| {
-        let url = format!("/admin/inboxes/{}/icon", id.get_value());
-        let req = IconRequest { data_url: data_url.clone() };
-        run(
-            Box::pin(async move { api::put::<_, AdminInbox>(&url, &req).await }),
-            if data_url.is_some() { "Icon updated" } else { "Icon removed" },
-            move |i| current.set(i.icon),
-        );
-    };
-    view! {
-        <section class="card">
-            <h2>"Icon"</h2>
-            <div class="icon-row">
-                {move || view! { <MailboxMark mark=mark.clone() icon=current.get() big=true/> }}
-                <label class="icon-text file-button">
-                    <i inner_html=icon("image")></i>{move || if busy.get() { "Processing…" } else { "Upload image" }}
-                    <input type="file" accept="image/*" hidden=true on:change=move |ev| {
-                        busy.set(true);
-                        spawn_local(async move {
-                            match crate::ui::crop_icon_from_input(&ev).await {
-                                Ok(Some(data)) => save(Some(data)),
-                                Ok(None) => {}
-                                Err(e) => ctx.toast(e, None),
-                            }
-                            busy.set(false);
-                        });
-                    }/>
-                </label>
-                <Show when=move || current.with(|c| c.is_some())>
-                    <button class="icon-text" on:click=move |_| save(None)>"Remove"</button>
-                </Show>
-            </div>
-            <p class="hint">"Any image works: it is cropped to a square from the centre and resized to 128×128. Shown in the mailbox switcher and lists."</p>
-        </section>
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Domains
-// ---------------------------------------------------------------------------
-
-#[component]
-pub fn Domains() -> impl IntoView {
-    let ctx = ctx();
-    let rows = RwSignal::new(None::<Vec<DomainInfo>>);
-    let version = RwSignal::new(0u64);
-    let name = RwSignal::new(String::new());
-    let shown = RwSignal::new(None::<String>);
-    Effect::new(move |_| {
-        let _ = version.get();
-        spawn_local(async move {
-            match api::get::<Vec<DomainInfo>>("/admin/domains").await {
-                Ok(r) => rows.set(Some(r)),
-                Err(e) => ctx.error(&e),
-            }
-        });
-    });
-    let act = move |fut: Fut<ActionResult>| {
-        spawn_local(async move {
-            match fut.await {
-                Ok(r) => {
-                    ctx.toast(r.message, None);
-                    version.update(|v| *v += 1);
-                    data().reload();
-                }
-                Err(e) => ctx.error(&e),
-            }
-        });
-    };
-    let add = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
-        let req = DomainRequest { name: name.get_untracked() };
-        name.set(String::new());
-        act(Box::pin(async move { api::post::<_, ActionResult>("/admin/domains", &req).await }));
-    };
-    view! {
-        <div class="admin-body">
-            <div class="page-head"><h1>"Domains"</h1></div>
-            <form class="card form-grid" on:submit=add>
-                <h2>"Add a domain"</h2>
-                <p class="hint">"Mailboxes and aliases can live on any of these domains. Stalwart creates DKIM keys for a new domain; publish the DNS records it lists before moving mail over."</p>
-                <div class="inline-form">
-                    <input required=true placeholder="example.com" prop:value=move || name.get() on:input=move |ev| name.set(event_target_value(&ev))/>
-                    <button class="primary" type="submit">"Add domain"</button>
-                </div>
-            </form>
-            {move || rows.get().map(|list| list.into_iter().map(|dm| {
-                let n1 = dm.name.clone();
-                let n2 = dm.name.clone();
-                let n3 = dm.name.clone();
-                let zone = dm.dns_zone.clone();
-                let zone_copy = dm.dns_zone.clone();
-                let in_use = !dm.addresses.is_empty();
-                view! {
-                    <section class="card">
-                        <div class="page-head">
-                            <i class="domain-icon" inner_html=icon("globe")></i>
-                            <div><h2>{dm.name.clone()}</h2>
-                                <small>{format!("{} · plus addressing {}", if dm.enabled { "enabled" } else { "disabled" }, if dm.sub_addressing { "on" } else { "off" })}</small></div>
-                            <div class="row-actions">
-                                <button class="icon-text" on:click=move |_| shown.update(|s| *s = if s.as_deref() == Some(n1.as_str()) { None } else { Some(n1.clone()) })>
-                                    {move || if shown.get().as_deref() == Some(n2.as_str()) { "Hide DNS records" } else { "DNS records" }}
-                                </button>
-                                <button class="icon-text danger" prop:disabled=in_use
-                                    title=if in_use { "Remove its mailboxes and aliases first" } else { "Delete this domain" }
-                                    on:click=move |_| {
-                                        if !util::confirm(&format!("Delete {n3}? Its DKIM keys are removed too.")) { return; }
-                                        let url = format!("/admin/domains/{}", api::enc(&n3));
-                                        act(Box::pin(async move { api::delete::<ActionResult>(&url).await }));
-                                    }>"Delete"</button>
-                            </div>
-                        </div>
-                        <ul class="chips">
-                            {if dm.addresses.is_empty() {
-                                view! { <li class="muted">"No mailboxes or aliases yet"</li> }.into_any()
-                            } else {
-                                dm.addresses.iter().map(|a| view! { <li class="chip">{a.clone()}</li> }).collect_view().into_any()
-                            }}
-                        </ul>
-                        <Show when={ let n = dm.name.clone(); move || shown.get().as_deref() == Some(n.as_str()) }>
-                            <div class="dns">
-                                <div class="dns-head">
-                                    <span class="hint">"Publish these records at your DNS provider (MX, SPF, DKIM, DMARC, MTA-STS, TLS reporting, autoconfig)."</span>
-                                    <button class="icon-text" on:click={ let z = zone_copy.clone(); move |_| { crate::ui::copy_text(&z); ctx.toast("DNS records copied", None); } }>"Copy"</button>
-                                </div>
-                                <pre class="zone">{zone.clone()}</pre>
-                            </div>
-                        </Show>
-                    </section>
-                }
-            }).collect_view())}
-        </div>
     }
 }
 
@@ -778,27 +1342,13 @@ pub fn System() -> impl IntoView {
                         {row("Messages indexed", i.messages.to_string())}
                     </table>
                 </section>
+                <SignInSettings/>
                 <section class="card">
-                    <h2>"Single sign-on (OIDC)"</h2>
+                    <h2>"Server"</h2>
                     <table class="kv">
-                        {row("Issuer", i.oidc_issuer.clone())}
-                        {row("Client ID", i.oidc_client_id.clone())}
-                        {row("Redirect URI", i.oidc_redirect_uri.clone())}
-                        {row("Scopes", i.oidc_scopes.clone())}
-                        {row("First mail-admin", i.first_admin.clone())}
                         {row("Public URL", i.public_url.clone())}
+                        {row("First PoPosta admin", i.first_admin.clone())}
                     </table>
-                    <details class="roles-help">
-                        <summary><i inner_html=icon("help")></i>"Connect Zitadel (or another OIDC provider)"</summary>
-                        <ol class="steps">
-                            <li>"In Zitadel, open your project and add an application of type "<b>"Web"</b>", authentication method "<b>"Code"</b>" (PKCE with a client secret)."</li>
-                            <li>"Redirect URI: "<code>{i.oidc_redirect_uri.clone()}</code></li>
-                            <li>"Turn on "<b>"Refresh token"</b>" and "<b>"User info inside ID token"</b>", so PoPosta gets email, verified-email and name."</li>
-                            <li>"Set MFA and password policies in Zitadel; PoPosta follows them."</li>
-                            <li>"On the server, put the values in "<code>"poposta.env"</code>": "<code>"OIDC_ISSUER"</code>" (your Zitadel URL), "<code>"OIDC_CLIENT_ID"</code>", "<code>"OIDC_CLIENT_SECRET"</code>", then restart PoPosta."</li>
-                        </ol>
-                        <p class="hint">"These live in server configuration rather than this page on purpose: a wrong value here would lock everyone out. People are keyed by issuer + subject; after a provider change they are re-linked by verified email on first sign-in."</p>
-                    </details>
                 </section>
                 <section class="card">
                     <h2>"Usage"</h2>
@@ -814,43 +1364,203 @@ pub fn System() -> impl IntoView {
     }
 }
 
+/// Sign-in provider: shown, changed, and activated only after a successful
+/// test sign-in by a PoPosta admin.
+#[component]
+fn SignInSettings() -> impl IntoView {
+    let ctx = ctx();
+    let info = RwSignal::new(None::<AuthSettings>);
+    let editing = RwSignal::new(false);
+    let issuer = RwSignal::new(String::new());
+    let client_id = RwSignal::new(String::new());
+    let secret = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let query = leptos_router::hooks::use_query_map();
+    Effect::new(move |_| {
+        spawn_local(async move {
+            match api::get::<AuthSettings>("/admin/auth").await {
+                Ok(i) => info.set(Some(i)),
+                Err(e) => ctx.error(&e),
+            }
+        });
+    });
+    // Back from a test sign-in.
+    Effect::new(move |_| {
+        let q = query.read();
+        if q.get("auth").as_deref() == Some("activated") {
+            ctx.toast("New sign-in settings are active", None);
+        }
+        if let Some(e) = q.get("auth_error") {
+            error.set(Some(e));
+        }
+    });
+    let start_edit = move |_| {
+        if let Some(i) = info.get_untracked() {
+            issuer.set(i.issuer);
+            client_id.set(i.client_id);
+        }
+        secret.set(String::new());
+        error.set(None);
+        editing.set(true);
+    };
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let s = secret.get_untracked();
+        let req = AuthSettingsInput { issuer: issuer.get_untracked(), client_id: client_id.get_untracked(), client_secret: (!s.trim().is_empty()).then_some(s) };
+        busy.set(true);
+        error.set(None);
+        spawn_local(async move {
+            match api::put::<_, AuthSettings>("/admin/auth/pending", &req).await {
+                // Off to the provider: the settings go live when this sign-in works.
+                Ok(_) => util::set_location("/auth/test"),
+                Err(e) => {
+                    busy.set(false);
+                    error.set(Some(e.message));
+                }
+            }
+        });
+    };
+    let discard = move |_| {
+        spawn_local(async move {
+            match api::delete::<AuthSettings>("/admin/auth/pending").await {
+                Ok(i) => {
+                    info.set(Some(i));
+                    error.set(None);
+                    ctx.toast("New settings discarded", None);
+                }
+                Err(e) => ctx.error(&e),
+            }
+        });
+    };
+    let row = |k: &'static str, v: String| view! { <tr><th>{k}</th><td>{v}</td></tr> };
+    view! {
+        <section class="card">
+            <div class="card-head">
+                <h2>"Sign-in (OIDC)"</h2>
+                <Show when=move || !editing.get() && info.with(|i| i.as_ref().is_some_and(|i| !i.env_override))>
+                    <button class="icon-text" on:click=start_edit><i inner_html=icon("pen")></i>"Change"</button>
+                </Show>
+            </div>
+            {move || error.get().map(|e| view! { <div class="notice warn">{e}</div> })}
+            {move || info.get().map(|i| {
+                let redirect = i.redirect_uri.clone();
+                let redirect_copy = i.redirect_uri.clone();
+                view! {
+                    {i.pending.clone().map(|p| view! {
+                        <div class="notice warn pending-auth">
+                            <span>{format!("New settings are waiting for a test sign-in: {} · {}", p.issuer, p.client_id)}</span>
+                            <a class="icon-text" href="/auth/test" rel="external">"Test sign-in"</a>
+                            <button class="icon-text" on:click=discard>"Discard"</button>
+                        </div>
+                    })}
+                    {i.env_override.then(|| view! {
+                        <div class="notice">"POPOSTA_AUTH_FROM_ENV is set on the server, so these values come from poposta.env and can't be changed here."</div>
+                    })}
+                    <table class="kv">
+                        {row("Provider (issuer)", i.issuer.clone())}
+                        {row("Client ID", i.client_id.clone())}
+                        {row("Client secret", if i.has_secret { "•••••••• (set)".into() } else { "not set".into() })}
+                        <tr><th>"Redirect URI"</th><td><code>{redirect.clone()}</code>" "
+                            <button class="link" on:click=move |_| { crate::ui::copy_text(&redirect_copy); ctx.toast("Redirect URI copied", None); }>"Copy"</button></td></tr>
+                        {row("Scopes", i.scopes.clone())}
+                        {row("Managed in", if i.source == "database" { "This page".to_string() } else { "poposta.env on the server".to_string() })}
+                    </table>
+                    <details class="roles-help">
+                        <summary><i inner_html=icon("help")></i>"Connect Zitadel (or another OIDC provider)"</summary>
+                        <ol class="steps">
+                            <li>"In Zitadel, open your project and add an application of type "<b>"Web"</b>", authentication method "<b>"Code"</b>" (PKCE with a client secret)."</li>
+                            <li>"Redirect URI: "<code>{redirect}</code></li>
+                            <li>"Turn on "<b>"Refresh token"</b>" and "<b>"User info inside ID token"</b>", so PoPosta gets email, verified-email and name."</li>
+                            <li>"Click "<b>"Change"</b>" above and enter the issuer (your Zitadel URL), client ID and client secret."</li>
+                            <li>"You are sent to the provider to sign in once. The new settings go live only if that works and you sign in as a PoPosta admin, so a typo can't lock anyone out."</li>
+                        </ol>
+                        <p class="hint">"People are keyed by issuer + subject; after a provider change they are re-linked by verified email on their next sign-in, and current sessions stay signed in. If sign-in ever breaks, set "<code>"POPOSTA_AUTH_FROM_ENV=true"</code>" in poposta.env and restart to fall back to the values there."</p>
+                    </details>
+                }
+            })}
+            <Show when=move || editing.get()>
+                <form class="form-grid auth-form" on:submit=save>
+                    <label>"Issuer URL"<input type="url" required=true placeholder="https://login.example.com" prop:value=move || issuer.get() on:input=move |ev| issuer.set(event_target_value(&ev))/></label>
+                    <label>"Client ID"<input required=true prop:value=move || client_id.get() on:input=move |ev| client_id.set(event_target_value(&ev))/></label>
+                    <label>"Client secret"<input type="password" autocomplete="new-password" placeholder="Leave empty to keep the current secret"
+                        prop:value=move || secret.get() on:input=move |ev| secret.set(event_target_value(&ev))/></label>
+                    <p class="hint">"Saving checks that the provider answers, then sends you there to sign in with your own account. Nothing changes for anyone until that test sign-in succeeds."</p>
+                    <div class="dialog-actions">
+                        <button class="primary" type="submit" prop:disabled=move || busy.get()>{move || if busy.get() { "Checking the provider…" } else { "Save and test sign-in" }}</button>
+                        <button class="icon-text" type="button" on:click=move |_| editing.set(false)>"Cancel"</button>
+                    </div>
+                </form>
+            </Show>
+        </section>
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Audit log
 // ---------------------------------------------------------------------------
 
 #[component]
 pub fn AuditLog() -> impl IntoView {
+    const PER_PAGE: i64 = 100;
     let ctx = ctx();
-    let rows = RwSignal::new(Vec::<AuditEntry>::new());
+    let page = RwSignal::new(None::<AuditPage>);
+    let offset = RwSignal::new(0i64);
+    let loading = RwSignal::new(false);
+    // Only the page being looked at is fetched.
     Effect::new(move |_| {
+        let off = offset.get();
+        loading.set(true);
         spawn_local(async move {
-            match api::get::<Vec<AuditEntry>>("/admin/audit?limit=300").await {
-                Ok(r) => rows.set(r),
+            match api::get::<AuditPage>(&format!("/admin/audit?limit={PER_PAGE}&offset={off}")).await {
+                Ok(p) => page.set(Some(p)),
                 Err(e) => ctx.error(&e),
             }
+            loading.set(false);
         });
     });
+    let total = move || page.with(|p| p.as_ref().map(|p| p.total).unwrap_or(0));
+    let pager = move || {
+        view! {
+            <div class="pager">
+                <span class="muted">{move || {
+                    let t = total();
+                    let o = offset.get();
+                    if t == 0 { "No entries".to_string() } else { format!("{}–{} of {}", o + 1, (o + PER_PAGE).min(t), t) }
+                }}</span>
+                <button class="icon" data-tip="Newer" aria-label="Newer entries" prop:disabled=move || offset.get() == 0 || loading.get()
+                    on:click=move |_| offset.update(|o| *o = (*o - PER_PAGE).max(0))><i inner_html=icon("left")></i></button>
+                <button class="icon" data-tip="Older" aria-label="Older entries" prop:disabled={move || offset.get() + PER_PAGE >= total() || loading.get()}
+                    on:click=move |_| { offset.update(|o| *o += PER_PAGE); util::scroll_top(); }><i inner_html=icon("chevron")></i></button>
+            </div>
+        }
+    };
     view! {
         <div class="admin-body">
-            <div class="page-head"><h1>"Audit log"</h1></div>
-            <p class="hint">"Append-only. Sends, deletes, membership and signature changes, and every thread action, from every client."</p>
+            <div class="page-head"><h1>"Audit log"</h1>{pager()}</div>
+            <p class="hint">"Append-only. Sends, deletes, membership and signature changes, and every thread action, from every client. Newest first, 100 per page."</p>
             <section class="card">
+                <div class="table-wrap">
                 <table class="audit">
                     <thead><tr><th>"When"</th><th>"Who"</th><th>"Mailbox"</th><th>"Action"</th><th>"Detail"</th><th>"Via"</th></tr></thead>
-                    <tbody>
-                        <For each=move || rows.get() key=|r| (r.at, r.action.clone(), r.thread_id.clone(), r.detail.clone()) let:r>
+                    <tbody class:loading=move || loading.get()>
+                        {move || page.get().map(|p| p.entries.into_iter().map(|r| view! {
                             <tr>
-                                <td>{util::full_time(r.at)}</td>
+                                <td class="nowrap">{util::full_time(r.at)}</td>
                                 <td>{r.actor.clone().unwrap_or_else(|| "system".into())}</td>
                                 <td>{r.inbox.clone().unwrap_or_default()}</td>
                                 <td><code>{r.action.clone()}</code></td>
                                 <td>{r.detail.clone().or(r.thread_id.clone().map(|t| format!("thread {t}"))).unwrap_or_default()}</td>
                                 <td>{r.via.clone()}</td>
                             </tr>
-                        </For>
+                        }).collect_view())}
                     </tbody>
                 </table>
+                </div>
             </section>
+            <Show when={move || total() > PER_PAGE}>
+                <div class="pager-bottom">{pager()}</div>
+            </Show>
         </div>
     }
 }

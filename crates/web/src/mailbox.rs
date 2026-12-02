@@ -121,6 +121,11 @@ pub fn MailboxPage() -> impl IntoView {
     Effect::new(move |_| {
         let path = pathname.get();
         let search = search_str.get();
+        // This effect can run once more while navigating into a thread; never
+        // record a thread URL as the list to go back to.
+        if path.contains("/t/") || path.starts_with("/admin") {
+            return;
+        }
         ctx.last_list.set(Some(if search.is_empty() { path } else { format!("{path}?{}", search.trim_start_matches('?')) }));
     });
 
@@ -266,30 +271,30 @@ pub fn MailboxPage() -> impl IntoView {
                             let keys: Vec<String> = threads().iter().map(key).collect();
                             selected.update(|s| if on { s.extend(keys) } else { s.clear() });
                         }/>
-                    <button class="icon" title="Refresh" aria-label="Refresh" on:click=move |_| force.update(|f| *f += 1)><i inner_html=icon("refresh")></i></button>
+                    <button class="icon" data-tip="Refresh" aria-label="Refresh" on:click=move |_| force.update(|f| *f += 1)><i inner_html=icon("refresh")></i></button>
                     <Show when=move || !selected.with(|s| s.is_empty())>
                         <span class="toolbar-separator"></span>
                         {move || match folder() {
                             Some(Folder::Trash) => view! {
                                 <button class="icon-text" on:click=move |_| act_on(ThreadAction::Untrash, false)><i inner_html=icon("inbox")></i>"Restore"</button>
-                                <button class="icon-text danger" on:click=move |_| if util::confirm("Delete these conversations forever? This cannot be undone.") { act_on(ThreadAction::DeleteForever, false) }>"Delete forever"</button>
+                                <button class="icon-text danger" on:click=move |_| ctx.ask("Delete forever?", "The selected conversations are deleted for everyone in this mailbox. This cannot be undone.", "Delete forever", move || act_on(ThreadAction::DeleteForever, false))>"Delete forever"</button>
                             }.into_any(),
                             Some(Folder::Spam) => view! {
                                 <button class="icon-text" on:click=move |_| act_on(ThreadAction::NotSpam, false)><i inner_html=icon("inbox")></i>"Not spam"</button>
-                                <button class="icon-text danger" on:click=move |_| if util::confirm("Delete these conversations forever? This cannot be undone.") { act_on(ThreadAction::DeleteForever, false) }>"Delete forever"</button>
+                                <button class="icon-text danger" on:click=move |_| ctx.ask("Delete forever?", "The selected conversations are deleted for everyone in this mailbox. This cannot be undone.", "Delete forever", move || act_on(ThreadAction::DeleteForever, false))>"Delete forever"</button>
                             }.into_any(),
                             Some(Folder::Inbox) => view! {
-                                <button class="icon" title="Archive (e)" aria-label="Archive" on:click=move |_| act_on(ThreadAction::Archive, false)><i inner_html=icon("archive")></i></button>
-                                <button class="icon" title="Spam" aria-label="Report spam" on:click=move |_| act_on(ThreadAction::Spam, false)><i inner_html=icon("spam")></i></button>
-                                <button class="icon" title="Trash (#)" aria-label="Move to Trash" on:click=move |_| act_on(ThreadAction::Trash, false)><i inner_html=icon("trash")></i></button>
+                                <button class="icon" data-tip="Archive (e)" aria-label="Archive" on:click=move |_| act_on(ThreadAction::Archive, false)><i inner_html=icon("archive")></i></button>
+                                <button class="icon" data-tip="Spam" aria-label="Report spam" on:click=move |_| act_on(ThreadAction::Spam, false)><i inner_html=icon("spam")></i></button>
+                                <button class="icon" data-tip="Trash (#)" aria-label="Move to Trash" on:click=move |_| act_on(ThreadAction::Trash, false)><i inner_html=icon("trash")></i></button>
                             }.into_any(),
                             _ => view! {
-                                <button class="icon" title="Move to Inbox" aria-label="Move to Inbox" on:click=move |_| act_on(ThreadAction::MoveToInbox, false)><i inner_html=icon("inbox")></i></button>
-                                <button class="icon" title="Trash (#)" aria-label="Move to Trash" on:click=move |_| act_on(ThreadAction::Trash, false)><i inner_html=icon("trash")></i></button>
+                                <button class="icon" data-tip="Move to Inbox" aria-label="Move to Inbox" on:click=move |_| act_on(ThreadAction::MoveToInbox, false)><i inner_html=icon("inbox")></i></button>
+                                <button class="icon" data-tip="Trash (#)" aria-label="Move to Trash" on:click=move |_| act_on(ThreadAction::Trash, false)><i inner_html=icon("trash")></i></button>
                             }.into_any(),
                         }}
-                        <button class="icon" title="Mark as read (Shift+I)" aria-label="Mark as read" on:click=move |_| act_on(ThreadAction::Read, false)><i inner_html=icon("mail")></i></button>
-                        <button class="icon-text" title="Mark as unread (Shift+U)" on:click=move |_| act_on(ThreadAction::Unread, false)>"Unread"</button>
+                        <button class="icon" data-tip="Mark as read (Shift+I)" aria-label="Mark as read" on:click=move |_| act_on(ThreadAction::Read, false)><i inner_html=icon("mail")></i></button>
+                        <button class="icon-text" data-tip="Mark as unread (Shift+U)" on:click=move |_| act_on(ThreadAction::Unread, false)>"Unread"</button>
                         <span class="selection">{move || format!("{} selected", selected.with(|s| s.len()))}</span>
                     </Show>
                     <Show when=move || selected.with(|s| s.is_empty()) && folder() == Some(Folder::Inbox) && single_inbox()>
@@ -308,9 +313,9 @@ pub fn MailboxPage() -> impl IntoView {
                 <div class="toolbar">
                     <span class="list-heading">{heading}</span>
                     <span id="range">{range}</span>
-                    <button class="icon" aria-label="Newer" prop:disabled=move || offset.get() == 0
+                    <button class="icon" aria-label="Newer" data-tip="Newer page" prop:disabled=move || offset.get() == 0
                         on:click=move |_| offset.update(|o| *o = (*o - 100).max(0))><i inner_html=icon("left")></i></button>
-                    <button class="icon" aria-label="Older" prop:disabled=move || page.with(|p| p.as_ref().and_then(|p| p.next_cursor.clone()).is_none())
+                    <button class="icon" aria-label="Older" data-tip="Older page" prop:disabled=move || page.with(|p| p.as_ref().and_then(|p| p.next_cursor.clone()).is_none())
                         on:click=move |_| offset.update(|o| *o += 100)><i inner_html=icon("chevron")></i></button>
                 </div>
             </div>

@@ -103,6 +103,24 @@ pub async fn aliases(db: &PgPool, inbox: Uuid) -> ApiResult<Vec<String>> {
     Ok(rows.into_iter().map(|(a,)| a).collect())
 }
 
+pub async fn alias_infos(db: &PgPool, inbox: Uuid) -> ApiResult<Vec<poposta_api_types::AliasInfo>> {
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT address, display_name FROM inbox_aliases WHERE inbox_id = $1 ORDER BY address")
+            .bind(inbox)
+            .fetch_all(db)
+            .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(address, display_name)| poposta_api_types::AliasInfo { address, display_name: display_name.filter(|n| !n.trim().is_empty()) })
+        .collect())
+}
+
+/// The From name for an address of this inbox (alias name, else mailbox name).
+pub async fn from_name(db: &PgPool, inbox: &InboxRow, address: &str) -> ApiResult<String> {
+    let alias = alias_infos(db, inbox.id).await?.into_iter().find(|a| a.address.eq_ignore_ascii_case(address));
+    Ok(alias.and_then(|a| a.display_name).unwrap_or_else(|| inbox.display_name.clone()))
+}
+
 /// The inbox address followed by its aliases.
 pub async fn own_addresses(db: &PgPool, inbox: &InboxRow) -> ApiResult<Vec<String>> {
     let mut v = vec![inbox.address.clone()];

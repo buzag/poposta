@@ -68,8 +68,11 @@ pub struct LabelInfo {
     pub name: String,
     /// Index into the label palette.
     pub color: i32,
-    /// Threads in the Inbox carrying this label that are unread for me.
+    /// Conversations carrying this label that are unread for me.
     pub unread: i64,
+    /// All conversations carrying this label (outside Trash and Spam).
+    #[serde(default)]
+    pub total: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -86,7 +89,7 @@ pub struct InboxInfo {
     /// URL slug, e.g. "hello" for hello@studionorth.test.
     pub slug: String,
     pub address: String,
-    pub aliases: Vec<String>,
+    pub aliases: Vec<AliasInfo>,
     pub display_name: String,
     pub mark: String,
     /// Square mailbox icon as a data URL, if an admin set one.
@@ -101,6 +104,8 @@ pub struct Me {
     pub user: Person,
     pub is_admin: bool,
     pub inboxes: Vec<InboxInfo>,
+    /// Personal start page after sign-in.
+    pub start_path: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -262,6 +267,11 @@ pub struct Message {
     /// For mail sent from PoPosta: who pressed Send.
     pub sent_by: Option<Person>,
     pub is_draft: bool,
+    /// Recipients for replying to this particular message.
+    #[serde(default)]
+    pub reply_all: ReplyDefaults,
+    #[serde(default)]
+    pub reply_sender: ReplyDefaults,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -276,7 +286,6 @@ pub struct DraftInfo {
     pub bcc: String,
     pub subject: String,
     pub body: String,
-    pub signature_id: Option<String>,
     pub updated_at: Millis,
     /// The email id this draft replies to.
     pub in_reply_to: Option<String>,
@@ -377,7 +386,6 @@ pub struct DraftInput {
     pub subject: String,
     /// Rich-text body (HTML); sanitised on the server.
     pub body: String,
-    pub signature_id: Option<String>,
     #[serde(default)]
     pub attachments: Vec<OutgoingAttachment>,
 }
@@ -413,34 +421,48 @@ pub struct UndoSendResult {
 }
 
 // ---------------------------------------------------------------------------
-// Signatures
+// Signatures: one per mailbox, plus an optional custom one per user
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Signature {
-    pub id: String,
+pub struct SignatureSettings {
+    /// The mailbox signature template (placeholders not filled in).
+    pub mailbox: String,
+    /// This user's custom template for the mailbox (may be empty).
+    pub custom: String,
+    pub use_custom: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MySignatureUpdate {
+    pub use_custom: bool,
+    /// New custom template; None keeps the stored one.
+    pub custom: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MailboxSignatureUpdate {
+    pub body: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PreferencesUpdate {
+    /// Start page after sign-in, e.g. "/i/all/inbox" or "/i/hello/label/x". None = default.
+    pub start_path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UserMembershipUpdate {
     pub inbox_id: String,
-    pub name: String,
-    pub body: String,
-    pub updated_by: Option<String>,
-    pub updated_at: Millis,
+    /// None removes the user from the mailbox.
+    pub role: Option<Role>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SignatureList {
-    pub signatures: Vec<Signature>,
-    pub my_default: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SignatureInput {
-    pub name: String,
-    pub body: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SignatureChoice {
-    pub signature_id: Option<String>,
+pub struct AliasInfo {
+    pub address: String,
+    /// Shown as the From name when sending from this address; None = mailbox name.
+    pub display_name: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -473,10 +495,11 @@ pub struct AdminInbox {
     pub address: String,
     pub display_name: String,
     pub domain: String,
-    pub aliases: Vec<String>,
+    pub aliases: Vec<AliasInfo>,
     pub autolabel_mode: String,
     pub members: Vec<Member>,
     pub icon: Option<String>,
+    pub signature: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -506,8 +529,8 @@ pub struct DomainRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminInviteRequest {
     pub email: String,
-    pub inbox_ids: Vec<String>,
-    pub role: Role,
+    /// Each mailbox with its own role.
+    pub mailboxes: Vec<InviteMailbox>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -534,6 +557,8 @@ pub struct RoleChange {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AliasRequest {
     pub address: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -548,6 +573,13 @@ pub struct AdminOverview {
     pub inboxes: Vec<AdminInbox>,
     pub users: Vec<Person>,
     pub domains: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuditPage {
+    pub entries: Vec<AuditEntry>,
+    pub total: i64,
+    pub offset: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -616,6 +648,9 @@ pub struct UserMembership {
     pub role: Role,
 }
 
+/// A row of the admin's People list: someone who has signed in, or an
+/// invitation nobody has signed in for yet (`pending`; `person.id` is empty
+/// and `person.name` is the email).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminUser {
     pub person: Person,
@@ -623,11 +658,74 @@ pub struct AdminUser {
     pub last_login: Option<Millis>,
     pub sessions: i64,
     pub memberships: Vec<UserMembership>,
+    #[serde(default)]
+    pub pending: bool,
+    /// When a pending invitation expires.
+    #[serde(default)]
+    pub invite_expires: Option<Millis>,
+}
+
+/// One browser session, for the admin's user page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub id: String,
+    /// "Chrome 131 on macOS".
+    pub browser: String,
+    pub user_agent: Option<String>,
+    pub ip: Option<String>,
+    pub created_at: Millis,
+    pub last_seen: Millis,
+    pub expires_at: Millis,
+    /// The admin's own current browser.
+    pub current: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminUserDetail {
+    pub user: AdminUser,
+    pub sessions: Vec<SessionInfo>,
+}
+
+/// One mailbox and role in an invitation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InviteMailbox {
+    pub inbox_id: String,
+    pub role: Role,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminUserUpdate {
     pub is_admin: bool,
+}
+
+/// Sign-in provider settings as the admin UI sees them (never the secret).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuthSettings {
+    /// "database" (set here) or "environment" (poposta.env).
+    pub source: String,
+    pub issuer: String,
+    pub client_id: String,
+    pub has_secret: bool,
+    pub redirect_uri: String,
+    pub scopes: String,
+    /// POPOSTA_AUTH_FROM_ENV is set: the UI can't change anything.
+    pub env_override: bool,
+    /// New values waiting for a successful test sign-in.
+    pub pending: Option<PendingAuth>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PendingAuth {
+    pub issuer: String,
+    pub client_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuthSettingsInput {
+    pub issuer: String,
+    pub client_id: String,
+    /// None (or empty) keeps the current secret.
+    pub client_secret: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

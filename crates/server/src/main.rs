@@ -35,7 +35,7 @@ pub struct AppState {
     pub st: Arc<Stalwart>,
     pub cfg: Arc<config::Config>,
     pub hub: Arc<live::Hub>,
-    pub oidc: Arc<auth::Oidc>,
+    pub oidc: Arc<auth::OidcHolder>,
     pub leptos_options: LeptosOptions,
 }
 
@@ -63,7 +63,9 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let hub = live::Hub::new(db.clone());
-    let oidc = Arc::new(auth::Oidc::discover(&cfg).await?);
+    let (settings, source) = auth::startup_settings(&cfg, &db).await?;
+    tracing::info!(issuer = %settings.issuer, source, "sign-in provider");
+    let oidc = Arc::new(auth::OidcHolder::new(auth::Oidc::discover(settings, &cfg.public_url, 30).await?, source));
 
     let conf = get_configuration(None)?;
     let leptos_options = conf.leptos_options;
@@ -98,11 +100,14 @@ async fn main() -> anyhow::Result<()> {
         .route("/attachments/{inbox}/{blob}/{name}", get(threads::attachment))
         .route("/image-proxy", get(html::image_proxy))
         .route("/inboxes/{inbox}/labels", post(actions::create_label))
-        .route("/inboxes/{inbox}/labels/{label}", delete(actions::delete_label))
+        .route("/inboxes/{inbox}/labels/{label}", delete(actions::delete_label).put(actions::update_label))
         .route("/inboxes/{inbox}/members", get(admin::inbox_members))
-        .route("/inboxes/{inbox}/signatures", get(signatures::list).post(signatures::create))
-        .route("/inboxes/{inbox}/signatures/{id}", put(signatures::update).delete(signatures::remove))
-        .route("/inboxes/{inbox}/signature-choice", put(signatures::choose))
+        .route("/inboxes/{inbox}/signature", get(signatures::get))
+        .route("/inboxes/{inbox}/signature/mine", put(signatures::put_mine))
+        .route("/me/preferences", put(threads::put_preferences))
+        .route("/admin/inboxes/{inbox}/signature", put(admin::set_mailbox_signature))
+        .route("/admin/inboxes/{inbox}/aliases/{address}/name", put(admin::update_alias))
+        .route("/admin/users/{id}/memberships", put(admin::set_user_membership))
         .route("/admin/overview", get(admin::overview))
         .route("/admin/inboxes", post(admin::create_inbox))
         .route("/admin/inboxes/{inbox}", put(admin::update_inbox).delete(admin::delete_inbox))
@@ -112,7 +117,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin/inboxes/{inbox}/aliases/{address}", delete(admin::remove_alias))
         .route("/admin/audit", get(admin::audit_handler))
         .route("/admin/users", get(admin::users))
-        .route("/admin/users/{id}", put(admin::update_user))
+        .route("/admin/auth", get(admin::auth_settings))
+        .route("/admin/auth/pending", put(admin::set_pending_auth).delete(admin::discard_pending_auth))
+        .route("/admin/users/{id}", get(admin::user_detail).put(admin::update_user).delete(admin::delete_user))
+        .route("/admin/users/{id}/sessions/{session}", delete(admin::sign_out_session))
+        .route("/admin/invites/{email}", delete(admin::delete_invite))
+        .route("/admin/invites/{email}/memberships", put(admin::set_invite_membership))
         .route("/admin/users/{id}/signout", post(admin::sign_out_user))
         .route("/admin/system", get(admin::system))
         .route("/admin/invites", post(admin::admin_invite))
@@ -128,6 +138,7 @@ async fn main() -> anyhow::Result<()> {
         .nest("/api/v1", api)
         .route("/auth/login", get(auth::login))
         .route("/auth/callback", get(auth::callback))
+        .route("/auth/test", get(auth::test_login))
         .route("/auth/logout", post(auth::logout).get(auth::logout))
         .route("/healthz", get(|| async { "ok" }))
         .leptos_routes(&state, routes, {
@@ -136,10 +147,17 @@ async fn main() -> anyhow::Result<()> {
         })
         .fallback(leptos_axum::file_and_error_handler::<AppState, _>(poposta_web::shell))
         .layer(tower_http::compression::CompressionLayer::new())
+        // The /pkg bundle keeps the same file names across builds: make
+        // browsers revalidate (a cheap 304) instead of running a stale app.
+        // Responses that set their own Cache-Control keep it.
+        .layer(tower_http::set_header::SetResponseHeaderLayer::if_not_present(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-cache"),
+        ))
         .with_state(state);
 
     tracing::info!("PoPosta listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    axum::serve(listener, app.into_make_service()).await?;
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }

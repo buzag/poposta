@@ -7,3 +7,4 @@ pub mod recipients;
 pub mod search;
 pub mod subaddress;
 pub mod signature;
+pub mod useragent;

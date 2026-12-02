@@ -1,5 +1,4 @@
-//! Modal dialogs: inbox switcher, new label, inbox settings (signatures),
-//! keyboard shortcuts.
+//! Modal dialogs: new / edit label, custom signature, keyboard shortcuts.
 
 use crate::api;
 use crate::state::{ctx, label_style, Dialog};
@@ -7,15 +6,18 @@ use crate::util::icon;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use poposta_api_types::*;
+use poposta_core::signature;
 
 #[component]
 pub fn Dialogs() -> impl IntoView {
     let ctx = ctx();
     view! {
+        <ConfirmHost/>
         {move || ctx.dialog.get().map(|d| {
             let (title, body) = match d {
                 Dialog::NewLabel(inbox) => ("Create label", view! { <NewLabel inbox/> }.into_any()),
-                Dialog::Settings(inbox) => ("Settings", view! { <PersonalSettings inbox/> }.into_any()),
+                Dialog::EditLabel(inbox, label) => ("Edit label", view! { <EditLabel inbox label/> }.into_any()),
+                Dialog::Signature(inbox) => ("Your custom signature", view! { <SignatureDialog inbox/> }.into_any()),
                 Dialog::Shortcuts => ("Keyboard shortcuts", view! { <Shortcuts/> }.into_any()),
             };
             view! {
@@ -29,6 +31,53 @@ pub fn Dialogs() -> impl IntoView {
                 </div>
             }
         })}
+    }
+}
+
+/// The in-app confirmation modal behind `ctx.ask(…)`.
+#[component]
+pub fn ConfirmHost() -> impl IntoView {
+    let ctx = ctx();
+    let close = move || ctx.confirm.set(None);
+    view! {
+        {move || ctx.confirm.get().map(|req| {
+            let yes = req.on_yes;
+            let button = NodeRef::<leptos::html::Button>::new();
+            Effect::new(move |_| {
+                if let Some(b) = button.get() {
+                    let _ = b.focus();
+                }
+            });
+            view! {
+                <div class="backdrop confirm-backdrop" on:click=move |_| close()></div>
+                <div class="dialog confirm-dialog" role="alertdialog" aria-modal="true" aria-label=req.title.clone()
+                    on:keydown=move |ev| if ev.key() == "Escape" { close() }>
+                    <div class="dialog-body">
+                        <h2>{req.title.clone()}</h2>
+                        <p>{req.message.clone()}</p>
+                        <div class="dialog-actions confirm-actions">
+                            <button class="icon-text" type="button" on:click=move |_| close()>"Cancel"</button>
+                            <button class="primary danger-fill" type="button" node_ref=button on:click=move |_| {
+                                close();
+                                yes.try_with_value(|f| if let Some(f) = f { f() });
+                            }>{req.action.clone()}</button>
+                        </div>
+                    </div>
+                </div>
+            }
+        })}
+    }
+}
+
+fn color_picker(color: RwSignal<i32>) -> impl IntoView {
+    view! {
+        <div class="swatches">
+            {(0..4).map(|c| view! {
+                <button type="button" class="swatch tag" class:on=move || color.get() == c style=label_style(c) on:click=move |_| color.set(c)>
+                    {["Teal", "Violet", "Amber", "Blue"][c as usize]}
+                </button>
+            }).collect_view()}
+        </div>
     }
 }
 
@@ -55,15 +104,7 @@ fn NewLabel(inbox: String) -> impl IntoView {
     view! {
         <form on:submit=submit>
             <label>"Label name"<input maxlength="60" required=true autofocus=true prop:value=move || name.get() on:input=move |ev| name.set(event_target_value(&ev))/></label>
-            <label>"Colour"
-                <div class="swatches">
-                    {(0..4).map(|c| view! {
-                        <button type="button" class="swatch tag" class:on=move || color.get() == c style=label_style(c) on:click=move |_| color.set(c)>
-                            {["Teal", "Violet", "Amber", "Blue"][c as usize]}
-                        </button>
-                    }).collect_view()}
-                </div>
-            </label>
+            <label>"Colour"{color_picker(color)}</label>
             <p class="hint">"Mail sent to a plus address such as "<code>"inbox+name@"</code>" gets this label automatically when the names match."</p>
             <div class="dialog-actions"><button class="primary" type="submit">"Create label"</button></div>
         </form>
@@ -71,155 +112,129 @@ fn NewLabel(inbox: String) -> impl IntoView {
 }
 
 #[component]
-fn PersonalSettings(inbox: Option<String>) -> impl IntoView {
+fn EditLabel(inbox: String, label: String) -> impl IntoView {
     let ctx = ctx();
-    let first = ctx.me.with_untracked(|m| m.as_ref().and_then(|m| m.inboxes.first().map(|i| i.id.clone())));
-    let selected = RwSignal::new(inbox.or(first));
+    let info = ctx.inbox(&inbox).and_then(|i| i.labels.into_iter().find(|l| l.id == label));
+    let name = RwSignal::new(info.as_ref().map(|l| l.name.clone()).unwrap_or_default());
+    let color = RwSignal::new(info.as_ref().map(|l| l.color).unwrap_or(0));
+    let ids = StoredValue::new((inbox, label));
+    let save = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let (inbox, label) = ids.get_value();
+        let req = LabelInput { name: name.get_untracked(), color: color.get_untracked() };
+        spawn_local(async move {
+            match api::put::<_, ActionResult>(&format!("/inboxes/{}/labels/{}", api::enc(&inbox), api::enc(&label)), &req).await {
+                Ok(r) => {
+                    ctx.toast(r.message, None);
+                    ctx.dialog.set(None);
+                    ctx.refresh_me();
+                    ctx.bump_mail();
+                }
+                Err(e) => ctx.error(&e),
+            }
+        });
+    };
+    let remove = move |_| {
+        let name = name.get_untracked();
+        ctx.ask(format!("Delete label “{name}”?"), "Conversations keep their mail; only the label is removed.", "Delete label", move || {
+        let (inbox, label) = ids.get_value();
+        spawn_local(async move {
+            match api::delete::<ActionResult>(&format!("/inboxes/{}/labels/{}", api::enc(&inbox), api::enc(&label))).await {
+                Ok(r) => {
+                    ctx.toast(r.message, None);
+                    ctx.dialog.set(None);
+                    ctx.refresh_me();
+                    ctx.bump_mail();
+                }
+                Err(e) => ctx.error(&e),
+            }
+        });
+        });
+    };
     view! {
-        <div class="settings">
-            {move || ctx.me.get().map(|m| view! {
-                <div class="menu-user settings-user">
-                    <span class=format!("avatar av-{}", m.user.color)>{m.user.initials.clone()}</span>
-                    <span class="menu-copy"><b>{m.user.name.clone()}</b><small>{m.user.email.clone()}</small></span>
-                </div>
-            })}
-            <p class="hint">"Your name and email come from your company sign-in. Pick a mailbox to choose your default signature there."</p>
-            <label>"Mailbox"
-                <select on:change=move |ev| selected.set(Some(event_target_value(&ev)))>
-                    {move || ctx.me.get().map(|m| m.inboxes.into_iter().map(|i| {
-                        let sel = selected.get_untracked().as_deref() == Some(i.id.as_str());
-                        view! { <option value=i.id.clone() selected=sel>{format!("{} · {}", i.display_name, i.address)}</option> }
-                    }).collect_view())}
-                </select>
-            </label>
-            {move || selected.get().map(|id| view! { <SignatureSettings inbox=id/> })}
+        <form on:submit=save>
+            <label>"Label name"<input maxlength="60" required=true prop:value=move || name.get() on:input=move |ev| name.set(event_target_value(&ev))/></label>
+            <label>"Colour"{color_picker(color)}</label>
+            <div class="dialog-actions">
+                <button class="primary" type="submit">"Save"</button>
+                <button class="icon-text danger push-right" type="button" on:click=remove><i inner_html=icon("trash")></i>"Delete label"</button>
+            </div>
+        </form>
+    }
+}
+
+/// The placeholders a signature can use.
+#[component]
+pub fn PlaceholderHelp() -> impl IntoView {
+    view! {
+        <div class="placeholders">
+            <small>"Placeholders, filled in when a message is written (hover for details):"</small>
+            <div class="chips">
+                {signature::PLACEHOLDERS.iter().map(|(p, d)| view! {
+                    <span class="chip" data-tip=*d><code>{*p}</code></span>
+                }).collect_view()}
+            </div>
         </div>
     }
 }
 
-/// Shared signature library of one inbox plus the user's own default.
-/// Used in personal Settings and on the Manage mailbox page.
-#[component]
-pub fn SignatureSettings(inbox: String) -> impl IntoView {
-    let ctx = ctx();
-    let list = RwSignal::new(None::<SignatureList>);
-    let editing = RwSignal::new(None::<(Option<String>, String, String)>);
-    let inbox_ref0 = inbox.clone();
-    let can_edit = Memo::new(move |_| ctx.inbox(&inbox_ref0).map(|i| i.role >= Role::Agent).unwrap_or(false));
-    let inbox_ref = StoredValue::new(inbox.clone());
-    let reload = move || {
-        let inbox = inbox_ref.get_value();
-        spawn_local(async move {
-            match api::get::<SignatureList>(&format!("/inboxes/{}/signatures", api::enc(&inbox))).await {
-                Ok(l) => list.set(Some(l)),
-                Err(e) => ctx.error(&e),
-            }
-        });
-    };
-    Effect::new(move |_| reload());
+/// Renders a signature template the way it will appear for this user.
+pub fn preview(template: &str, inbox: &InboxInfo, me: &Me) -> String {
+    signature::render(
+        template,
+        &signature::SignatureContext { name: &me.user.name, email: &me.user.email, inbox: &inbox.display_name, address: &inbox.address },
+    )
+}
 
-    let choose = move |id: Option<String>| {
+#[component]
+fn SignatureDialog(inbox: String) -> impl IntoView {
+    let ctx = ctx();
+    let body = RwSignal::new(String::new());
+    let loaded = RwSignal::new(false);
+    let inbox_ref = StoredValue::new(inbox);
+    Effect::new(move |_| {
         let inbox = inbox_ref.get_value();
         spawn_local(async move {
-            match api::put::<_, ActionResult>(&format!("/inboxes/{}/signature-choice", api::enc(&inbox)), &SignatureChoice { signature_id: id }).await {
-                Ok(r) => {
-                    ctx.toast(r.message, None);
-                    reload();
-                }
-                Err(e) => ctx.error(&e),
+            if let Ok(s) = api::get::<SignatureSettings>(&format!("/inboxes/{}/signature", api::enc(&inbox))).await {
+                // Start from the mailbox signature if there is no custom one yet.
+                body.set(if s.custom.trim().is_empty() { s.mailbox } else { s.custom });
+                loaded.set(true);
             }
         });
-    };
+    });
     let save = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        let Some((id, name, body)) = editing.get_untracked() else { return };
         let inbox = inbox_ref.get_value();
+        let req = MySignatureUpdate { use_custom: true, custom: Some(body.get_untracked()) };
         spawn_local(async move {
-            let input = SignatureInput { name, body };
-            let r = match id {
-                Some(id) => api::put::<_, ActionResult>(&format!("/inboxes/{}/signatures/{id}", api::enc(&inbox)), &input).await,
-                None => api::post::<_, ActionResult>(&format!("/inboxes/{}/signatures", api::enc(&inbox)), &input).await,
-            };
-            match r {
-                Ok(r) => {
-                    ctx.toast(r.message, None);
-                    editing.set(None);
-                    reload();
+            match api::put::<_, ActionResult>(&format!("/inboxes/{}/signature/mine", api::enc(&inbox)), &req).await {
+                Ok(_) => {
+                    ctx.toast("Custom signature saved and in use", None);
+                    ctx.dialog.set(None);
                 }
                 Err(e) => ctx.error(&e),
             }
         });
     };
-    let remove = move |id: String| {
-        if !crate::util::confirm("Delete this signature for everyone in the inbox?") {
-            return;
-        }
-        let inbox = inbox_ref.get_value();
-        spawn_local(async move {
-            match api::delete::<ActionResult>(&format!("/inboxes/{}/signatures/{id}", api::enc(&inbox))).await {
-                Ok(r) => {
-                    ctx.toast(r.message, None);
-                    reload();
-                }
-                Err(e) => ctx.error(&e),
-            }
-        });
-    };
-
+    let mailbox_name = move || ctx.inbox(&inbox_ref.get_value()).map(|i| i.display_name).unwrap_or_default();
     view! {
-        <div class="settings">
-            <p class="hint">"Signatures are shared by everyone in this inbox. Your default is personal. Placeholders: "
-                <code>"{{name}}"</code>", "<code>"{{email}}"</code>", "<code>"{{inbox}}"</code>"."</p>
-            <label>"My default signature"
-                <select on:change=move |ev| { let v = event_target_value(&ev); choose(if v.is_empty() { None } else { Some(v) }); }>
-                    <option value="">"No signature"</option>
-                    {move || list.get().map(|l| {
-                        let def = l.my_default.clone();
-                        l.signatures.into_iter().map(|s| {
-                            let sel = def.as_deref() == Some(s.id.as_str());
-                            view! { <option value=s.id.clone() selected=sel>{s.name.clone()}</option> }
-                        }).collect_view()
-                    })}
-                </select>
-            </label>
-            <div class="sig-list">
-                {move || list.get().map(|l| l.signatures.into_iter().map(|s| {
-                    let edit = (Some(s.id.clone()), s.name.clone(), s.body.clone());
-                    let id = s.id.clone();
-                    view! {
-                        <div class="sig-item">
-                            <div><b>{s.name.clone()}</b><small>{s.updated_by.clone().map(|u| format!("Last edited by {u}")).unwrap_or_default()}</small></div>
-                            <pre>{s.body.clone()}</pre>
-                            {can_edit.get().then(|| view! {
-                                <div class="dialog-actions">
-                                    <button class="icon-text" on:click=move |_| editing.set(Some(edit.clone()))>"Edit"</button>
-                                    <button class="icon-text danger" on:click=move |_| remove(id.clone())>"Delete"</button>
-                                </div>
-                            })}
-                        </div>
-                    }
-                }).collect_view())}
+        <form class="sig-form" on:submit=save>
+            <p class="hint">{move || format!("Used instead of the {} signature when you start a new message there. You can still edit it in each message.", mailbox_name())}</p>
+            <textarea prop:value=move || body.get() on:input=move |ev| body.set(event_target_value(&ev)) prop:disabled=move || !loaded.get()
+                placeholder="Best regards,\n{{name}}"></textarea>
+            <PlaceholderHelp/>
+            <div class="sig-preview-box">
+                <small>"Preview"</small>
+                <pre>{move || match (ctx.me.get(), ctx.inbox(&inbox_ref.get_value())) {
+                    (Some(me), Some(inbox)) => preview(&body.get(), &inbox, &me),
+                    _ => String::new(),
+                }}</pre>
             </div>
-            {move || match editing.get() {
-                Some((_, name, body)) => view! {
-                    <form class="sig-form" on:submit=save>
-                        <label>"Name"<input required=true prop:value=name on:input=move |ev| editing.update(|e| if let Some(e) = e { e.1 = event_target_value(&ev) })/></label>
-                        <label>"Signature"<textarea prop:value=body on:input=move |ev| editing.update(|e| if let Some(e) = e { e.2 = event_target_value(&ev) })></textarea></label>
-                        <div class="dialog-actions">
-                            <button class="primary" type="submit">"Save signature"</button>
-                            <button class="icon-text" type="button" on:click=move |_| editing.set(None)>"Cancel"</button>
-                        </div>
-                    </form>
-                }.into_any(),
-                None => view! {
-                    <Show when=move || can_edit.get()>
-                        <button class="icon-text" on:click=move |_| editing.set(Some((None, String::new(), "Best regards,\n{{name}}\n{{inbox}}".into())))>
-                            <i inner_html=icon("plus")></i>"New signature"
-                        </button>
-                    </Show>
-                }.into_any(),
-            }}
-        </div>
+            <div class="dialog-actions">
+                <button class="primary" type="submit">"Save and use"</button>
+                <button class="icon-text" type="button" on:click=move |_| ctx.dialog.set(None)>"Cancel"</button>
+            </div>
+        </form>
     }
 }
 

@@ -31,9 +31,10 @@ impl Config {
             database_url: var("DATABASE_URL")?,
             secure_cookies: public_url.starts_with("https://"),
             public_url,
-            oidc_issuer: var("OIDC_ISSUER")?,
-            oidc_client_id: var("OIDC_CLIENT_ID")?,
-            oidc_client_secret: var("OIDC_CLIENT_SECRET")?,
+            // Optional once the provider is configured in the admin UI.
+            oidc_issuer: var_or("OIDC_ISSUER", ""),
+            oidc_client_id: var_or("OIDC_CLIENT_ID", ""),
+            oidc_client_secret: var_or("OIDC_CLIENT_SECRET", ""),
             first_admin_email: var_or("POPOSTA_FIRST_ADMIN", "").to_lowercase(),
             stalwart: StalwartConfig {
                 base_url: var_or("STALWART_URL", "http://127.0.0.1:8080"),

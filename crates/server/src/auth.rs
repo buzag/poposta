@@ -24,38 +24,186 @@ const SESSION_DAYS: i64 = 30;
 
 type OidcClient = CoreClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointMaybeSet, EndpointMaybeSet>;
 
+/// Provider settings: from the admin UI (database) or from poposta.env.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OidcSettings {
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: String,
+}
+
 pub struct Oidc {
     client: OidcClient,
     http: reqwest::Client,
-    issuer: String,
+    pub settings: OidcSettings,
 }
 
 impl Oidc {
-    pub async fn discover(cfg: &crate::config::Config) -> anyhow::Result<Self> {
+    /// Loads the provider's discovery document; `retries` × 2 s on failure.
+    pub async fn discover(settings: OidcSettings, public_url: &str, retries: u32) -> anyhow::Result<Self> {
         let http = reqwest::ClientBuilder::new()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(20))
             .build()?;
+        let issuer = IssuerUrl::new(settings.issuer.clone()).map_err(|e| anyhow::anyhow!("issuer URL: {e}"))?;
         let mut attempt = 0;
         let meta = loop {
-            match CoreProviderMetadata::discover_async(IssuerUrl::new(cfg.oidc_issuer.clone())?, &http).await {
+            match CoreProviderMetadata::discover_async(issuer.clone(), &http).await {
                 Ok(m) => break m,
-                Err(e) if attempt < 30 => {
+                Err(e) if attempt < retries => {
                     attempt += 1;
                     tracing::warn!(error = %e, "OIDC discovery failed, retrying");
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(anyhow::anyhow!("could not load {}/.well-known/openid-configuration: {e}", settings.issuer.trim_end_matches('/'))),
             }
         };
         let client = CoreClient::from_provider_metadata(
             meta,
-            ClientId::new(cfg.oidc_client_id.clone()),
-            Some(ClientSecret::new(cfg.oidc_client_secret.clone())),
+            ClientId::new(settings.client_id.clone()),
+            Some(ClientSecret::new(settings.client_secret.clone())),
         )
-        .set_redirect_uri(RedirectUrl::new(format!("{}/auth/callback", cfg.public_url))?);
-        Ok(Oidc { client, http, issuer: cfg.oidc_issuer.clone() })
+        .set_redirect_uri(RedirectUrl::new(format!("{public_url}/auth/callback"))?);
+        Ok(Oidc { client, http, settings })
     }
+
+    fn authorize(&self) -> (url::Url, CsrfToken, Nonce, PkceCodeVerifier) {
+        let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
+        let (url, csrf, nonce) = self
+            .client
+            .authorize_url(CoreAuthenticationFlow::AuthorizationCode, CsrfToken::new_random, Nonce::new_random)
+            .add_scope(Scope::new("email".into()))
+            .add_scope(Scope::new("profile".into()))
+            .add_scope(Scope::new("offline_access".into()))
+            .set_pkce_challenge(challenge)
+            .url();
+        (url, csrf, nonce, verifier)
+    }
+
+    /// Exchanges an authorization code and checks the ID token.
+    async fn identify(&self, code: String, verifier: String, nonce: String) -> anyhow::Result<Identity> {
+        let token = self
+            .client
+            .exchange_code(AuthorizationCode::new(code))
+            .map_err(|e| anyhow::anyhow!("token endpoint: {e}"))?
+            .set_pkce_verifier(PkceCodeVerifier::new(verifier))
+            .request_async(&self.http)
+            .await
+            .map_err(|e| anyhow::anyhow!("code exchange failed (check the client ID and secret): {e}"))?;
+        let id_token = token.id_token().ok_or_else(|| anyhow::anyhow!("the provider returned no ID token"))?;
+        let claims = id_token
+            .claims(&self.client.id_token_verifier(), &Nonce::new(nonce))
+            .map_err(|e| anyhow::anyhow!("ID token: {e}"))?;
+        let email = claims
+            .email()
+            .map(|e| e.as_str().to_lowercase())
+            .ok_or_else(|| anyhow::anyhow!("the identity provider did not return an email"))?;
+        Ok(Identity {
+            subject: claims.subject().as_str().to_string(),
+            verified: claims.email_verified().unwrap_or(false),
+            name: claims
+                .name()
+                .and_then(|n| n.get(None))
+                .map(|n| n.as_str().to_string())
+                .unwrap_or_else(|| email.split('@').next().unwrap_or(&email).to_string()),
+            email,
+            refresh: token.refresh_token().map(|r| r.secret().clone()),
+        })
+    }
+}
+
+struct Identity {
+    subject: String,
+    email: String,
+    verified: bool,
+    name: String,
+    refresh: Option<String>,
+}
+
+/// The live provider client; swapped without a restart when an admin
+/// activates new settings.
+pub struct OidcHolder {
+    current: std::sync::RwLock<std::sync::Arc<Oidc>>,
+    source: std::sync::RwLock<&'static str>,
+}
+
+impl OidcHolder {
+    pub fn new(oidc: Oidc, source: &'static str) -> Self {
+        OidcHolder { current: std::sync::RwLock::new(std::sync::Arc::new(oidc)), source: std::sync::RwLock::new(source) }
+    }
+    pub fn get(&self) -> std::sync::Arc<Oidc> {
+        self.current.read().expect("oidc lock").clone()
+    }
+    /// "database" (admin UI) or "environment" (poposta.env).
+    pub fn source(&self) -> &'static str {
+        *self.source.read().expect("oidc lock")
+    }
+    fn set(&self, oidc: Oidc, source: &'static str) {
+        *self.current.write().expect("oidc lock") = std::sync::Arc::new(oidc);
+        *self.source.write().expect("oidc lock") = source;
+    }
+}
+
+const PENDING: &str = "pending.";
+
+pub async fn load_settings(db: &sqlx::PgPool, prefix: &str) -> ApiResult<Option<OidcSettings>> {
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT key, value FROM settings WHERE key = ANY($1)")
+        .bind(vec![format!("{prefix}oidc_issuer"), format!("{prefix}oidc_client_id"), format!("{prefix}oidc_client_secret")])
+        .fetch_all(db)
+        .await?;
+    let get = |k: &str| rows.iter().find(|(key, _)| *key == format!("{prefix}{k}")).map(|(_, v)| v.clone());
+    Ok(match (get("oidc_issuer"), get("oidc_client_id"), get("oidc_client_secret")) {
+        (Some(issuer), Some(client_id), Some(client_secret)) => Some(OidcSettings { issuer, client_id, client_secret }),
+        _ => None,
+    })
+}
+
+async fn save_settings(db: &sqlx::PgPool, prefix: &str, v: &OidcSettings, by: Uuid) -> ApiResult<()> {
+    for (k, val) in [("oidc_issuer", &v.issuer), ("oidc_client_id", &v.client_id), ("oidc_client_secret", &v.client_secret)] {
+        sqlx::query(
+            "INSERT INTO settings (key, value, updated_by) VALUES ($1, $2, $3)
+             ON CONFLICT (key) DO UPDATE SET value = $2, updated_by = $3, updated_at = now()",
+        )
+        .bind(format!("{prefix}{k}"))
+        .bind(val)
+        .bind(by)
+        .execute(db)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn delete_settings(db: &sqlx::PgPool, prefix: &str) -> ApiResult<()> {
+    sqlx::query("DELETE FROM settings WHERE key LIKE $1").bind(format!("{prefix}oidc_%")).execute(db).await?;
+    Ok(())
+}
+
+pub async fn save_pending(db: &sqlx::PgPool, v: &OidcSettings, by: Uuid) -> ApiResult<()> {
+    save_settings(db, PENDING, v, by).await
+}
+
+pub async fn discard_pending(db: &sqlx::PgPool) -> ApiResult<()> {
+    delete_settings(db, PENDING).await
+}
+
+/// poposta.env wins when POPOSTA_AUTH_FROM_ENV=true (the way back if the
+/// admin UI settings ever lock everyone out).
+pub fn env_override() -> bool {
+    std::env::var("POPOSTA_AUTH_FROM_ENV").is_ok_and(|v| v == "true" || v == "1")
+}
+
+/// The provider settings to start with, and where they came from.
+pub async fn startup_settings(cfg: &crate::config::Config, db: &sqlx::PgPool) -> anyhow::Result<(OidcSettings, &'static str)> {
+    let env = OidcSettings { issuer: cfg.oidc_issuer.clone(), client_id: cfg.oidc_client_id.clone(), client_secret: cfg.oidc_client_secret.clone() };
+    if !env_override() {
+        if let Some(v) = load_settings(db, "").await.map_err(|e| anyhow::anyhow!("{e:?}"))? {
+            return Ok((v, "database"));
+        }
+    }
+    if env.issuer.is_empty() || env.client_id.is_empty() {
+        anyhow::bail!("no sign-in provider configured: set OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET in poposta.env");
+    }
+    Ok((env, "environment"))
 }
 
 fn random_token() -> String {
@@ -76,27 +224,97 @@ pub struct LoginQuery {
 }
 
 pub async fn login(State(s): State<AppState>, Query(q): Query<LoginQuery>) -> ApiResult<Response> {
-    let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
-    let (url, csrf, nonce) = s
-        .oidc
-        .client
-        .authorize_url(CoreAuthenticationFlow::AuthorizationCode, CsrfToken::new_random, Nonce::new_random)
-        .add_scope(Scope::new("email".into()))
-        .add_scope(Scope::new("profile".into()))
-        .add_scope(Scope::new("offline_access".into()))
-        .set_pkce_challenge(challenge)
-        .url();
+    let oidc = s.oidc.get();
+    let (url, csrf, nonce, verifier) = oidc.authorize();
+    store_login_state(&s, &csrf, &nonce, &verifier, q.return_to.filter(|r| r.starts_with('/') && !r.starts_with("//")), "login").await?;
+    Ok(Redirect::to(url.as_str()).into_response())
+}
+
+async fn store_login_state(s: &AppState, csrf: &CsrfToken, nonce: &Nonce, verifier: &PkceCodeVerifier, return_to: Option<String>, purpose: &str) -> ApiResult<()> {
     sqlx::query("DELETE FROM login_states WHERE created_at < now() - interval '15 minutes'")
         .execute(&s.db)
         .await?;
-    sqlx::query("INSERT INTO login_states (state, pkce_verifier, nonce, return_to) VALUES ($1, $2, $3, $4)")
+    sqlx::query("INSERT INTO login_states (state, pkce_verifier, nonce, return_to, purpose) VALUES ($1, $2, $3, $4, $5)")
         .bind(csrf.secret())
         .bind(verifier.secret())
         .bind(nonce.secret())
-        .bind(q.return_to.filter(|r| r.starts_with('/') && !r.starts_with("//")))
+        .bind(return_to)
+        .bind(purpose)
         .execute(&s.db)
         .await?;
+    Ok(())
+}
+
+fn system_page_with(key: &str, value: &str) -> Response {
+    let v: String = url::form_urlencoded::byte_serialize(value.as_bytes()).collect();
+    Redirect::to(&format!("/admin/system?{key}={v}")).into_response()
+}
+
+/// Admin: try the pending provider settings by signing in with them.
+pub async fn test_login(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Response> {
+    if !user.is_admin {
+        return Err(AppError::Forbidden("PoPosta admin rights required".into()));
+    }
+    let Some(pending) = load_settings(&s.db, PENDING).await? else {
+        return Ok(system_page_with("auth_error", "There are no new settings to test."));
+    };
+    let oidc = match Oidc::discover(pending, &s.cfg.public_url, 0).await {
+        Ok(o) => o,
+        Err(e) => return Ok(system_page_with("auth_error", &e.to_string())),
+    };
+    let (url, csrf, nonce, verifier) = oidc.authorize();
+    store_login_state(&s, &csrf, &nonce, &verifier, None, "test").await?;
     Ok(Redirect::to(url.as_str()).into_response())
+}
+
+/// Finishes a test sign-in: the pending settings go live only if the person
+/// who signed in is a PoPosta admin (so nobody can be locked out).
+async fn finish_test(s: &AppState, code: String, verifier: String, nonce: String) -> ApiResult<Response> {
+    let Some(pending) = load_settings(&s.db, PENDING).await? else {
+        return Ok(system_page_with("auth_error", "The new settings were discarded meanwhile."));
+    };
+    let oidc = match Oidc::discover(pending.clone(), &s.cfg.public_url, 0).await {
+        Ok(o) => o,
+        Err(e) => return Ok(system_page_with("auth_error", &e.to_string())),
+    };
+    let who = match oidc.identify(code, verifier, nonce).await {
+        Ok(w) => w,
+        Err(e) => return Ok(system_page_with("auth_error", &format!("Test sign-in failed: {e}"))),
+    };
+    if !who.verified {
+        return Ok(system_page_with("auth_error", &format!("{} is not a verified email at the provider; turn on verified email (or user info in the ID token).", who.email)));
+    }
+    let admin: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1 AND is_admin")
+        .bind(&who.email)
+        .fetch_optional(&s.db)
+        .await?;
+    let Some((admin_id,)) = admin else {
+        return Ok(system_page_with(
+            "auth_error",
+            &format!("Signed in as {}, which is not a PoPosta admin here. Test with an admin's email so someone can still manage PoPosta.", who.email),
+        ));
+    };
+    let old = s.oidc.get().settings.clone();
+    save_settings(&s.db, "", &pending, admin_id).await?;
+    delete_settings(&s.db, PENDING).await?;
+    s.oidc.set(oidc, "database");
+    if old.issuer != pending.issuer || old.client_id != pending.client_id {
+        // Refresh tokens belong to the old provider/client: stop checking them
+        // (sessions stay valid until they expire), and re-link the admin now.
+        sqlx::query("UPDATE sessions SET idp_refresh_token = NULL").execute(&s.db).await?;
+        let id = upsert_user(s, &who.subject, &who.email, who.verified, &who.name).await?;
+        if who.refresh.is_some() {
+            sqlx::query("UPDATE sessions SET idp_refresh_token = $2, idp_checked_at = now() WHERE user_id = $1")
+                .bind(id)
+                .bind(&who.refresh)
+                .execute(&s.db)
+                .await?;
+        }
+    }
+    crate::admin::audit(&s.db, Some(admin_id), None, "auth.settings_activated", None, Some(&format!("{} · {}", pending.issuer, pending.client_id)), "web")
+        .await?;
+    tracing::info!(issuer = %pending.issuer, "sign-in provider settings activated");
+    Ok(Redirect::to("/admin/system?auth=activated").into_response())
 }
 
 #[derive(Deserialize)]
@@ -106,56 +324,39 @@ pub struct CallbackQuery {
     error: Option<String>,
 }
 
-pub async fn callback(State(s): State<AppState>, jar: CookieJar, Query(q): Query<CallbackQuery>) -> ApiResult<Response> {
+pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJar, Query(q): Query<CallbackQuery>) -> ApiResult<Response> {
     if let Some(e) = q.error {
         return Err(AppError::BadRequest(format!("Sign-in failed: {e}")));
     }
     let (Some(code), Some(state)) = (q.code, q.state) else {
         return Err(AppError::BadRequest("Missing code".into()));
     };
-    let row: Option<(String, String, Option<String>)> =
-        sqlx::query_as("DELETE FROM login_states WHERE state = $1 RETURNING pkce_verifier, nonce, return_to")
+    let row: Option<(String, String, Option<String>, String)> =
+        sqlx::query_as("DELETE FROM login_states WHERE state = $1 RETURNING pkce_verifier, nonce, return_to, purpose")
             .bind(&state)
             .fetch_optional(&s.db)
             .await?;
-    let Some((verifier, nonce, return_to)) = row else {
+    let Some((verifier, nonce, return_to, purpose)) = row else {
         return Err(AppError::BadRequest("Sign-in expired, please try again".into()));
     };
-    let token = s
-        .oidc
-        .client
-        .exchange_code(AuthorizationCode::new(code))
-        .map_err(|e| anyhow::anyhow!("token endpoint: {e}"))?
-        .set_pkce_verifier(PkceCodeVerifier::new(verifier))
-        .request_async(&s.oidc.http)
-        .await
-        .map_err(|e| anyhow::anyhow!("code exchange: {e}"))?;
-    let id_token = token.id_token().ok_or_else(|| anyhow::anyhow!("no id_token"))?;
-    let claims = id_token
-        .claims(&s.oidc.client.id_token_verifier(), &Nonce::new(nonce))
-        .map_err(|e| anyhow::anyhow!("id token: {e}"))?;
-    let subject = claims.subject().as_str().to_string();
-    let email = claims
-        .email()
-        .map(|e| e.as_str().to_lowercase())
-        .ok_or_else(|| AppError::BadRequest("The identity provider did not return an email".into()))?;
-    let verified = claims.email_verified().unwrap_or(false);
-    let name = claims
-        .name()
-        .and_then(|n| n.get(None))
-        .map(|n| n.as_str().to_string())
-        .unwrap_or_else(|| email.split('@').next().unwrap_or(&email).to_string());
-    let refresh = token.refresh_token().map(|r| r.secret().clone());
+    if purpose == "test" {
+        return finish_test(&s, code, verifier, nonce).await;
+    }
+    let who = s.oidc.get().identify(code, verifier, nonce).await.map_err(|e| AppError::BadRequest(format!("Sign-in failed: {e}")))?;
+    let (subject, email, verified, name, refresh) = (who.subject, who.email, who.verified, who.name, who.refresh);
 
     let user_id = upsert_user(&s, &subject, &email, verified, &name).await?;
     let raw = random_token();
     sqlx::query(
-        "INSERT INTO sessions (id, user_id, client, idp_refresh_token, expires_at) VALUES ($1, $2, 'web', $3, now() + make_interval(days => $4))",
+        "INSERT INTO sessions (id, user_id, client, idp_refresh_token, expires_at, user_agent, ip)
+         VALUES ($1, $2, 'web', $3, now() + make_interval(days => $4), $5, $6)",
     )
     .bind(hash_token(&raw))
     .bind(user_id)
     .bind(refresh)
     .bind(SESSION_DAYS as i32)
+    .bind(&meta.user_agent)
+    .bind(&meta.ip)
     .execute(&s.db)
     .await?;
     // Providers like Dex keep one refresh token per user and client: a new
@@ -181,7 +382,8 @@ fn time_days(d: i64) -> time::Duration {
 }
 
 async fn upsert_user(s: &AppState, subject: &str, email: &str, verified: bool, name: &str) -> ApiResult<Uuid> {
-    let issuer = &s.oidc.issuer;
+    let oidc = s.oidc.get();
+    let issuer = &oidc.settings.issuer;
     let make_admin = !s.cfg.first_admin_email.is_empty() && s.cfg.first_admin_email == email;
     let existing: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE oidc_issuer = $1 AND oidc_subject = $2")
         .bind(issuer)
@@ -265,6 +467,49 @@ pub struct CurrentUser {
     pub email: String,
     pub name: String,
     pub is_admin: bool,
+    /// The session's id (hash of the cookie token).
+    pub session_id: String,
+}
+
+/// Browser and address of the client, for the admin's session list.
+#[derive(Clone, Debug, Default)]
+pub struct ClientMeta {
+    pub user_agent: Option<String>,
+    pub ip: Option<String>,
+}
+
+impl ClientMeta {
+    pub fn from_parts(parts: &Parts) -> Self {
+        let user_agent = parts
+            .headers
+            .get(axum::http::header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .map(|v| v.chars().take(400).collect());
+        let peer = parts.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
+        // Trust X-Forwarded-For only from a local or private peer (a reverse
+        // proxy); anyone else could put anything there.
+        let behind_proxy = match peer {
+            Some(std::net::IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private(),
+            Some(std::net::IpAddr::V6(v6)) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
+            None => false,
+        };
+        let forwarded = behind_proxy
+            .then(|| parts.headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()))
+            .flatten()
+            .and_then(|v| v.split(',').next())
+            .map(|v| v.trim().to_string())
+            .filter(|v| v.parse::<std::net::IpAddr>().is_ok());
+        let ip = forwarded.or_else(|| peer.map(|p| p.to_canonical().to_string()));
+        ClientMeta { user_agent, ip }
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ClientMeta {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
+        Ok(ClientMeta::from_parts(parts))
+    }
 }
 
 impl FromRequestParts<AppState> for CurrentUser {
@@ -273,15 +518,29 @@ impl FromRequestParts<AppState> for CurrentUser {
     async fn from_request_parts(parts: &mut Parts, s: &AppState) -> Result<Self, Self::Rejection> {
         let jar = CookieJar::from_headers(&parts.headers);
         let token = jar.get(SESSION_COOKIE).map(|c| c.value().to_string()).ok_or(AppError::Unauthorized)?;
-        let row: Option<(Uuid, String, String, bool)> = sqlx::query_as(
-            "SELECT u.id, u.email, u.name, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id
+        let session_id = hash_token(&token);
+        let row: Option<(Uuid, String, String, bool, bool)> = sqlx::query_as(
+            "SELECT u.id, u.email, u.name, u.is_admin, s.last_seen_at < now() - interval '1 minute'
+             FROM sessions s JOIN users u ON u.id = s.user_id
              WHERE s.id = $1 AND s.expires_at > now()",
         )
-        .bind(hash_token(&token))
+        .bind(&session_id)
         .fetch_optional(&s.db)
         .await?;
-        let (id, email, name, is_admin) = row.ok_or(AppError::Unauthorized)?;
-        Ok(CurrentUser { id, email, name, is_admin })
+        let (id, email, name, is_admin, stale) = row.ok_or(AppError::Unauthorized)?;
+        if stale {
+            // "Last used" for the session list, written at most once a minute.
+            let meta = ClientMeta::from_parts(parts);
+            sqlx::query(
+                "UPDATE sessions SET last_seen_at = now(), ip = COALESCE($2, ip), user_agent = COALESCE($3, user_agent) WHERE id = $1",
+            )
+            .bind(&session_id)
+            .bind(&meta.ip)
+            .bind(&meta.user_agent)
+            .execute(&s.db)
+            .await?;
+        }
+        Ok(CurrentUser { id, email, name, is_admin, session_id })
     }
 }
 
@@ -323,11 +582,12 @@ async fn refresh_due(s: &AppState) -> anyhow::Result<()> {
     .await?;
     for (user_id, token) in due {
         let rt = RefreshToken::new(token.clone());
-        let req = match s.oidc.client.exchange_refresh_token(&rt) {
+        let oidc = s.oidc.get();
+        let req = match oidc.client.exchange_refresh_token(&rt) {
             Ok(r) => r,
             Err(_) => continue,
         };
-        match req.request_async(&s.oidc.http).await {
+        match req.request_async(&oidc.http).await {
             Ok(tok) => {
                 let next = tok.refresh_token().map(|r| r.secret().clone());
                 sqlx::query(

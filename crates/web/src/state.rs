@@ -40,8 +40,10 @@ pub enum Cmd {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Dialog {
     NewLabel(String),
-    /// Personal settings, opened on the given inbox if any.
-    Settings(Option<String>),
+    /// (inbox id, label id)
+    EditLabel(String, String),
+    /// The user's custom signature for an inbox.
+    Signature(String),
     Shortcuts,
 }
 
@@ -56,7 +58,6 @@ pub struct ComposeInit {
     pub bcc: String,
     pub subject: String,
     pub body: String,
-    pub signature_id: Option<String>,
     pub draft_id: Option<String>,
     pub seen_latest: Option<String>,
     pub read_only_editor: Option<Person>,
@@ -77,7 +78,6 @@ impl ComposeInit {
             bcc: d.bcc.clone(),
             subject: d.subject.clone(),
             body: d.body.clone(),
-            signature_id: d.signature_id.clone(),
             draft_id: Some(d.id.clone()),
             seen_latest: None,
             read_only_editor: None,
@@ -85,6 +85,16 @@ impl ComposeInit {
             quote: None,
         }
     }
+}
+
+/// An in-app "Are you sure?" question (browsers may block window.confirm).
+#[derive(Clone)]
+pub struct ConfirmReq {
+    pub title: String,
+    pub message: String,
+    /// Label of the confirming button, e.g. "Delete".
+    pub action: String,
+    pub on_yes: StoredValue<Option<Box<dyn Fn()>>, LocalStorage>,
 }
 
 #[derive(Clone, Copy)]
@@ -112,6 +122,7 @@ pub struct Ctx {
     pub theme: RwSignal<String>,
     /// "side" (rail) | "top" (horizontal tab bar)
     pub nav_mode: RwSignal<String>,
+    pub confirm: RwSignal<Option<ConfirmReq>>,
 }
 
 impl Ctx {
@@ -129,6 +140,7 @@ impl Ctx {
             command: RwSignal::new((0, None)),
             taken_over: RwSignal::new(None),
             dialog: RwSignal::new(None),
+            confirm: RwSignal::new(None),
             online: RwSignal::new(false),
             sync_token: RwSignal::new(None),
             last_list: RwSignal::new(None),
@@ -156,6 +168,16 @@ impl Ctx {
 
     pub fn dispatch(&self, cmd: Cmd) {
         self.command.update(|c| *c = (c.0 + 1, Some(cmd)));
+    }
+
+    /// Asks for confirmation in a modal; `on_yes` runs only if confirmed.
+    pub fn ask(&self, title: impl Into<String>, message: impl Into<String>, action: impl Into<String>, on_yes: impl Fn() + 'static) {
+        self.confirm.set(Some(ConfirmReq {
+            title: title.into(),
+            message: message.into(),
+            action: action.into(),
+            on_yes: StoredValue::new_local(Some(Box::new(on_yes) as Box<dyn Fn()>)),
+        }));
     }
 
     pub fn refresh_me(&self) {

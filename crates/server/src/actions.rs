@@ -225,7 +225,17 @@ async fn run(s: &AppState, user: &CurrentUser, inbox: &InboxRow, action: &Thread
             for (id, _, mb, kw, is_sent) in &rows {
                 if let Some(next) = new_mailboxes(action, &boxes, mb, *is_sent) {
                     inverse.emails.push((id.clone(), mb.clone(), kw.clone()));
-                    upd.insert(id.clone(), json!({"mailboxIds": map_of(&next)}));
+                    // Patch only the mailboxes that change, so quick successive
+                    // actions (e.g. ticking two labels) never overwrite each other.
+                    let cur: BTreeSet<String> = mb.iter().cloned().collect();
+                    let mut patch = Map::new();
+                    for added in next.difference(&cur) {
+                        patch.insert(format!("mailboxIds/{added}"), Value::Bool(true));
+                    }
+                    for removed in cur.difference(&next) {
+                        patch.insert(format!("mailboxIds/{removed}"), Value::Null);
+                    }
+                    upd.insert(id.clone(), Value::Object(patch));
                 }
             }
             email_set(s, inbox, upd).await?;
@@ -381,11 +391,58 @@ pub async fn create_label(
     crate::mailindex::sync_inbox(&s, &inbox).await?;
     audit(&s.db, Some(user.id), Some(inbox.id), "label.created", None, Some(name), "web").await?;
     s.hub.threads_changed(inbox.id, vec![], vec![]).await;
-    Ok(Json(poposta_api_types::LabelInfo { id, name: name.to_string(), color: req.color.rem_euclid(4), unread: 0 }))
+    Ok(Json(poposta_api_types::LabelInfo { id, name: name.to_string(), color: req.color.rem_euclid(4), unread: 0, total: 0 }))
 }
 
 fn s_(v: &Value) -> String {
     s(v)
+}
+
+/// Rename a label and/or change its colour.
+pub async fn update_label(
+    State(s): State<AppState>,
+    user: CurrentUser,
+    Path((inbox_ref, label)): Path<(String, String)>,
+    Json(req): Json<LabelInput>,
+) -> ApiResult<Json<ActionResult>> {
+    let (inbox, _) = access::require(&s.db, &user, &inbox_ref, Role::Agent).await?;
+    let boxes = access::boxes(&s.db, inbox.id).await?;
+    if boxes.is_system(&label) {
+        return Err(AppError::BadRequest("Not a label".into()));
+    }
+    let name = req.name.trim();
+    if name.is_empty() || name.len() > 60 {
+        return Err(AppError::BadRequest("Enter a label name (up to 60 characters)".into()));
+    }
+    let clash: Option<(String,)> = sqlx::query_as(
+        "SELECT mailbox_id FROM mailboxes WHERE inbox_id = $1 AND lower(name) = lower($2) AND mailbox_id <> $3",
+    )
+    .bind(inbox.id)
+    .bind(name)
+    .bind(&label)
+    .fetch_optional(&s.db)
+    .await?;
+    if clash.is_some() {
+        return Err(AppError::Conflict("A label with that name already exists".into()));
+    }
+    let r = s
+        .st
+        .jmap(vec![json!(["Mailbox/set", {"accountId": inbox.account()?, "update": {&label: {"name": name}}}, "0"])])
+        .await?;
+    r.set_ok("0")?;
+    sqlx::query(
+        "INSERT INTO label_colors (inbox_id, label_id, color) VALUES ($1, $2, $3)
+         ON CONFLICT (inbox_id, label_id) DO UPDATE SET color = $3",
+    )
+    .bind(inbox.id)
+    .bind(&label)
+    .bind(req.color.rem_euclid(4))
+    .execute(&s.db)
+    .await?;
+    crate::mailindex::sync_inbox(&s, &inbox).await?;
+    audit(&s.db, Some(user.id), Some(inbox.id), "label.updated", None, Some(name), "web").await?;
+    s.hub.threads_changed(inbox.id, vec![], vec![]).await;
+    Ok(Json(ActionResult { undo_token: None, message: "Label updated".into() }))
 }
 
 pub async fn delete_label(

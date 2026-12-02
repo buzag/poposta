@@ -25,8 +25,12 @@ pub fn ThreadPage() -> impl IntoView {
 
     let detail = RwSignal::new(None::<ThreadDetail>);
     let error = RwSignal::new(None::<String>);
+    let resize = window_event_listener(leptos::ev::resize, |_| fit_frames(None));
+    on_cleanup(move || resize.remove());
     let show_images = RwSignal::new(false);
     let composer = RwSignal::new(None::<ComposeInit>);
+    // Lives here so the label picker stays open while the thread refreshes.
+    let labels_open = RwSignal::new(false);
     let members = RwSignal::new(Vec::<Member>::new());
 
     let load = move || {
@@ -158,13 +162,18 @@ pub fn ThreadPage() -> impl IntoView {
         }
     };
 
-    let reply = move |all: bool| {
+    // Reply to message `idx` (None = the latest).
+    let reply_to = move |idx: Option<usize>, all: bool| {
         let Some(d) = detail.get_untracked() else { return };
         if role() < Role::Agent {
             ctx.toast("Viewers can read but not reply", None);
             return;
         }
-        let r = if all { d.reply_all.clone() } else { d.reply_sender.clone() };
+        let target = idx.and_then(|i| d.messages.get(i)).or(d.messages.last()).cloned();
+        let r = match &target {
+            Some(m) if !m.reply_all.from_address.is_empty() => if all { m.reply_all.clone() } else { m.reply_sender.clone() },
+            _ => if all { d.reply_all.clone() } else { d.reply_sender.clone() },
+        };
         composer.set(Some(ComposeInit {
             inbox_id: d.inbox_id.clone(),
             thread_id: Some(d.thread_id.clone()),
@@ -174,7 +183,7 @@ pub fn ThreadPage() -> impl IntoView {
             cc: r.cc.join(", "),
             subject: r.subject.clone(),
             seen_latest: d.messages.last().map(|m| m.id.clone()),
-            quote: d.messages.last().map(|m| {
+            quote: target.as_ref().map(|m| {
                 format!(
                     "<div class=\"quote\">On {}, {} wrote:<blockquote>{}</blockquote></div>",
                     poposta_core::display::escape_html(&util::full_time(m.received_at)),
@@ -186,12 +195,14 @@ pub fn ThreadPage() -> impl IntoView {
         }));
         util::after(80, || util::focus("compose-body"));
     };
-    let forward = move || {
+    let reply = move |all: bool| reply_to(None, all);
+    // Forward message `idx` (None = the latest).
+    let forward_msg = move |idx: Option<usize>| {
         let Some(d) = detail.get_untracked() else { return };
         if role() < Role::Agent {
             return;
         }
-        let Some(m) = d.messages.last().cloned() else { return };
+        let Some(m) = idx.and_then(|i| d.messages.get(i)).or(d.messages.last()).cloned() else { return };
         let to: Vec<String> = m.to.iter().map(|a| a.email.clone()).collect();
         let e = poposta_core::display::escape_html;
         let quote = format!(
@@ -206,11 +217,12 @@ pub fn ThreadPage() -> impl IntoView {
             from: d.reply_all.from_address.clone(),
             subject: poposta_core::display::forward_subject(&m.subject),
             quote: Some(quote),
-            seen_latest: Some(m.id.clone()),
+            seen_latest: d.messages.last().map(|l| l.id.clone()),
             ..Default::default()
         }));
         util::after(50, || util::focus("compose-to"));
     };
+    let forward = move || forward_msg(None);
 
     // Keyboard commands.
     {
@@ -271,7 +283,7 @@ pub fn ThreadPage() -> impl IntoView {
         <section id="conversation">
             <div class="thread-toolbar">
                 <div>
-                    <button class="icon-text" title="Back (u)" on:click=move |_| back_btn()><i inner_html=icon("back")></i><span>"Back"</span></button>
+                    <button class="icon-text" data-tip="Back (u)" on:click=move |_| back_btn()><i inner_html=icon("back")></i><span>"Back"</span></button>
                     <Show when=move || { role() >= Role::Agent && detail.with(|d| d.is_some()) }>
                         {
                             let after_action = after_action.clone();
@@ -288,44 +300,29 @@ pub fn ThreadPage() -> impl IntoView {
                                     } else if d.in_spam {
                                         view! { <button class="icon-text" on:click=move |_| { act(ThreadAction::NotSpam); a1(); }><i inner_html=icon("inbox")></i><span>"Not spam"</span></button> }.into_any()
                                     } else if d.in_inbox {
-                                        view! { <button class="icon-text" title="Archive (e)" on:click=move |_| { act(ThreadAction::Archive); a1(); }><i inner_html=icon("archive")></i><span>"Archive"</span></button> }.into_any()
+                                        view! { <button class="icon-text" data-tip="Archive (e)" on:click=move |_| { act(ThreadAction::Archive); a1(); }><i inner_html=icon("archive")></i><span>"Archive"</span></button> }.into_any()
                                     } else {
                                         view! { <button class="icon-text" on:click=move |_| { act(ThreadAction::MoveToInbox); a1(); }><i inner_html=icon("inbox")></i><span>"Move to Inbox"</span></button> }.into_any()
                                     }}
                                     {(!d.in_spam && !d.in_trash).then(|| view! {
-                                        <button class="icon" title="Report spam" aria-label="Report spam" on:click=move |_| { act(ThreadAction::Spam); a2(); }><i inner_html=icon("spam")></i></button>
+                                        <button class="icon" data-tip="Report spam" aria-label="Report spam" on:click=move |_| { act(ThreadAction::Spam); a2(); }><i inner_html=icon("spam")></i></button>
                                     })}
                                     {(!d.in_trash).then(|| view! {
-                                        <button class="icon" title="Move to Trash (#)" aria-label="Move to Trash" on:click=move |_| { act(ThreadAction::Trash); a3(); }><i inner_html=icon("trash")></i></button>
+                                        <button class="icon" data-tip="Move to Trash (#)" aria-label="Move to Trash" on:click=move |_| { act(ThreadAction::Trash); a3(); }><i inner_html=icon("trash")></i></button>
                                     })}
                                 }
                             }
                         }
                     </Show>
-                    <button class="icon-text" title="Mark unread (Shift+U)" on:click={
+                    <button class="icon-text" data-tip="Mark unread (Shift+U)" on:click={
                         let gb = go_back.clone();
                         move |_| { act(ThreadAction::Unread); gb(); }
                     }><i inner_html=icon("mail")></i><span>"Mark unread"</span></button>
                     <Show when=move || { role() >= Role::Agent }>
-                        <button class="icon star" class:on=move || detail.with(|d| d.as_ref().map(|d| d.starred).unwrap_or(false)) title="Star (s)" aria-label="Star"
+                        <button class="icon star" class:on=move || detail.with(|d| d.as_ref().map(|d| d.starred).unwrap_or(false)) data-tip="Star (s)" aria-label="Star"
                             on:click=move |_| if let Some(d) = detail.get_untracked() { act(if d.starred { ThreadAction::Unstar } else { ThreadAction::Star }) }>
                             <i inner_html=icon("star")></i>
                         </button>
-                        <label class="thread-label">
-                            <i inner_html=icon("tag")></i>
-                            <select aria-label="Add label" on:change=move |ev| {
-                                let v = event_target_value(&ev);
-                                if !v.is_empty() { act(ThreadAction::AddLabel { label_id: v }); }
-                            }>
-                                <option value="" selected=true>"Add label…"</option>
-                                {move || detail.get().map(|d| {
-                                    let have = d.labels.clone();
-                                    ctx.inbox(&d.inbox_id).map(|i| i.labels).unwrap_or_default().into_iter()
-                                        .filter(|l| !have.contains(&l.id))
-                                        .map(|l| view! { <option value=l.id.clone()>{l.name.clone()}</option> }).collect_view()
-                                })}
-                            </select>
-                        </label>
                         <label class="thread-label">
                             <i inner_html=icon("assign")></i>
                             <select aria-label="Assign" on:change=move |ev| {
@@ -346,9 +343,9 @@ pub fn ThreadPage() -> impl IntoView {
                 </div>
                 <div>
                     <span class="thread-position">{move || match position() { (Some(i), n) => format!("{} of {n}", i + 1), _ => String::new() }}</span>
-                    <button class="icon" aria-label="Previous conversation (k)" prop:disabled=move || !matches!(position(), (Some(i), _) if i > 0)
+                    <button class="icon" aria-label="Previous conversation (k)" data-tip="Newer conversation (k)" prop:disabled=move || !matches!(position(), (Some(i), _) if i > 0)
                         on:click=move |_| step_prev(-1)><i inner_html=icon("left")></i></button>
-                    <button class="icon" aria-label="Next conversation (j)" prop:disabled=move || !matches!(position(), (Some(i), n) if i + 1 < n)
+                    <button class="icon" aria-label="Next conversation (j)" data-tip="Older conversation (j)" prop:disabled=move || !matches!(position(), (Some(i), n) if i + 1 < n)
                         on:click=move |_| step_next(1)><i inner_html=icon("chevron")></i></button>
                 </div>
             </div>
@@ -374,10 +371,11 @@ pub fn ThreadPage() -> impl IntoView {
                                 let id = l.id.clone();
                                 view! {
                                     <span class="tag" style=label_style(l.color)>{l.name.clone()}
-                                        {removable.then(|| view! { <button class="tag-x" aria-label="Remove label" on:click=move |_| act(ThreadAction::RemoveLabel { label_id: id.clone() })>"×"</button> })}
+                                        {removable.then(|| view! { <button class="tag-x" aria-label="Remove label" data-tip="Remove label" on:click=move |_| act(ThreadAction::RemoveLabel { label_id: id.clone() })>"×"</button> })}
                                     </span>
                                 }
                             }).collect_view()}
+                            {removable.then(|| view! { <LabelPicker inbox_id=d.inbox_id.clone() thread_id=d.thread_id.clone() have=d.labels.clone() open=labels_open/> })}
                             {assignee.map(|a| view! { <span class="assignee"><span class=format!("avatar mini av-{}", a.color)>{a.initials.clone()}</span>{format!("Assigned to {}", a.name)}</span> })}
                         </div>
                         <div class="live-row">
@@ -415,7 +413,7 @@ pub fn ThreadPage() -> impl IntoView {
                             let initials = poposta_core::display::initials(&m.from.display());
                             let color = poposta_core::display::avatar_color(&m.from.email);
                             view! {
-                                <details class="thread-item" open=open>
+                                <details class="thread-item" open=open on:toggle=move |ev| fit_frames_in(&ev)>
                                     <summary>
                                         <span class=format!("avatar av-{color}")>{initials}</span>
                                         <span class="thread-person">
@@ -423,7 +421,20 @@ pub fn ThreadPage() -> impl IntoView {
                                             <small>{m.preview.clone()}</small>
                                         </span>
                                         <time>{util::full_time(m.received_at)}</time>
-                                        <i inner_html=icon("chevron")></i>
+                                        <span class="msg-actions">
+                                            <Show when=move || { role() >= Role::Agent }>
+                                                <button class="icon" data-tip="Reply" aria-label="Reply to this message"
+                                                    on:click=move |ev| { ev.prevent_default(); ev.stop_propagation(); reply_to(Some(i), false) }>
+                                                    <i inner_html=icon("reply")></i></button>
+                                                <button class="icon" data-tip="Reply all" aria-label="Reply all to this message"
+                                                    on:click=move |ev| { ev.prevent_default(); ev.stop_propagation(); reply_to(Some(i), true) }>
+                                                    <i inner_html=icon("replyAll")></i></button>
+                                                <button class="icon" data-tip="Forward" aria-label="Forward this message"
+                                                    on:click=move |ev| { ev.prevent_default(); ev.stop_propagation(); forward_msg(Some(i)) }>
+                                                    <i inner_html=icon("forward")></i></button>
+                                            </Show>
+                                        </span>
+                                        <i class="msg-chev" inner_html=icon("chevron")></i>
                                     </summary>
                                     <div class="thread-message">
                                         <small>{m.from.email.clone()}{m.sent_by.clone().map(|p| view! { <span class="sent-by">{format!(" · Sent by {}", p.name)}</span> })}</small>
@@ -501,9 +512,9 @@ pub fn ThreadPage() -> impl IntoView {
                     None => view! {
                         <Show when=move || { detail.with(|d| d.is_some()) && role() >= Role::Agent }>
                             <div class="reply-actions">
-                                <button class="icon-text primary-outline" title="Reply all (r)" on:click=move |_| reply(true)><i inner_html=icon("replyAll")></i><span>"Reply all"</span></button>
-                                <button class="icon-text" title="Reply to sender (Shift+R)" on:click=move |_| reply(false)><i inner_html=icon("reply")></i><span>"Reply"</span></button>
-                                <button class="icon-text" title="Forward (f)" on:click=move |_| forward()><i inner_html=icon("forward")></i><span>"Forward"</span></button>
+                                <button class="icon-text primary-outline" data-tip="Reply all (r)" on:click=move |_| reply(true)><i inner_html=icon("replyAll")></i><span>"Reply all"</span></button>
+                                <button class="icon-text" data-tip="Reply to sender (Shift+R)" on:click=move |_| reply(false)><i inner_html=icon("reply")></i><span>"Reply"</span></button>
+                                <button class="icon-text" data-tip="Forward (f)" on:click=move |_| forward()><i inner_html=icon("forward")></i><span>"Forward"</span></button>
                             </div>
                         </Show>
                     }.into_any(),
@@ -514,18 +525,145 @@ pub fn ThreadPage() -> impl IntoView {
 }
 
 /// Sizes a message iframe to its content (same-origin sandbox, no scripts).
+/// A frame inside a collapsed message has no width yet, so it is measured
+/// again when the message opens and when the window resizes.
+#[cfg(feature = "hydrate")]
+fn fit_frame(frame: &web_sys::HtmlIFrameElement) {
+    use wasm_bindgen::JsCast;
+    let el: &web_sys::HtmlElement = frame.unchecked_ref();
+    if el.offset_width() == 0 {
+        return;
+    }
+    if let Some(body) = frame.content_document().and_then(|d| d.body()) {
+        // Shrink first so a frame that was measured too tall can get smaller.
+        let _ = el.style().set_property("height", "40px");
+        let h = body.scroll_height().max(40) + 16;
+        let _ = el.style().set_property("height", &format!("{h}px"));
+    }
+}
+
 fn resize_frame(ev: &leptos::ev::Event) {
     #[cfg(feature = "hydrate")]
     {
         use wasm_bindgen::JsCast;
-        let Some(frame) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlIFrameElement>().ok()) else { return };
-        if let Some(doc) = frame.content_document() {
-            if let Some(body) = doc.body() {
-                let h = body.scroll_height().max(40) + 16;
-                let _ = web_sys::HtmlElement::style(&frame).set_property("height", &format!("{h}px"));
-            }
+        if let Some(frame) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlIFrameElement>().ok()) {
+            fit_frame(&frame);
         }
     }
     #[cfg(not(feature = "hydrate"))]
     let _ = ev;
+}
+
+/// Re-measures the frames inside an element (a message that was opened) or,
+/// with no element, every message frame on the page.
+#[cfg(not(feature = "hydrate"))]
+fn fit_frames(_root: Option<()>) {}
+
+#[cfg(feature = "hydrate")]
+fn fit_frames(root: Option<web_sys::Element>) {
+    {
+        use wasm_bindgen::JsCast;
+        let list = match root {
+            Some(r) => r.query_selector_all("iframe.mail-frame"),
+            None => match web_sys::window().and_then(|w| w.document()) {
+                Some(d) => d.query_selector_all("iframe.mail-frame"),
+                None => return,
+            },
+        };
+        if let Ok(list) = list {
+            for i in 0..list.length() {
+                if let Some(f) = list.item(i).and_then(|n| n.dyn_into::<web_sys::HtmlIFrameElement>().ok()) {
+                    fit_frame(&f);
+                }
+            }
+        }
+    }
+}
+
+fn fit_frames_in(ev: &leptos::ev::Event) {
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::JsCast;
+        fit_frames(ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()));
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = ev;
+}
+
+/// "+ Label": tick or untick any number of labels, or create a new one.
+#[component]
+fn LabelPicker(inbox_id: String, thread_id: String, have: Vec<String>, open: RwSignal<bool>) -> impl IntoView {
+    let ctx = ctx();
+    let filter = RwSignal::new(String::new());
+    let have = RwSignal::new(have);
+    let ids = StoredValue::new((inbox_id, thread_id));
+    let toggle = move |label_id: String| {
+        let (inbox, thread) = ids.get_value();
+        let on = have.with_untracked(|h| h.contains(&label_id));
+        have.update(|h| if on { h.retain(|x| *x != label_id) } else { h.push(label_id.clone()) });
+        let action = if on { ThreadAction::RemoveLabel { label_id } } else { ThreadAction::AddLabel { label_id } };
+        ctx.act(inbox, vec![thread], action);
+    };
+    let create = move || {
+        let name = filter.get_untracked().trim().to_string();
+        if name.is_empty() {
+            return;
+        }
+        let (inbox, thread) = ids.get_value();
+        let color = ctx.inbox(&inbox).map(|i| i.labels.len() as i32).unwrap_or(0);
+        filter.set(String::new());
+        spawn_local(async move {
+            match api::post::<_, LabelInfo>(&format!("/inboxes/{}/labels", api::enc(&inbox)), &LabelInput { name, color }).await {
+                Ok(l) => {
+                    have.update(|h| h.push(l.id.clone()));
+                    ctx.refresh_me();
+                    ctx.act(inbox, vec![thread], ThreadAction::AddLabel { label_id: l.id });
+                }
+                Err(e) => ctx.error(&e),
+            }
+        });
+    };
+    let labels = move || {
+        let f = filter.get().to_lowercase();
+        ctx.inbox(&ids.get_value().0)
+            .map(|i| i.labels)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|l| f.is_empty() || l.name.to_lowercase().contains(&f))
+            .collect::<Vec<_>>()
+    };
+    let exact = move || {
+        let f = filter.get().trim().to_lowercase();
+        f.is_empty() || ctx.inbox(&ids.get_value().0).map(|i| i.labels.iter().any(|l| l.name.to_lowercase() == f)).unwrap_or(true)
+    };
+    view! {
+        <span class="label-picker">
+            <button class="tag add-label" data-tip="Add or remove labels" on:click=move |_| open.update(|o| *o = !*o)>
+                <i inner_html=icon("plus")></i>"Label"
+            </button>
+            <Show when=move || open.get()>
+                <div class="menu-backdrop" on:click=move |_| open.set(false)></div>
+                <div class="label-pop" on:keydown=move |ev| if ev.key() == "Escape" { open.set(false) }>
+                    <input type="text" placeholder="Find or create a label" autofocus=true prop:value=move || filter.get()
+                        on:input=move |ev| filter.set(event_target_value(&ev))
+                        on:keydown=move |ev| if ev.key() == "Enter" { ev.prevent_default(); if !exact() { create(); } }/>
+                    <div class="label-options">
+                        {move || labels().into_iter().map(|l| {
+                            let id = l.id.clone();
+                            let id2 = l.id.clone();
+                            view! {
+                                <label class="label-option">
+                                    <input type="checkbox" prop:checked=move || have.with(|h| h.contains(&id)) on:change=move |_| toggle(id2.clone())/>
+                                    <span class="tag" style=label_style(l.color)>{l.name.clone()}</span>
+                                </label>
+                            }
+                        }).collect_view()}
+                    </div>
+                    <Show when=move || !exact()>
+                        <button class="menu-item" on:click=move |_| create()><i inner_html=icon("plus")></i>{move || format!("Create “{}”", filter.get().trim())}</button>
+                    </Show>
+                </div>
+            </Show>
+        </span>
+    }
 }

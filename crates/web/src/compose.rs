@@ -35,6 +35,8 @@ pub fn Composer(
     let bcc = RwSignal::new(init.bcc.clone());
     let show_cc = RwSignal::new(!init.cc.is_empty() || !init.bcc.is_empty());
     let subject = RwSignal::new(init.subject.clone());
+    // Replies hide the subject until "Edit subject" is pressed.
+    let edit_subject = RwSignal::new(false);
     let body = RwSignal::new(init.body.clone());
     let draft_id = RwSignal::new(init.draft_id.clone());
     let read_only = RwSignal::new(init.read_only_editor.clone());
@@ -46,6 +48,7 @@ pub fn Composer(
     let edit_gen = RwSignal::new(0u64);
     let full = RwSignal::new(start_full);
     let dragging = RwSignal::new(false);
+    let palette = RwSignal::new(false);
     let editor = NodeRef::<leptos::html::Div>::new();
     let file_input = NodeRef::<leptos::html::Input>::new();
     let thread_id = init.thread_id.clone();
@@ -93,17 +96,28 @@ pub fn Composer(
             let quote = quote.clone();
             let initial_body = initial_body.clone();
             spawn_local(async move {
-                let sig = match api::get::<SignatureList>(&format!("/inboxes/{}/signatures", api::enc(&inbox_id))).await {
-                    Ok(list) => list.my_default.and_then(|d| list.signatures.into_iter().find(|s| s.id == d)),
-                    Err(_) => None,
-                };
-                let sig_html = match (sig, ctx.me.get_untracked(), ctx.inbox(&inbox_id)) {
-                    (Some(sig), Some(me), Some(inbox)) => {
+                let from_addr = from.get_untracked();
+                let sig_html = match (
+                    api::get::<SignatureSettings>(&format!("/inboxes/{}/signature", api::enc(&inbox_id))).await,
+                    ctx.me.get_untracked(),
+                    ctx.inbox(&inbox_id),
+                ) {
+                    (Ok(sig), Some(me), Some(inbox)) => {
+                        let template = if sig.use_custom && !sig.custom.trim().is_empty() { sig.custom } else { sig.mailbox };
                         let text = signature::render(
-                            &sig.body,
-                            &signature::SignatureContext { name: &me.user.name, email: &me.user.email, inbox: &inbox.display_name },
+                            &template,
+                            &signature::SignatureContext {
+                                name: &me.user.name,
+                                email: &me.user.email,
+                                inbox: &inbox.display_name,
+                                address: &from_addr,
+                            },
                         );
-                        format!("<div class=\"signature\">-- <br>{}</div>", util::text_html(&text))
+                        if text.trim().is_empty() {
+                            String::new()
+                        } else {
+                            format!("<div class=\"signature\">-- <br>{}</div>", util::text_html(text.trim()))
+                        }
                     }
                     _ => String::new(),
                 };
@@ -139,7 +153,6 @@ pub fn Composer(
             bcc: bcc.get_untracked(),
             subject: subject.get_untracked(),
             body: body.get_untracked(),
-            signature_id: None,
             attachments: attachments.get_untracked(),
         }
     };
@@ -292,7 +305,7 @@ pub fn Composer(
             ctx.inbox(&inbox_id)
                 .map(|i| {
                     let mut v = vec![(i.display_name.clone(), i.address.clone())];
-                    v.extend(i.aliases.iter().map(|a| (i.display_name.clone(), a.clone())));
+                    v.extend(i.aliases.iter().map(|a| (a.display_name.clone().unwrap_or_else(|| i.display_name.clone()), a.address.clone())));
                     v
                 })
                 .unwrap_or_default()
@@ -318,7 +331,7 @@ pub fn Composer(
         move |cmd: &'static str, glyph: &'static str, label: &'static str| {
             let sync_editor = sync_editor.clone();
             view! {
-                <button type="button" class="tool" title=label aria-label=label
+                <button type="button" class="tool" data-tip=label aria-label=label
                     on:mousedown=|ev| ev.prevent_default()
                     on:click=move |_| {
                         if cmd == "createLink" {
@@ -373,15 +386,21 @@ pub fn Composer(
             <div class="compose-head">
                 <b>{title}</b>
                 <span class="save-status">{move || if uploading.get() > 0 { format!("Uploading {}…", uploading.get()) } else { status.get() }}</span>
-                <button type="button" class="icon" title=move || if full.get() { "Exit full screen (Esc)" } else { "Full screen" }
+                <Show when=move || in_thread && !edit_subject.get() && read_only.get().is_none()>
+                    <button type="button" class="icon-text edit-subject" data-tip="Change the subject of this reply"
+                        on:click=move |_| { edit_subject.set(true); util::after(30, || util::focus("compose-subject")); }>
+                        <i inner_html=icon("pen")></i>"Edit subject"
+                    </button>
+                </Show>
+                <button type="button" class="icon compose-expand" title=move || if full.get() { "Exit full screen (Esc)" } else { "Full screen" }
                     on:click=move |_| full.update(|f| *f = !*f)>
                     <i inner_html=move || icon(if full.get() { "shrink" } else { "expand" })></i>
                 </button>
-                <Show when=move || !inline>
-                    <button type="button" class="icon" title="Close (the draft is kept)" on:click=move |_| on_close.run(())>
-                        <i inner_html=icon("close")></i>
-                    </button>
-                </Show>
+                // Inline replies close via Discard on wide screens; on phones they
+                // are full screen and need this button too (CSS decides).
+                <button type="button" class="icon compose-close" title="Close (the draft is kept)" aria-label="Close" on:click=move |_| on_close.run(())>
+                    <i inner_html=icon("close")></i>
+                </button>
             </div>
             {move || read_only.get().map(|p| view! {
                 <div class="notice warn">{format!("{} is editing this draft. You can read it, or take it over from the conversation.", p.name)}</div>
@@ -397,12 +416,29 @@ pub fn Composer(
                 }
             })}
             <label>"From"
-                <select prop:disabled=move || read_only.get().is_some() on:change=move |ev| { from.set(event_target_value(&ev)); c_from(); }>
-                    {move || from_options().into_iter().map(|(name, addr)| {
-                        let selected = addr.eq_ignore_ascii_case(&from.get_untracked());
-                        view! { <option value=addr.clone() selected=selected>{format!("{name} <{addr}>")}</option> }
-                    }).collect_view()}
-                </select>
+                {
+                    let from_count = from_options.clone();
+                    let from_options2 = from_options.clone();
+                    let from_options = from_options.clone();
+                    let c_from = c_from.clone();
+                    view! {
+                        <Show when=move || { from_count().len() > 1 }
+                            fallback=move || {
+                                let (name, addr) = from_options2.clone()().into_iter().next().unwrap_or_default();
+                                view! { <span class="from-fixed">{format!("{name} <{addr}>")}</span> }
+                            }>
+                            <select prop:disabled=move || read_only.get().is_some() on:change={ let c = c_from.clone(); move |ev| { from.set(event_target_value(&ev)); c(); } }>
+                                {
+                                    let opts = from_options.clone();
+                                    move || opts().into_iter().map(|(name, addr)| {
+                                        let selected = addr.eq_ignore_ascii_case(&from.get_untracked());
+                                        view! { <option value=addr.clone() selected=selected>{format!("{name} <{addr}>")}</option> }
+                                    }).collect_view()
+                                }
+                            </select>
+                        </Show>
+                    }
+                }
             </label>
             <label>"To"
                 <input id="compose-to" type="text" autocomplete="off" prop:value=move || to.get() prop:readonly=move || read_only.get().is_some()
@@ -415,23 +451,97 @@ pub fn Composer(
                 <label>"Cc"<input type="text" prop:value=move || cc.get() prop:readonly=move || read_only.get().is_some() on:input={ let c = c_cc.clone(); move |ev| { cc.set(event_target_value(&ev)); c(); } }/></label>
                 <label>"Bcc"<input type="text" prop:value=move || bcc.get() prop:readonly=move || read_only.get().is_some() on:input={ let c = c_bcc.clone(); move |ev| { bcc.set(event_target_value(&ev)); c(); } }/></label>
             </Show>
-            <Show when=move || !in_thread>
-                <label>"Subject"<input type="text" prop:value=move || subject.get() prop:readonly=move || read_only.get().is_some() on:input={ let c = c_subj.clone(); move |ev| { subject.set(event_target_value(&ev)); c(); } }/></label>
+            <Show when=move || !in_thread || edit_subject.get()>
+                <label>"Subject"<input id="compose-subject" type="text" prop:value=move || subject.get() prop:readonly=move || read_only.get().is_some() on:input={ let c = c_subj.clone(); move |ev| { subject.set(event_target_value(&ev)); c(); } }/></label>
             </Show>
             <Show when=move || read_only.get().is_none()>
                 <div class="toolbar-rte" role="toolbar" aria-label="Formatting">
+                    <select class="tool-select" data-tip="Text style" aria-label="Text style"
+                        on:mousedown=move |_| save_selection()
+                        on:change={ let sync = sync_editor.clone(); move |ev| {
+                            let v = event_target_value(&ev);
+                            restore_selection();
+                            exec("formatBlock", Some(&format!("<{v}>")));
+                            sync();
+                            reset_select(&ev);
+                        } }>
+                        <option value="" selected=true disabled=true>"Style"</option>
+                        <option value="div">"Normal text"</option>
+                        <option value="h1">"Title"</option>
+                        <option value="h2">"Heading"</option>
+                        <option value="h3">"Subheading"</option>
+                        <option value="pre">"Code"</option>
+                    </select>
+                    <select class="tool-select" data-tip="Text size" aria-label="Text size"
+                        on:mousedown=move |_| save_selection()
+                        on:change={ let sync = sync_editor.clone(); move |ev| {
+                            let v = event_target_value(&ev);
+                            restore_selection();
+                            exec("fontSize", Some(&v));
+                            sync();
+                            reset_select(&ev);
+                        } }>
+                        <option value="" selected=true disabled=true>"Size"</option>
+                        <option value="2">"Small"</option>
+                        <option value="3">"Normal"</option>
+                        <option value="5">"Large"</option>
+                        <option value="6">"Huge"</option>
+                    </select>
+                    <span class="toolbar-separator"></span>
                     {tool("bold", "bold", "Bold (Ctrl/Cmd+B)")}
                     {tool("italic", "italic", "Italic (Ctrl/Cmd+I)")}
                     {tool("underline", "underline", "Underline (Ctrl/Cmd+U)")}
                     {tool("strikeThrough", "strike", "Strikethrough")}
+                    <span class="color-tool">
+                        <button type="button" class="tool" data-tip="Text and background colour" aria-label="Colour"
+                            on:mousedown=|ev| ev.prevent_default()
+                            on:click=move |_| palette.update(|p| *p = !*p)>
+                            <i inner_html=icon("palette")></i>
+                        </button>
+                        {
+                            let sync_editor = sync_editor.clone();
+                            view! {
+                        <Show when=move || palette.get()>
+                            <div class="palette" on:mousedown=|ev| ev.prevent_default()>
+                                <div class="palette-col">
+                                    <small>"Text colour"</small>
+                                    <div class="swatch-grid">
+                                        {COLORS.iter().map(|c| {
+                                            let sync = sync_editor.clone();
+                                            view! { <button type="button" class="swatch-dot" style=format!("background:{c}") data-tip=*c
+                                                on:click=move |_| { exec("foreColor", Some(*c)); sync(); palette.set(false); }></button> }
+                                        }).collect_view()}
+                                    </div>
+                                </div>
+                                <div class="palette-col">
+                                    <small>"Background"</small>
+                                    <div class="swatch-grid">
+                                        {BACKGROUNDS.iter().map(|c| {
+                                            let sync = sync_editor.clone();
+                                            view! { <button type="button" class="swatch-dot" style=format!("background:{c}") data-tip=*c
+                                                on:click=move |_| { exec("backColor", Some(*c)); sync(); palette.set(false); }></button> }
+                                        }).collect_view()}
+                                    </div>
+                                </div>
+                            </div>
+                        </Show>
+                            }
+                        }
+                    </span>
+                    <span class="toolbar-separator"></span>
+                    {tool("justifyLeft", "align-left", "Align left")}
+                    {tool("justifyCenter", "align-center", "Align centre")}
+                    {tool("justifyRight", "align-right", "Align right")}
                     <span class="toolbar-separator"></span>
                     {tool("insertUnorderedList", "ul", "Bulleted list")}
                     {tool("insertOrderedList", "ol", "Numbered list")}
+                    {tool("outdent", "outdent", "Decrease indent")}
+                    {tool("indent", "indent", "Increase indent")}
                     {tool("blockquote", "quote", "Quote")}
                     {tool("createLink", "link", "Insert link")}
                     {tool("removeFormat", "clear", "Remove formatting")}
                     <span class="toolbar-separator"></span>
-                    <button type="button" class="tool" title="Attach files" aria-label="Attach files"
+                    <button type="button" class="tool" data-tip="Attach files" aria-label="Attach files"
                         on:click=move |_| if let Some(i) = file_input.get_untracked() { i.click(); }>
                         <i inner_html=icon("clip")></i>
                     </button>
@@ -493,6 +603,61 @@ pub struct FileHandle {
     pub size: f64,
     #[cfg(feature = "hydrate")]
     file: web_sys::File,
+}
+
+const COLORS: [&str; 16] = [
+    "#000000", "#434343", "#666666", "#999999", "#cc0000", "#e69138", "#f1c232", "#6aa84f",
+    "#45818e", "#3c78d8", "#3d85c6", "#674ea7", "#a64d79", "#85200c", "#0b5394", "#ffffff",
+];
+const BACKGROUNDS: [&str; 16] = [
+    "#ffffff", "#f3f3f3", "#d9d9d9", "#fff2cc", "#fce5cd", "#f4cccc", "#d9ead3", "#d0e0e3",
+    "#cfe2f3", "#d9d2e9", "#ead1dc", "#ffe599", "#b6d7a8", "#9fc5e8", "#b4a7d6", "#ea9999",
+];
+
+#[cfg(feature = "hydrate")]
+thread_local! {
+    static SAVED_RANGE: std::cell::RefCell<Option<web_sys::Range>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Selects (dropdowns) take focus from the editor; keep its selection.
+fn save_selection() {
+    #[cfg(feature = "hydrate")]
+    {
+        let range = web_sys::window().and_then(|w| w.get_selection().ok().flatten()).and_then(|s| s.get_range_at(0).ok());
+        SAVED_RANGE.with(|r| *r.borrow_mut() = range);
+    }
+}
+
+fn restore_selection() {
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::JsCast;
+        if let Some(el) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id("compose-body"))
+            .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+        {
+            let _ = el.focus();
+        }
+        SAVED_RANGE.with(|r| {
+            if let (Some(range), Some(sel)) = (r.borrow().as_ref(), web_sys::window().and_then(|w| w.get_selection().ok().flatten())) {
+                let _ = sel.remove_all_ranges();
+                let _ = sel.add_range(range);
+            }
+        });
+    }
+}
+
+fn reset_select(ev: &leptos::ev::Event) {
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::JsCast;
+        if let Some(sel) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlSelectElement>().ok()) {
+            sel.set_selected_index(0);
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = ev;
 }
 
 fn exec(cmd: &str, value: Option<&str>) {

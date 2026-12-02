@@ -12,7 +12,7 @@ hydrated as WASM) and follows the PoPosta prototype's look.
 | --- | --- |
 | Mail engine | Stalwart 1.2 on Postgres. Group inboxes only; one service account reaches every inbox through one JMAP session. |
 | Login | Standard OIDC (code flow + PKCE). Dex in dev; any provider works with issuer, client id and secret. Users keyed by issuer + subject, re-linked by verified email. IdP refresh every 15 min ends sessions of disabled users. |
-| Permissions | Viewer / Agent / Manager per inbox, mail-admin flag. One permission check for every API path. |
+| Permissions | Viewer / Agent / Manager per inbox, PoPosta admin flag. One permission check for every API path. |
 | Read state | Per user: read rows, "mark all read" watermark, unread exceptions. Stalwart's `$seen` is ignored. |
 | Gmail behaviour | Labels = JMAP mailboxes, shared Inbox/Archive/Trash/Spam, archive for everyone, new reply returns a thread to the Inbox, Starred, Assigned to me, All mail. |
 | Plus addresses | `inbox+label@` applies an existing label (or creates it, capped at 200, when the Manager enables it). Applied by the backend on the new-mail event. |
@@ -54,7 +54,7 @@ cp poposta.example.env poposta.env         # then fill in the secrets
 ```
 
 Open http://poposta.netbird.local:3000 and sign in as one of the dev users
-(password `poposta`): `admin@example.com` (mail-admin, Manager everywhere),
+(password `poposta`): `admin@example.com` (PoPosta admin, Manager everywhere),
 `judit@example.com` and `szabi@example.com` (Agents in every inbox — use two
 browsers to try presence and shared drafts), `sophie@studionorth.test` (Agent),
 `jamie@studionorth.test` (Agent / Viewer), `taylor@studionorth.test` (Viewer).

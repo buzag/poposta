@@ -61,24 +61,12 @@ pub async fn run(db: &PgPool, st: &Stalwart, cfg: &Config) -> anyhow::Result<()>
         };
         rows.insert(local, row);
     }
-    // A second, short signature for the main inbox.
     let hello = &rows["hello"];
-    let has_short: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM signatures WHERE inbox_id = $1 AND name = 'Short'")
-        .bind(hello.id)
-        .fetch_optional(db)
-        .await?;
-    if has_short.is_none() {
-        sqlx::query("INSERT INTO signatures (id, inbox_id, name, body_html) VALUES ($1, $2, 'Short', '— {{name}}')")
-            .bind(Uuid::new_v4())
-            .bind(hello.id)
-            .execute(db)
-            .await?;
-    }
     // An alias for the From picker.
     if access::aliases(db, hello.id).await.unwrap_or_default().is_empty() {
         let alias = format!("team@{DOMAIN}");
         st.set_group_aliases(&hello.stalwart_principal_id, std::slice::from_ref(&alias)).await?;
-        sqlx::query("INSERT INTO inbox_aliases (inbox_id, address) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+        sqlx::query("INSERT INTO inbox_aliases (inbox_id, address, display_name) VALUES ($1, $2, 'Studio North Team') ON CONFLICT DO NOTHING")
             .bind(hello.id)
             .bind(&alias)
             .execute(db)

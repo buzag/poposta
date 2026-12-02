@@ -12,7 +12,8 @@ use leptos::prelude::*;
 use leptos_meta::Title;
 use leptos_router::components::{Outlet, A};
 use leptos_router::hooks::{use_location, use_navigate, use_params_map, use_query_map};
-use poposta_api_types::{Folder, InboxInfo, Role};
+use leptos::task::spawn_local;
+use poposta_api_types::{ActionResult, Folder, InboxInfo, MySignatureUpdate, PreferencesUpdate, Role, SignatureSettings};
 
 #[component]
 pub fn MailShell() -> impl IntoView {
@@ -28,6 +29,14 @@ pub fn MailShell() -> impl IntoView {
     });
 
     install_shortcuts(slug);
+    // Remember the last mailbox used: it is the default for signature
+    // settings in the account menu.
+    Effect::new(move |_| {
+        let s = slug.get();
+        if s != "all" {
+            util::set_pref("last-inbox", &s);
+        }
+    });
     // Pick up saved theme / menu mode (the <html> attributes are already set
     // by the inline script in the page head).
     Effect::new(move |_| {
@@ -62,6 +71,12 @@ pub fn MailShell() -> impl IntoView {
                 <TabBar slug current/>
                 <Outlet/>
             </main>
+            // Phones: the rail is hidden behind the menu button, so Compose
+            // floats over the mail list instead (hidden in a conversation,
+            // which has its own Reply buttons).
+            <Show when=move || !pathname.get().contains("/t/") && ctx.compose.with(|c| c.is_none())>
+                <ComposeButton current fab=true/>
+            </Show>
         </div>
         <ComposeModal/>
         <Toasts/>
@@ -71,7 +86,7 @@ pub fn MailShell() -> impl IntoView {
 
 /// Compose in the current mailbox (or the first one you can send from).
 #[component]
-fn ComposeButton(current: Memo<Option<InboxInfo>>, #[prop(optional)] compact: bool) -> impl IntoView {
+fn ComposeButton(current: Memo<Option<InboxInfo>>, #[prop(optional)] compact: bool, #[prop(optional)] fab: bool) -> impl IntoView {
     let ctx = ctx();
     let compose = move |_| {
         let me = ctx.me.get_untracked();
@@ -87,7 +102,7 @@ fn ComposeButton(current: Memo<Option<InboxInfo>>, #[prop(optional)] compact: bo
         }
     };
     view! {
-        <button class=if compact { "primary compose compact" } else { "primary compose" } on:click=compose>
+        <button class=if fab { "primary compose-fab" } else if compact { "primary compose compact" } else { "primary compose" } on:click=compose>
             <i inner_html=icon("pen")></i>"Compose"
         </button>
     }
@@ -145,17 +160,34 @@ fn FolderLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
 
 #[component]
 fn LabelLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoView {
+    let ctx = ctx();
     let pathname = use_location().pathname;
     view! {
-        <For each=move || current.get().map(|c| c.labels).unwrap_or_default() key=|l| (l.id.clone(), l.name.clone(), l.unread, l.color) let:label>
+        <For each=move || current.get().map(|c| c.labels).unwrap_or_default() key=|l| (l.id.clone(), l.name.clone(), l.unread, l.total, l.color) let:label>
             {
                 let href = format!("/i/{}/label/{}", slug.get_untracked(), label.id);
                 let href2 = href.clone();
+                let label_id = label.id.clone();
                 view! {
-                    <A href=href attr:class=move || if pathname.get() == href2 { "nav-button active" } else { "nav-button" } attr:style=label_style(label.color)>
+                    <A href=href attr:class=move || if pathname.get() == href2 { "nav-button active label-link" } else { "nav-button label-link" } attr:style=label_style(label.color)>
                         <i class="label-icon" inner_html=icon("tag")></i>
                         <span class="label-name">{label.name.clone()}</span>
-                        {(label.unread > 0).then(|| view! { <span class="count">{label.unread}</span> })}
+                        {(label.total > 0).then(|| view! {
+                            <span class="count" class:has-unread={label.unread > 0}
+                                title=format!("{} conversation{}, {} unread", label.total, if label.total == 1 { "" } else { "s" }, label.unread)>
+                                {label.total}
+                            </span>
+                        })}
+                        <Show when=move || current.get().map(|c| c.role >= Role::Agent).unwrap_or(false)>
+                            <button class="label-edit" data-tip="Edit or delete label" aria-label="Edit label"
+                                on:click={ let label_id = label_id.clone(); move |ev| {
+                                    ev.prevent_default();
+                                    ev.stop_propagation();
+                                    if let Some(c) = current.get_untracked() { ctx.dialog.set(Some(Dialog::EditLabel(c.id, label_id.clone()))); }
+                                } }>
+                                <i inner_html=icon("pen")></i>
+                            </button>
+                        </Show>
                     </A>
                 }
             }
@@ -330,12 +362,23 @@ fn AccountMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
                     </div>
                     {move || ctx.me.get().map(|m| {
                         let admin = m.is_admin;
-                        m.inboxes.into_iter().map(|i| {
+                        // Grouped by domain, sorted by address; headings only
+                        // when there is more than one domain.
+                        let domain = |a: &str| a.rsplit_once('@').map(|(_, d)| d.to_lowercase()).unwrap_or_default();
+                        let mut inboxes = m.inboxes;
+                        inboxes.sort_by_key(|i| (domain(&i.address), i.address.to_lowercase()));
+                        let several = inboxes.windows(2).any(|w| domain(&w[0].address) != domain(&w[1].address));
+                        let mut last = String::new();
+                        inboxes.into_iter().map(|i| {
+                            let d = domain(&i.address);
+                            let heading = (several && d != last).then(|| view! { <div class="menu-domain">{d.clone()}</div> });
+                            last = d;
                             let s1 = i.slug.clone();
                             let s2 = i.slug.clone();
                             let icon_src = i.icon.clone();
                             let can_manage = admin || i.role == Role::Manager;
                             view! {
+                                {heading}
                                 <div class="menu-row" class:current=move || slug.get() == s1>
                                     <A href=format!("/i/{}/inbox", i.slug) attr:class="menu-main" on:click=move |_| open.set(false)>
                                         <MailboxMark mark=i.mark.clone() icon=icon_src/>
@@ -351,7 +394,7 @@ fn AccountMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
                         }).collect_view()
                     })}
                     <Show when=is_admin>
-                        <A href="/admin/mailboxes/new" attr:class="menu-item" on:click=move |_| open.set(false)>
+                        <A href="/admin/mailboxes" attr:class="menu-item" on:click=move |_| open.set(false)>
                             <i inner_html=icon("plus")></i>"New mailbox"
                         </A>
                     </Show>
@@ -367,9 +410,8 @@ fn AccountMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
                             <span class="menu-copy"><b>{m.user.name.clone()}</b><small>{m.user.email.clone()}</small></span>
                         </div>
                     })}
-                    <button class="menu-item" on:click=move |_| { open.set(false); ctx.dialog.set(Some(Dialog::Settings(current.get_untracked().map(|c| c.id)))); }>
-                        <i inner_html=icon("settings")></i>"Settings"
-                    </button>
+                    <SignatureRow slug open/>
+                    <StartPageRow/>
                     <div class="menu-prefs">
                         <span>"Theme"</span>
                         <div class="segmented" role="group" aria-label="Theme">
@@ -396,6 +438,116 @@ fn AccountMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
                     <a class="menu-item" href="/auth/logout" rel="external"><i inner_html=icon("logout")></i>"Sign out"</a>
                 </div>
             </Show>
+        </div>
+    }
+}
+
+/// Signature for the current (or last used) mailbox: the mailbox's own, or
+/// the user's custom one. Hovering an option shows the signature itself.
+#[component]
+fn SignatureRow(slug: Memo<String>, open: RwSignal<bool>) -> impl IntoView {
+    let ctx = ctx();
+    let inbox = Memo::new(move |_| {
+        let s = slug.get();
+        let s = if s == "all" { util::get_pref("last-inbox").unwrap_or_default() } else { s };
+        ctx.inbox(&s).or_else(|| ctx.me.with(|m| m.as_ref().and_then(|m| m.inboxes.first().cloned())))
+    });
+    let settings = RwSignal::new(None::<SignatureSettings>);
+    Effect::new(move |_| {
+        let Some(i) = inbox.get() else { return };
+        spawn_local(async move {
+            if let Ok(s) = crate::api::get::<SignatureSettings>(&format!("/inboxes/{}/signature", crate::api::enc(&i.id))).await {
+                settings.set(Some(s));
+            }
+        });
+    });
+    let render = move |template: String| -> String {
+        match (ctx.me.get(), inbox.get()) {
+            (Some(me), Some(i)) if !template.trim().is_empty() => crate::dialogs::preview(&template, &i, &me),
+            _ => "(empty)".into(),
+        }
+    };
+    let choose = move |custom: bool| {
+        let Some(i) = inbox.get_untracked() else { return };
+        let has_custom = settings.with_untracked(|s| s.as_ref().map(|s| !s.custom.trim().is_empty()).unwrap_or(false));
+        if custom && !has_custom {
+            open.set(false);
+            ctx.dialog.set(Some(Dialog::Signature(i.id)));
+            return;
+        }
+        settings.update(|s| if let Some(s) = s { s.use_custom = custom });
+        spawn_local(async move {
+            let req = MySignatureUpdate { use_custom: custom, custom: None };
+            match crate::api::put::<_, ActionResult>(&format!("/inboxes/{}/signature/mine", crate::api::enc(&i.id)), &req).await {
+                Ok(r) => ctx.toast(r.message, None),
+                Err(e) => ctx.error(&e),
+            }
+        });
+    };
+    view! {
+        <Show when=move || inbox.with(|i| i.as_ref().map(|i| i.role >= Role::Agent).unwrap_or(false))>
+            <div class="menu-prefs">
+                <span class="pref-label">"Signature"<small>{move || inbox.get().map(|i| i.display_name).unwrap_or_default()}</small></span>
+                <div class="segmented" role="group" aria-label="Signature">
+                    <button class:on=move || settings.with(|s| s.as_ref().map(|s| !s.use_custom).unwrap_or(true))
+                        data-tip=move || render(settings.with(|s| s.as_ref().map(|s| s.mailbox.clone()).unwrap_or_default()))
+                        on:click=move |_| choose(false)>"Default"</button>
+                    <button class:on=move || settings.with(|s| s.as_ref().map(|s| s.use_custom).unwrap_or(false))
+                        data-tip=move || settings.with(|s| match s {
+                            Some(s) if !s.custom.trim().is_empty() => None,
+                            _ => Some("No custom signature yet — click to write one".to_string()),
+                        }).unwrap_or_else(|| render(settings.with(|s| s.as_ref().map(|s| s.custom.clone()).unwrap_or_default())))
+                        on:click=move |_| choose(true)>"Custom"</button>
+                    <button data-tip="Edit your custom signature" aria-label="Edit custom signature"
+                        on:click=move |_| if let Some(i) = inbox.get_untracked() { open.set(false); ctx.dialog.set(Some(Dialog::Signature(i.id))); }>
+                        <i inner_html=icon("pen")></i>
+                    </button>
+                </div>
+            </div>
+        </Show>
+    }
+}
+
+/// Personal start page after sign-in: any folder or label of any mailbox.
+#[component]
+fn StartPageRow() -> impl IntoView {
+    let ctx = ctx();
+    let set = move |path: String| {
+        let req = PreferencesUpdate { start_path: if path.is_empty() { None } else { Some(path) } };
+        spawn_local(async move {
+            match crate::api::put::<_, ActionResult>("/me/preferences", &req).await {
+                Ok(r) => {
+                    ctx.toast(r.message, None);
+                    ctx.refresh_me();
+                }
+                Err(e) => ctx.error(&e),
+            }
+        });
+    };
+    view! {
+        <div class="menu-prefs">
+            <span class="pref-label">"Start page"<small>"after signing in"</small></span>
+            <select class="pref-select" on:change=move |ev| set(event_target_value(&ev))>
+                {move || ctx.me.get().map(|m| {
+                    let current = m.start_path.clone().unwrap_or_default();
+                    let opt = |value: String, label: String| {
+                        let sel = value == current;
+                        view! { <option value=value selected=sel>{label}</option> }
+                    };
+                    view! {
+                        {opt(String::new(), "Last used mailbox".into())}
+                        <optgroup label="All inboxes">
+                            {Folder::RAIL.iter().filter(|f| **f != Folder::Drafts).map(|f| opt(format!("/i/all/{}", f.as_str()), format!("All inboxes · {}", f.label()))).collect_view()}
+                        </optgroup>
+                        {m.inboxes.iter().map(|i| view! {
+                            <optgroup label=i.display_name.clone()>
+                                {Folder::RAIL.iter().map(|f| opt(format!("/i/{}/{}", i.slug, f.as_str()), format!("{} · {}", i.display_name, f.label()))).collect_view()}
+                                {i.labels.iter().map(|l| opt(format!("/i/{}/label/{}", i.slug, l.id), format!("{} · {}", i.display_name, l.name))).collect_view()}
+                            </optgroup>
+                        }).collect_view()}
+                    }
+                })}
+            </select>
         </div>
     }
 }

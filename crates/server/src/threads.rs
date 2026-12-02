@@ -39,21 +39,23 @@ pub async fn labels_for(db: &sqlx::PgPool, user: Uuid, inbox: Uuid) -> ApiResult
     .bind(inbox)
     .fetch_all(db)
     .await?;
-    let counts: Vec<(String, i64)> = sqlx::query_as(&format!(
-        "SELECT l, count(DISTINCT m.thread_id) FROM mail_index m, unnest(m.labels) l
-         WHERE m.inbox_id = $2 AND NOT m.in_trash AND NOT m.in_spam AND {} GROUP BY l",
+    let counts: Vec<(String, i64, i64)> = sqlx::query_as(&format!(
+        "SELECT l, count(DISTINCT m.thread_id), count(DISTINCT m.thread_id) FILTER (WHERE {})
+         FROM mail_index m, unnest(m.labels) l
+         WHERE m.inbox_id = $2 AND NOT m.in_trash AND NOT m.in_spam AND NOT m.is_draft GROUP BY l",
         unread_sql("$1")
     ))
     .bind(user)
     .bind(inbox)
     .fetch_all(db)
     .await?;
-    let counts: HashMap<String, i64> = counts.into_iter().collect();
+    let counts: HashMap<String, (i64, i64)> = counts.into_iter().map(|(l, total, unread)| (l, (total, unread))).collect();
     Ok(rows
         .into_iter()
         .enumerate()
         .map(|(i, (id, name, color))| LabelInfo {
-            unread: counts.get(&id).copied().unwrap_or(0),
+            unread: counts.get(&id).map(|c| c.1).unwrap_or(0),
+            total: counts.get(&id).map(|c| c.0).unwrap_or(0),
             id,
             name,
             color: color.unwrap_or(i as i32 % 4),
@@ -91,7 +93,7 @@ pub async fn me(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<
             id: inbox.id.to_string(),
             slug: inbox.slug.clone(),
             address: inbox.address.clone(),
-            aliases: access::aliases(&s.db, inbox.id).await?,
+            aliases: access::alias_infos(&s.db, inbox.id).await?,
             display_name: inbox.display_name.clone(),
             mark: inbox.mark(),
             icon: inbox.icon.clone(),
@@ -100,7 +102,20 @@ pub async fn me(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<
             labels: labels_for(&s.db, user.id, inbox.id).await?,
         });
     }
-    Ok(Json(Me { user: access::person(user.id, &user.name, &user.email), is_admin: user.is_admin, inboxes }))
+    let (start_path,): (Option<String>,) = sqlx::query_as("SELECT start_path FROM users WHERE id = $1").bind(user.id).fetch_one(&s.db).await?;
+    Ok(Json(Me { user: access::person(user.id, &user.name, &user.email), is_admin: user.is_admin, inboxes, start_path }))
+}
+
+/// Personal preferences kept on the server (they follow the user to every device).
+pub async fn put_preferences(State(s): State<AppState>, user: CurrentUser, Json(p): Json<PreferencesUpdate>) -> ApiResult<Json<ActionResult>> {
+    let path = p.start_path.filter(|p| !p.is_empty());
+    if let Some(p) = &path {
+        if !p.starts_with("/i/") || p.len() > 300 {
+            return Err(AppError::BadRequest("Invalid start page".into()));
+        }
+    }
+    sqlx::query("UPDATE users SET start_path = $2 WHERE id = $1").bind(user.id).bind(&path).execute(&s.db).await?;
+    Ok(Json(ActionResult { undo_token: None, message: "Start page saved".into() }))
 }
 
 // ---------------------------------------------------------------------------
@@ -544,26 +559,21 @@ pub async fn detail(
     }
     let subject = messages.first().map(|m| m.subject.clone()).unwrap_or_default();
 
-    // Reply defaults from the latest message.
+    // Reply defaults for every message; the thread-level ones are the latest's.
     let own = access::own_addresses(&s.db, &inbox).await?;
     let ownref = recipients::OwnAddresses { addresses: &own };
-    let last = messages.last().cloned();
-    let (reply_all, reply_sender) = match &last {
-        Some(m) => {
-            let input = recipients::ReplyInput { from: &m.from, reply_to: &m.reply_to, to: &m.to, cc: &m.cc, is_own_message: m.is_sent };
-            let from_address = ownref
-                .matching(m.to.iter().chain(m.cc.iter()).chain(std::iter::once(&m.from)))
-                .unwrap_or_else(|| inbox.address.clone());
-            let all = recipients::reply_all(&input, &ownref);
-            let one = recipients::reply_sender(&input, &ownref);
-            let subj = display::reply_subject(&m.subject);
-            (
-                ReplyDefaults { from_address: from_address.clone(), to: all.to, cc: all.cc, subject: subj.clone(), in_reply_to: Some(m.id.clone()) },
-                ReplyDefaults { from_address, to: one.to, cc: one.cc, subject: subj, in_reply_to: Some(m.id.clone()) },
-            )
-        }
-        None => Default::default(),
-    };
+    for m in messages.iter_mut() {
+        let input = recipients::ReplyInput { from: &m.from, reply_to: &m.reply_to, to: &m.to, cc: &m.cc, is_own_message: m.is_sent };
+        let from_address = ownref
+            .matching(m.to.iter().chain(m.cc.iter()).chain(std::iter::once(&m.from)))
+            .unwrap_or_else(|| inbox.address.clone());
+        let all = recipients::reply_all(&input, &ownref);
+        let one = recipients::reply_sender(&input, &ownref);
+        let subj = display::reply_subject(&m.subject);
+        m.reply_all = ReplyDefaults { from_address: from_address.clone(), to: all.to, cc: all.cc, subject: subj.clone(), in_reply_to: Some(m.id.clone()) };
+        m.reply_sender = ReplyDefaults { from_address, to: one.to, cc: one.cc, subject: subj, in_reply_to: Some(m.id.clone()) };
+    }
+    let (reply_all, reply_sender) = messages.last().map(|m| (m.reply_all.clone(), m.reply_sender.clone())).unwrap_or_default();
 
     // "Seen by": other members for whom the latest inbound message is read.
     let latest_inbound = rows.iter().rev().find(|r| !r.2).map(|r| r.0.clone());
@@ -696,6 +706,8 @@ fn build_message(inbox: &InboxRow, _account: &str, e: &Value, unread: bool, is_s
         is_sent,
         sent_by,
         is_draft: e["keywords"].get("$draft").is_some(),
+        reply_all: ReplyDefaults::default(),
+        reply_sender: ReplyDefaults::default(),
     }
 }
 

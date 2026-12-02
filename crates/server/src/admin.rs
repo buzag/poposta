@@ -41,7 +41,7 @@ fn require_admin(user: &CurrentUser) -> ApiResult<()> {
     if user.is_admin {
         Ok(())
     } else {
-        Err(AppError::Forbidden("Mail-admin rights required".into()))
+        Err(AppError::Forbidden("PoPosta admin rights required".into()))
     }
 }
 
@@ -90,10 +90,11 @@ async fn admin_inbox(db: &PgPool, i: &InboxRow) -> ApiResult<AdminInbox> {
         address: i.address.clone(),
         display_name: i.display_name.clone(),
         domain: i.domain.clone(),
-        aliases: access::aliases(db, i.id).await?,
+        aliases: access::alias_infos(db, i.id).await?,
         autolabel_mode: i.autolabel_mode.clone(),
         members: members_of(db, i.id).await?,
         icon: i.icon.clone(),
+        signature: sqlx::query_as::<_, (String,)>("SELECT signature FROM inboxes WHERE id = $1").bind(i.id).fetch_one(db).await?.0,
     })
 }
 
@@ -110,7 +111,7 @@ pub async fn overview(State(s): State<AppState>, user: CurrentUser) -> ApiResult
             .collect()
     };
     if inboxes.is_empty() && !user.is_admin {
-        return Err(AppError::Forbidden("Manager role or mail-admin rights required".into()));
+        return Err(AppError::Forbidden("Manager role or PoPosta admin rights required".into()));
     }
     let mut out = Vec::new();
     for i in &inboxes {
@@ -174,14 +175,7 @@ pub async fn provision_inbox(db: &PgPool, st: &Stalwart, req: &CreateInboxReques
         .execute(db)
         .await?;
     if !req.signature_body.trim().is_empty() {
-        sqlx::query("INSERT INTO signatures (id, inbox_id, name, body_html, updated_by) VALUES ($1, $2, $3, $4, $5)")
-            .bind(Uuid::new_v4())
-            .bind(id)
-            .bind(if req.signature_name.trim().is_empty() { "Default" } else { req.signature_name.trim() })
-            .bind(&req.signature_body)
-            .bind(actor)
-            .execute(db)
-            .await?;
+        sqlx::query("UPDATE inboxes SET signature = $2 WHERE id = $1").bind(id).bind(req.signature_body.trim()).execute(db).await?;
     }
     audit(db, actor, Some(id), "inbox.created", None, Some(&address), "web").await?;
     access::inbox(db, &id.to_string()).await
@@ -302,20 +296,22 @@ pub async fn invite(State(s): State<AppState>, user: CurrentUser, Path(inbox_ref
     Ok(Json(admin_inbox(&s.db, &inbox).await?))
 }
 
-/// Admin "Invite person": one email, any number of mailboxes.
+/// Admin "Invite person": one email, any number of mailboxes, a role each.
 pub async fn admin_invite(State(s): State<AppState>, user: CurrentUser, Json(req): Json<AdminInviteRequest>) -> ApiResult<Json<ActionResult>> {
     require_admin(&user)?;
-    if req.inbox_ids.is_empty() {
+    if req.mailboxes.is_empty() {
         return Err(AppError::BadRequest("Pick at least one mailbox".into()));
     }
-    for id in &req.inbox_ids {
-        let inbox = access::inbox(&s.db, id).await?;
-        invite_one(&s, &user, &inbox, &req.email, req.role).await?;
+    let email = req.email.trim().to_lowercase();
+    if !recipients::valid(&email) {
+        return Err(AppError::BadRequest(format!("{email} is not a valid address")));
     }
-    Ok(Json(ActionResult {
-        undo_token: None,
-        message: format!("{} added to {} mailbox{}", req.email.trim(), req.inbox_ids.len(), if req.inbox_ids.len() == 1 { "" } else { "es" }),
-    }))
+    for m in &req.mailboxes {
+        let inbox = access::inbox(&s.db, &m.inbox_id).await?;
+        invite_one(&s, &user, &inbox, &email, m.role).await?;
+    }
+    let n = req.mailboxes.len();
+    Ok(Json(ActionResult { undo_token: None, message: format!("{email} added to {n} mailbox{}", if n == 1 { "" } else { "es" }) }))
 }
 
 /// Mailbox icon: a small square image the browser already cropped/resized.
@@ -428,7 +424,7 @@ pub async fn change_role(State(s): State<AppState>, user: CurrentUser, Path(inbo
                     .bind(inbox.id)
                     .execute(&s.db)
                     .await?;
-                sqlx::query("DELETE FROM signature_choices WHERE user_id = $1 AND inbox_id = $2")
+                sqlx::query("DELETE FROM user_signatures WHERE user_id = $1 AND inbox_id = $2")
                     .bind(uid)
                     .bind(inbox.id)
                     .execute(&s.db)
@@ -456,7 +452,13 @@ pub async fn add_alias(State(s): State<AppState>, user: CurrentUser, Path(inbox_
     }
     aliases.push(address.clone());
     s.st.set_group_aliases(&inbox.stalwart_principal_id, &aliases).await?;
-    sqlx::query("INSERT INTO inbox_aliases (inbox_id, address) VALUES ($1, $2)").bind(inbox.id).bind(&address).execute(&s.db).await?;
+    let name = req.display_name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    sqlx::query("INSERT INTO inbox_aliases (inbox_id, address, display_name) VALUES ($1, $2, $3)")
+        .bind(inbox.id)
+        .bind(&address)
+        .bind(name)
+        .execute(&s.db)
+        .await?;
     audit(&s.db, Some(user.id), Some(inbox.id), "alias.added", None, Some(&address), "web").await?;
     Ok(Json(admin_inbox(&s.db, &inbox).await?))
 }
@@ -476,9 +478,10 @@ pub async fn remove_alias(State(s): State<AppState>, user: CurrentUser, Path((in
 pub struct AuditQuery {
     inbox: Option<String>,
     limit: Option<i64>,
+    offset: Option<i64>,
 }
 
-pub async fn audit_log(s: &AppState, user: &CurrentUser, q: &AuditQuery) -> ApiResult<Vec<AuditEntry>> {
+pub async fn audit_log(s: &AppState, user: &CurrentUser, q: &AuditQuery) -> ApiResult<AuditPage> {
     let inbox = match &q.inbox {
         Some(r) if !r.is_empty() => Some(require_manager(s, user, r).await?.id),
         _ => {
@@ -489,19 +492,28 @@ pub async fn audit_log(s: &AppState, user: &CurrentUser, q: &AuditQuery) -> ApiR
     let rows: Vec<(DateTime<Utc>, Option<String>, Option<String>, String, Option<String>, Option<String>, String)> = sqlx::query_as(
         "SELECT a.at, u.name, i.address, a.action, a.thread_id, a.reason, a.via FROM audit_log a
          LEFT JOIN users u ON u.id = a.principal_id LEFT JOIN inboxes i ON i.id = a.inbox_id
-         WHERE ($1::uuid IS NULL OR a.inbox_id = $1) ORDER BY a.id DESC LIMIT $2",
+         WHERE ($1::uuid IS NULL OR a.inbox_id = $1) ORDER BY a.id DESC LIMIT $2 OFFSET $3",
     )
     .bind(inbox)
-    .bind(q.limit.unwrap_or(200).clamp(1, 1000))
+    .bind(q.limit.unwrap_or(100).clamp(1, 500))
+    .bind(q.offset.unwrap_or(0).max(0))
     .fetch_all(&s.db)
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(at, actor, inbox, action, thread_id, detail, via)| AuditEntry { at: at.timestamp_millis(), actor, inbox, action, thread_id, detail, via })
-        .collect())
+    let (total,): (i64,) = sqlx::query_as("SELECT count(*) FROM audit_log WHERE ($1::uuid IS NULL OR inbox_id = $1)")
+        .bind(inbox)
+        .fetch_one(&s.db)
+        .await?;
+    Ok(AuditPage {
+        entries: rows
+            .into_iter()
+            .map(|(at, actor, inbox, action, thread_id, detail, via)| AuditEntry { at: at.timestamp_millis(), actor, inbox, action, thread_id, detail, via })
+            .collect(),
+        total,
+        offset: q.offset.unwrap_or(0).max(0),
+    })
 }
 
-pub async fn audit_handler(State(s): State<AppState>, user: CurrentUser, Query(q): Query<AuditQuery>) -> ApiResult<Json<Vec<AuditEntry>>> {
+pub async fn audit_handler(State(s): State<AppState>, user: CurrentUser, Query(q): Query<AuditQuery>) -> ApiResult<Json<AuditPage>> {
     Ok(Json(audit_log(&s, &user, &q).await?))
 }
 
@@ -550,35 +562,192 @@ async fn reconcile(s: &AppState) -> ApiResult<()> {
 // Users and system (mail-admins only)
 // ---------------------------------------------------------------------------
 
-pub async fn users(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<Vec<AdminUser>>> {
-    require_admin(&user)?;
+/// Everyone who has signed in, plus invitations nobody has signed in for yet.
+async fn load_users(db: &PgPool) -> ApiResult<Vec<AdminUser>> {
     let rows: Vec<(Uuid, String, String, bool, Option<DateTime<Utc>>, i64)> = sqlx::query_as(
         "SELECT u.id, u.name, u.email, u.is_admin, u.last_login,
                 (SELECT count(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > now())
-         FROM users u ORDER BY lower(u.name)",
+         FROM users u",
     )
-    .fetch_all(&s.db)
+    .fetch_all(db)
     .await?;
     let ms: Vec<(Uuid, String, String, String)> = sqlx::query_as(
         "SELECT m.principal_id, i.slug, i.display_name, m.role FROM memberships m JOIN inboxes i ON i.id = m.inbox_id ORDER BY i.display_name",
     )
+    .fetch_all(db)
+    .await?;
+    let invites: Vec<(String, String, String, String, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT lower(v.email), i.slug, i.display_name, v.role, v.expires_at FROM invites v JOIN inboxes i ON i.id = v.inbox_id
+         WHERE NOT EXISTS (SELECT 1 FROM users u WHERE lower(u.email) = lower(v.email))
+         ORDER BY i.display_name",
+    )
+    .fetch_all(db)
+    .await?;
+    let membership = |slug: &str, name: &str, role: &str| UserMembership {
+        inbox_slug: slug.to_string(),
+        inbox_name: name.to_string(),
+        role: Role::parse(role).unwrap_or(Role::Viewer),
+    };
+    let mut out: Vec<AdminUser> = rows
+        .into_iter()
+        .map(|(id, name, email, is_admin, last, sessions)| AdminUser {
+            person: access::person(id, &name, &email),
+            is_admin,
+            last_login: last.map(|t| t.timestamp_millis()),
+            sessions,
+            memberships: ms.iter().filter(|m| m.0 == id).map(|m| membership(&m.1, &m.2, &m.3)).collect(),
+            pending: false,
+            invite_expires: None,
+        })
+        .collect();
+    for (email, slug, inbox_name, role, expires) in &invites {
+        let m = membership(slug, inbox_name, role);
+        match out.iter_mut().find(|u| u.pending && u.person.email == *email) {
+            Some(u) => {
+                u.memberships.push(m);
+                u.invite_expires = u.invite_expires.max(Some(expires.timestamp_millis()));
+            }
+            None => {
+                let mut person = access::person(Uuid::nil(), email, email);
+                person.id = String::new();
+                out.push(AdminUser {
+                    person,
+                    is_admin: false,
+                    last_login: None,
+                    sessions: 0,
+                    memberships: vec![m],
+                    pending: true,
+                    invite_expires: Some(expires.timestamp_millis()),
+                });
+            }
+        }
+    }
+    out.sort_by_key(|u| u.person.name.to_lowercase());
+    Ok(out)
+}
+
+pub async fn users(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<Vec<AdminUser>>> {
+    require_admin(&user)?;
+    Ok(Json(load_users(&s.db).await?))
+}
+
+fn user_id(raw: &str) -> ApiResult<Uuid> {
+    Uuid::parse_str(raw).map_err(|_| AppError::NotFound("User not found".into()))
+}
+
+/// One person with their browser sessions.
+pub async fn user_detail(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<AdminUserDetail>> {
+    require_admin(&user)?;
+    let id = user_id(&id)?;
+    let found = load_users(&s.db)
+        .await?
+        .into_iter()
+        .find(|u| !u.pending && u.person.id == id.to_string())
+        .ok_or_else(|| AppError::NotFound("User not found".into()))?;
+    let rows: Vec<(String, Option<String>, Option<String>, DateTime<Utc>, DateTime<Utc>, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT id, user_agent, ip, created_at, last_seen_at, expires_at FROM sessions
+         WHERE user_id = $1 AND expires_at > now() ORDER BY last_seen_at DESC",
+    )
+    .bind(id)
     .fetch_all(&s.db)
     .await?;
-    Ok(Json(
-        rows.into_iter()
-            .map(|(id, name, email, is_admin, last, sessions)| AdminUser {
-                person: access::person(id, &name, &email),
-                is_admin,
-                last_login: last.map(|t| t.timestamp_millis()),
-                sessions,
-                memberships: ms
-                    .iter()
-                    .filter(|m| m.0 == id)
-                    .map(|m| UserMembership { inbox_slug: m.1.clone(), inbox_name: m.2.clone(), role: Role::parse(&m.3).unwrap_or(Role::Viewer) })
-                    .collect(),
-            })
-            .collect(),
-    ))
+    let sessions = rows
+        .into_iter()
+        .map(|(sid, ua, ip, created, seen, expires)| SessionInfo {
+            current: sid == user.session_id,
+            id: sid,
+            browser: poposta_core::useragent::describe(ua.as_deref().unwrap_or("")),
+            user_agent: ua,
+            ip,
+            created_at: created.timestamp_millis(),
+            last_seen: seen.timestamp_millis(),
+            expires_at: expires.timestamp_millis(),
+        })
+        .collect();
+    Ok(Json(AdminUserDetail { user: found, sessions }))
+}
+
+/// Removes a person from PoPosta: memberships, sessions, read state and
+/// their own drafts go with them. Signing in again later only brings them
+/// back as a new person without mailboxes.
+pub async fn delete_user(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<ActionResult>> {
+    require_admin(&user)?;
+    let id = user_id(&id)?;
+    if id == user.id {
+        return Err(AppError::Conflict("You can't delete your own account. Ask another PoPosta admin.".into()));
+    }
+    let (email, is_admin): (String, bool) = sqlx::query_as("SELECT email, is_admin FROM users WHERE id = $1")
+        .bind(id)
+        .fetch_optional(&s.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("User not found".into()))?;
+    if is_admin {
+        let (others,): (i64,) = sqlx::query_as("SELECT count(*) FROM users WHERE is_admin AND id <> $1").bind(id).fetch_one(&s.db).await?;
+        if others == 0 {
+            return Err(AppError::Conflict("The last PoPosta admin can't be deleted".into()));
+        }
+    }
+    let mut tx = s.db.begin().await?;
+    sqlx::query("DELETE FROM invites WHERE lower(email) = lower($1)").bind(&email).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM users WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    audit(&s.db, Some(user.id), None, "user.deleted", None, Some(&email), "web").await?;
+    s.hub.to_user(id, ServerMsg::MembershipChanged).await;
+    Ok(Json(ActionResult { undo_token: None, message: format!("{email} deleted") }))
+}
+
+/// Ends one browser session of a person.
+pub async fn sign_out_session(
+    State(s): State<AppState>,
+    user: CurrentUser,
+    Path((id, session)): Path<(String, String)>,
+) -> ApiResult<Json<ActionResult>> {
+    require_admin(&user)?;
+    let id = user_id(&id)?;
+    let n = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND id = $2").bind(id).bind(&session).execute(&s.db).await?.rows_affected();
+    if n == 0 {
+        return Err(AppError::NotFound("That session has already ended".into()));
+    }
+    audit(&s.db, Some(user.id), None, "user.session_ended", None, Some(&id.to_string()), "web").await?;
+    Ok(Json(ActionResult { undo_token: None, message: "Session signed out".into() }))
+}
+
+/// Pending invitation: set or remove one mailbox (no new invitation is sent).
+pub async fn set_invite_membership(
+    State(s): State<AppState>,
+    user: CurrentUser,
+    Path(email): Path<String>,
+    Json(req): Json<UserMembershipUpdate>,
+) -> ApiResult<Json<ActionResult>> {
+    require_admin(&user)?;
+    let email = email.trim().to_lowercase();
+    let inbox = access::inbox(&s.db, &req.inbox_id).await?;
+    match req.role {
+        Some(role) => invite_one(&s, &user, &inbox, &email, role).await?,
+        None => {
+            sqlx::query("DELETE FROM invites WHERE lower(email) = $1 AND inbox_id = $2").bind(&email).bind(inbox.id).execute(&s.db).await?;
+            audit(&s.db, Some(user.id), Some(inbox.id), "invite.mailbox_removed", None, Some(&email), "web").await?;
+        }
+    }
+    Ok(Json(ActionResult {
+        undo_token: None,
+        message: match req.role {
+            Some(r) => format!("{email} will join {} as {}", inbox.display_name, r.label()),
+            None => format!("{} removed from {email}'s invitation", inbox.display_name),
+        },
+    }))
+}
+
+/// Withdraws a pending invitation for every mailbox.
+pub async fn delete_invite(State(s): State<AppState>, user: CurrentUser, Path(email): Path<String>) -> ApiResult<Json<ActionResult>> {
+    require_admin(&user)?;
+    let email = email.trim().to_lowercase();
+    let n = sqlx::query("DELETE FROM invites WHERE lower(email) = $1").bind(&email).execute(&s.db).await?.rows_affected();
+    if n == 0 {
+        return Err(AppError::NotFound("No pending invitation for that address".into()));
+    }
+    audit(&s.db, Some(user.id), None, "invite.deleted", None, Some(&email), "web").await?;
+    Ok(Json(ActionResult { undo_token: None, message: format!("Invitation for {email} deleted") }))
 }
 
 pub async fn update_user(
@@ -595,7 +764,7 @@ pub async fn update_user(
             .fetch_one(&s.db)
             .await?;
         if admins == 0 {
-            return Err(AppError::Conflict("There must be at least one mail-admin".into()));
+            return Err(AppError::Conflict("There must be at least one PoPosta admin".into()));
         }
     }
     let n = sqlx::query("UPDATE users SET is_admin = $2 WHERE id = $1")
@@ -610,7 +779,7 @@ pub async fn update_user(
     let what = if req.is_admin { "user.admin_granted" } else { "user.admin_revoked" };
     audit(&s.db, Some(user.id), None, what, None, Some(&id.to_string()), "web").await?;
     s.hub.to_user(id, ServerMsg::MembershipChanged).await;
-    Ok(Json(ActionResult { undo_token: None, message: if req.is_admin { "Mail-admin rights granted".into() } else { "Mail-admin rights removed".into() } }))
+    Ok(Json(ActionResult { undo_token: None, message: if req.is_admin { "PoPosta admin rights granted".into() } else { "PoPosta admin rights removed".into() } }))
 }
 
 pub async fn sign_out_user(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<ActionResult>> {
@@ -631,7 +800,7 @@ pub async fn system(State(s): State<AppState>, user: CurrentUser) -> ApiResult<J
     Ok(Json(SystemInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         public_url: s.cfg.public_url.clone(),
-        oidc_issuer: s.cfg.oidc_issuer.clone(),
+        oidc_issuer: s.oidc.get().settings.issuer.clone(),
         first_admin: s.cfg.first_admin_email.clone(),
         stalwart_url: s.cfg.stalwart.base_url.clone(),
         stalwart_ok: domains.is_ok(),
@@ -640,8 +809,149 @@ pub async fn system(State(s): State<AppState>, user: CurrentUser) -> ApiResult<J
         inboxes: count("SELECT count(*) FROM inboxes").await?,
         messages: count("SELECT count(*) FROM mail_index WHERE NOT is_draft").await?,
         pending_invites: count("SELECT count(*) FROM invites WHERE expires_at > now()").await?,
-        oidc_client_id: s.cfg.oidc_client_id.clone(),
+        oidc_client_id: s.oidc.get().settings.client_id.clone(),
         oidc_redirect_uri: format!("{}/auth/callback", s.cfg.public_url),
         oidc_scopes: "openid email profile offline_access".into(),
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Sign-in provider (OIDC) settings
+// ---------------------------------------------------------------------------
+
+async fn auth_info(s: &AppState) -> ApiResult<AuthSettings> {
+    let live = s.oidc.get();
+    let pending = crate::auth::load_settings(&s.db, "pending.").await?;
+    Ok(AuthSettings {
+        source: s.oidc.source().to_string(),
+        issuer: live.settings.issuer.clone(),
+        client_id: live.settings.client_id.clone(),
+        has_secret: !live.settings.client_secret.is_empty(),
+        redirect_uri: format!("{}/auth/callback", s.cfg.public_url),
+        scopes: "openid email profile offline_access".into(),
+        env_override: crate::auth::env_override(),
+        pending: pending.map(|p| PendingAuth { issuer: p.issuer, client_id: p.client_id }),
+    })
+}
+
+pub async fn auth_settings(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<AuthSettings>> {
+    require_admin(&user)?;
+    Ok(Json(auth_info(&s).await?))
+}
+
+/// Stores new provider settings as pending, after checking the provider's
+/// discovery document. They go live only after a test sign-in (/auth/test).
+pub async fn set_pending_auth(State(s): State<AppState>, user: CurrentUser, Json(req): Json<AuthSettingsInput>) -> ApiResult<Json<AuthSettings>> {
+    require_admin(&user)?;
+    if crate::auth::env_override() {
+        return Err(AppError::Conflict("POPOSTA_AUTH_FROM_ENV is set on the server, so sign-in settings come from poposta.env".into()));
+    }
+    let issuer = req.issuer.trim().trim_end_matches('/').to_string();
+    let client_id = req.client_id.trim().to_string();
+    if !(issuer.starts_with("https://") || issuer.starts_with("http://")) {
+        return Err(AppError::BadRequest("The issuer must be a URL, e.g. https://login.example.com".into()));
+    }
+    if client_id.is_empty() {
+        return Err(AppError::BadRequest("Enter the client ID".into()));
+    }
+    let live = s.oidc.get();
+    let client_secret = match req.client_secret.map(|x| x.trim().to_string()).filter(|x| !x.is_empty()) {
+        Some(secret) => secret,
+        None if live.settings.client_id == client_id => live.settings.client_secret.clone(),
+        None => return Err(AppError::BadRequest("Enter the client secret for this client ID".into())),
+    };
+    let settings = crate::auth::OidcSettings { issuer, client_id, client_secret };
+    crate::auth::Oidc::discover(settings.clone(), &s.cfg.public_url, 0)
+        .await
+        .map_err(|e| AppError::BadRequest(e.to_string()))?;
+    crate::auth::save_pending(&s.db, &settings, user.id).await?;
+    audit(&s.db, Some(user.id), None, "auth.settings_pending", None, Some(&format!("{} · {}", settings.issuer, settings.client_id)), "web").await?;
+    Ok(Json(auth_info(&s).await?))
+}
+
+pub async fn discard_pending_auth(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<AuthSettings>> {
+    require_admin(&user)?;
+    crate::auth::discard_pending(&s.db).await?;
+    Ok(Json(auth_info(&s).await?))
+}
+
+/// Display name used as From when sending from this alias.
+pub async fn update_alias(
+    State(s): State<AppState>,
+    user: CurrentUser,
+    Path((inbox_ref, address)): Path<(String, String)>,
+    Json(req): Json<AliasRequest>,
+) -> ApiResult<Json<AdminInbox>> {
+    let inbox = require_manager(&s, &user, &inbox_ref).await?;
+    let name = req.display_name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+    let n = sqlx::query("UPDATE inbox_aliases SET display_name = $3 WHERE inbox_id = $1 AND address = $2")
+        .bind(inbox.id)
+        .bind(address.to_lowercase())
+        .bind(name)
+        .execute(&s.db)
+        .await?
+        .rows_affected();
+    if n == 0 {
+        return Err(AppError::NotFound("Alias not found".into()));
+    }
+    audit(&s.db, Some(user.id), Some(inbox.id), "alias.renamed", None, Some(&address), "web").await?;
+    Ok(Json(admin_inbox(&s.db, &inbox).await?))
+}
+
+/// The one signature of a mailbox (Managers and mail-admins).
+pub async fn set_mailbox_signature(
+    State(s): State<AppState>,
+    user: CurrentUser,
+    Path(inbox_ref): Path<String>,
+    Json(req): Json<MailboxSignatureUpdate>,
+) -> ApiResult<Json<AdminInbox>> {
+    let inbox = require_manager(&s, &user, &inbox_ref).await?;
+    crate::signatures::validate_mailbox_signature(&req.body)?;
+    sqlx::query("UPDATE inboxes SET signature = $2 WHERE id = $1").bind(inbox.id).bind(req.body.trim()).execute(&s.db).await?;
+    audit(&s.db, Some(user.id), Some(inbox.id), "signature.mailbox_updated", None, None, "web").await?;
+    Ok(Json(admin_inbox(&s.db, &inbox).await?))
+}
+
+/// Admin: give a user a role in a mailbox, or remove them from it.
+pub async fn set_user_membership(
+    State(s): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<String>,
+    Json(req): Json<UserMembershipUpdate>,
+) -> ApiResult<Json<ActionResult>> {
+    require_admin(&user)?;
+    let uid = Uuid::parse_str(&id).map_err(|_| AppError::NotFound("User not found".into()))?;
+    let inbox = access::inbox(&s.db, &req.inbox_id).await?;
+    let (email,): (String,) = sqlx::query_as("SELECT email FROM users WHERE id = $1")
+        .bind(uid)
+        .fetch_optional(&s.db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("User not found".into()))?;
+    match req.role {
+        Some(role) => {
+            sqlx::query(
+                "INSERT INTO memberships (principal_id, inbox_id, role) VALUES ($1, $2, $3)
+                 ON CONFLICT (principal_id, inbox_id) DO UPDATE SET role = $3",
+            )
+            .bind(uid)
+            .bind(inbox.id)
+            .bind(role.as_str())
+            .execute(&s.db)
+            .await?;
+        }
+        None => {
+            sqlx::query("DELETE FROM memberships WHERE principal_id = $1 AND inbox_id = $2").bind(uid).bind(inbox.id).execute(&s.db).await?;
+            sqlx::query("DELETE FROM user_signatures WHERE user_id = $1 AND inbox_id = $2").bind(uid).bind(inbox.id).execute(&s.db).await?;
+        }
+    }
+    let what = req.role.map(|r| r.as_str()).unwrap_or("removed");
+    audit(&s.db, Some(user.id), Some(inbox.id), "member.role_changed", None, Some(&format!("{email}: {what}")), "web").await?;
+    s.hub.to_user(uid, ServerMsg::MembershipChanged).await;
+    Ok(Json(ActionResult {
+        undo_token: None,
+        message: match req.role {
+            Some(r) => format!("{} is now {} in {}", email, r.label(), inbox.display_name),
+            None => format!("{} removed from {}", email, inbox.display_name),
+        },
     }))
 }

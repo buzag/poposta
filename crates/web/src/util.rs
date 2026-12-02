@@ -56,6 +56,12 @@ pub fn icon(name: &str) -> String {
         "globe" => r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/>"#,
         "help" => r#"<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.7M12 17h.01"/>"#,
         "image" => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>"#,
+        "palette" => r#"<path d="M4 19h16"/><path d="m7 15 5-11 5 11M8.8 11h6.4"/>"#,
+        "align-left" => r#"<path d="M4 6h16M4 10h10M4 14h16M4 18h10"/>"#,
+        "align-center" => r#"<path d="M4 6h16M7 10h10M4 14h16M7 18h10"/>"#,
+        "align-right" => r#"<path d="M4 6h16M10 10h10M4 14h16M10 18h10"/>"#,
+        "indent" => r#"<path d="M10 6h10M10 12h10M10 18h10M4 9l3 3-3 3"/>"#,
+        "outdent" => r#"<path d="M10 6h10M10 12h10M10 18h10M7 9l-3 3 3 3"/>"#,
         "eye" => r#"<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>"#,
         _ => r#"<circle cx="12" cy="12" r="2"/>"#,
     };
@@ -107,7 +113,7 @@ pub fn list_time(ms: i64) -> String {
             return "Yesterday".into();
         }
         let age_days = (now.get_time() - d.get_time()) / 86_400_000.0;
-        if age_days < 6.0 {
+        if (0.0..6.0).contains(&age_days) {
             return days[d.get_day() as usize].into();
         }
         if d.get_full_year() == now.get_full_year() {
@@ -135,25 +141,28 @@ fn clock(d: &js_sys::Date) -> String {
     format!("{h12}:{m:02} {ap}")
 }
 
-/// Thread view time: "Dec 2, 10:42 AM (40 minutes ago)".
+/// Thread view time: "Dec 2, 10:42 AM (40 minutes ago)"; future times read
+/// "(in 3 days)", and other years add the year.
 pub fn full_time(ms: i64) -> String {
     #[cfg(feature = "hydrate")]
     {
         let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64));
         let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        let mins = ((now_ms() - ms) / 60_000).max(0);
-        let ago = if mins < 1 {
-            "just now".to_string()
-        } else if mins < 60 {
-            format!("{mins} minute{} ago", if mins == 1 { "" } else { "s" })
+        let diff = (ms - now_ms()) / 60_000;
+        let future = diff > 0;
+        let mins = diff.abs();
+        let amount = if mins < 60 {
+            format!("{mins} minute{}", if mins == 1 { "" } else { "s" })
         } else if mins < 60 * 24 {
             let h = mins / 60;
-            format!("{h} hour{} ago", if h == 1 { "" } else { "s" })
+            format!("{h} hour{}", if h == 1 { "" } else { "s" })
         } else {
             let dd = mins / 1440;
-            format!("{dd} day{} ago", if dd == 1 { "" } else { "s" })
+            format!("{dd} day{}", if dd == 1 { "" } else { "s" })
         };
-        format!("{} {}, {} ({ago})", months[d.get_month() as usize], d.get_date(), clock(&d))
+        let rel = if mins < 1 { "just now".to_string() } else if future { format!("in {amount}") } else { format!("{amount} ago") };
+        let year = if d.get_full_year() != js_sys::Date::new_0().get_full_year() { format!(" {}", d.get_full_year()) } else { String::new() };
+        format!("{} {}{year}, {} ({rel})", months[d.get_month() as usize], d.get_date(), clock(&d))
     }
     #[cfg(not(feature = "hydrate"))]
     {
@@ -292,9 +301,11 @@ pub fn set_pref(key: &str, value: &str) {
             if let Ok(Some(st)) = w.local_storage() {
                 let _ = st.set_item(&format!("poposta-{key}"), value);
             }
-            if let Some(el) = w.document().and_then(|d| d.document_element()) {
-                let attr = if key == "theme" { "data-theme" } else { "data-nav" };
-                let _ = el.set_attribute(attr, value);
+            if key == "theme" || key == "nav" {
+                if let Some(el) = w.document().and_then(|d| d.document_element()) {
+                    let attr = if key == "theme" { "data-theme" } else { "data-nav" };
+                    let _ = el.set_attribute(attr, value);
+                }
             }
         }
     }

@@ -33,7 +33,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
         <html lang="en">
             <head>
                 <meta charset="utf-8"/>
-                <meta name="viewport" content="width=device-width, initial-scale=1"/>
+                <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"/>
                 <meta name="description" content="PoPosta shared inbox"/>
                 <link rel="icon" href="/favicon.svg" type="image/svg+xml"/>
                 <script inner_html=PREFS_SCRIPT></script>
@@ -95,11 +95,12 @@ pub fn App() -> impl IntoView {
                 <Route path=path!("/login") view=LoginPage/>
                 <Route path=path!("/") view=Home/>
                 <ParentRoute path=path!("/admin") view=admin::AdminShell>
-                    <Route path=path!("mailboxes/new") view=admin::NewMailbox/>
                     <Route path=path!("mailboxes/:slug") view=admin::ManageMailbox/>
                     <Route path=path!("mailboxes") view=admin::Mailboxes/>
+                    <Route path=path!("users/:id") view=admin::UserDetail/>
                     <Route path=path!("users") view=admin::Users/>
-                    <Route path=path!("domains") view=admin::Domains/>
+                    <Route path=path!("invites/:email") view=admin::InviteDetail/>
+                    <Route path=path!("domains") view=admin::Mailboxes/>
                     <Route path=path!("system") view=admin::System/>
                     <Route path=path!("audit") view=admin::AuditLog/>
                     <Route path=path!("") view=admin::Mailboxes/>
@@ -122,9 +123,16 @@ fn Home() -> impl IntoView {
     let navigate = use_navigate();
     Effect::new(move |_| {
         if let Some(me) = ctx.me.get() {
-            let target = match me.inboxes.first() {
-                Some(i) => format!("/i/{}/inbox", i.slug),
-                None => "/i/all/inbox".to_string(),
+            // The personal start page, if it still points at a mailbox I can open.
+            let start = me.start_path.clone().filter(|p| {
+                p.starts_with("/i/all/") || me.inboxes.iter().any(|i| p.starts_with(&format!("/i/{}/", i.slug)))
+            });
+            let last = util::get_pref("last-inbox").filter(|s| me.inboxes.iter().any(|i| i.slug == *s));
+            let target = match (start, last, me.inboxes.first()) {
+                (Some(p), _, _) => p,
+                (None, Some(s), _) => format!("/i/{s}/inbox"),
+                (None, None, Some(i)) => format!("/i/{}/inbox", i.slug),
+                _ => "/i/all/inbox".to_string(),
             };
             navigate(&target, Default::default());
         }
@@ -160,7 +168,7 @@ pub(crate) fn sendable(me: &Me) -> Vec<(poposta_api_types::InboxInfo, Vec<String
         .filter(|i| i.role >= Role::Agent)
         .map(|i| {
             let mut a = vec![i.address.clone()];
-            a.extend(i.aliases.iter().cloned());
+            a.extend(i.aliases.iter().map(|x| x.address.clone()));
             (i.clone(), a)
         })
         .collect()

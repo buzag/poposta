@@ -25,12 +25,12 @@ use uuid::Uuid;
 pub const HOLD_SECONDS: i64 = 6;
 
 type DraftRow = (
-    Uuid, Uuid, Option<String>, Option<String>, Uuid, String, String, String, String, String, String, Option<Uuid>,
+    Uuid, Uuid, Option<String>, Option<String>, Uuid, String, String, String, String, String, String,
     DateTime<Utc>, String, String, sqlx::types::Json<Vec<OutgoingAttachment>>,
 );
 
 const DRAFT_SELECT: &str = "SELECT d.id, d.inbox_id, d.thread_id, d.in_reply_to, d.editor_id, d.from_address, d.to_field, d.cc_field,
-    d.bcc_field, d.subject, d.body, d.signature_id, d.updated_at, u.name, u.email, d.attachments FROM drafts d JOIN users u ON u.id = d.editor_id";
+    d.bcc_field, d.subject, d.body, d.updated_at, u.name, u.email, d.attachments FROM drafts d JOIN users u ON u.id = d.editor_id";
 
 fn to_info(r: DraftRow) -> DraftInfo {
     DraftInfo {
@@ -38,16 +38,15 @@ fn to_info(r: DraftRow) -> DraftInfo {
         inbox_id: r.1.to_string(),
         thread_id: r.2,
         in_reply_to: r.3,
-        editor: access::person(r.4, &r.13, &r.14),
+        editor: access::person(r.4, &r.12, &r.13),
         from_address: r.5,
         to: r.6,
         cc: r.7,
         bcc: r.8,
         subject: r.9,
         body: r.10,
-        signature_id: r.11.map(|u| u.to_string()),
-        updated_at: r.12.timestamp_millis(),
-        attachments: r.15 .0,
+        updated_at: r.11.timestamp_millis(),
+        attachments: r.14 .0,
     }
 }
 
@@ -76,17 +75,13 @@ async fn check_from(db: &PgPool, inbox: &InboxRow, from: &str) -> ApiResult<Stri
         .ok_or_else(|| AppError::BadRequest("You can only send from this inbox's addresses".into()))
 }
 
-fn parse_sig(id: &Option<String>) -> Option<Uuid> {
-    id.as_deref().and_then(|s| Uuid::parse_str(s).ok())
-}
-
 pub async fn create_draft(State(s): State<AppState>, user: CurrentUser, Json(d): Json<DraftInput>) -> ApiResult<Json<DraftInfo>> {
     let (inbox, _) = access::require(&s.db, &user, &d.inbox_id, Role::Agent).await?;
     let from = check_from(&s.db, &inbox, &d.from_address).await?;
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO drafts (id, inbox_id, thread_id, in_reply_to, editor_id, created_by, from_address, to_field, cc_field, bcc_field, subject, body, signature_id, attachments)
-         VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+        "INSERT INTO drafts (id, inbox_id, thread_id, in_reply_to, editor_id, created_by, from_address, to_field, cc_field, bcc_field, subject, body, attachments)
+         VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11,$12)",
     )
     .bind(id)
     .bind(inbox.id)
@@ -99,7 +94,6 @@ pub async fn create_draft(State(s): State<AppState>, user: CurrentUser, Json(d):
     .bind(&d.bcc)
     .bind(&d.subject)
     .bind(crate::html::clean_compose(&d.body))
-    .bind(parse_sig(&d.signature_id))
     .bind(sqlx::types::Json(&d.attachments))
     .execute(&s.db)
     .await?;
@@ -124,7 +118,7 @@ pub async fn save_draft(State(s): State<AppState>, user: CurrentUser, Path(id): 
     let from = check_from(&s.db, &inbox, &d.from_address).await?;
     sqlx::query(
         "UPDATE drafts SET from_address = $2, to_field = $3, cc_field = $4, bcc_field = $5, subject = $6, body = $7,
-         signature_id = $8, attachments = $9, stalwart_synced = false, updated_at = now() WHERE id = $1",
+         attachments = $8, stalwart_synced = false, updated_at = now() WHERE id = $1",
     )
     .bind(Uuid::parse_str(&id).unwrap_or_default())
     .bind(&from)
@@ -133,7 +127,6 @@ pub async fn save_draft(State(s): State<AppState>, user: CurrentUser, Path(id): 
     .bind(&d.bcc)
     .bind(&d.subject)
     .bind(crate::html::clean_compose(&d.body))
-    .bind(parse_sig(&d.signature_id))
     .bind(sqlx::types::Json(&d.attachments))
     .execute(&s.db)
     .await?;
@@ -227,7 +220,7 @@ async fn build_email(s: &AppState, user: &CurrentUser, inbox: &InboxRow, d: &Dra
     let mut email = json!({
         "mailboxIds": {drafts_box: true},
         "keywords": {"$draft": true, "$seen": true},
-        "from": [{"name": inbox.display_name, "email": from}],
+        "from": [{"name": access::from_name(&s.db, inbox, &from).await?, "email": from}],
         "subject": d.subject,
         "bodyValues": {"t": {"value": text}, "h": {"value": html}},
         "textBody": [{"partId": "t", "type": "text/plain"}],
@@ -363,8 +356,8 @@ pub async fn undo_send(State(s): State<AppState>, user: CurrentUser, Path(id): P
     let d = payload.0;
     let did = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO drafts (id, inbox_id, thread_id, in_reply_to, editor_id, created_by, from_address, to_field, cc_field, bcc_field, subject, body, signature_id, attachments)
-         VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
+        "INSERT INTO drafts (id, inbox_id, thread_id, in_reply_to, editor_id, created_by, from_address, to_field, cc_field, bcc_field, subject, body, attachments)
+         VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11,$12)",
     )
     .bind(did)
     .bind(inbox.id)
@@ -377,7 +370,6 @@ pub async fn undo_send(State(s): State<AppState>, user: CurrentUser, Path(id): P
     .bind(&d.bcc)
     .bind(&d.subject)
     .bind(&d.body)
-    .bind(parse_sig(&d.signature_id))
     .bind(sqlx::types::Json(&d.attachments))
     .execute(&s.db)
     .await?;
@@ -538,7 +530,7 @@ async fn mirror_one(s: &AppState, id: Uuid, inbox_id: Uuid, editor: Uuid, old: O
             .fetch_optional(&s.db)
             .await?;
         let Some((name, email)) = user else { return Ok(()) };
-        let cu = CurrentUser { id: editor, email, name, is_admin: false };
+        let cu = CurrentUser { id: editor, email, name, is_admin: false, session_id: String::new() };
         let input = DraftInput {
             inbox_id: d.inbox_id.clone(),
             thread_id: d.thread_id.clone(),
@@ -549,7 +541,6 @@ async fn mirror_one(s: &AppState, id: Uuid, inbox_id: Uuid, editor: Uuid, old: O
             bcc: d.bcc.clone(),
             subject: d.subject.clone(),
             body: d.body.clone(),
-            signature_id: d.signature_id.clone(),
             attachments: d.attachments.clone(),
         };
         let built = build_email(s, &cu, &inbox, &input, &boxes.drafts, false).await?;
