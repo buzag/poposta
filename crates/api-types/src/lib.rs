@@ -13,22 +13,32 @@ pub type Millis = i64;
 #[serde(rename_all = "lowercase")]
 pub enum Role {
     Viewer,
-    Agent,
+    /// Writes and edits shared drafts; cannot send or change anything else.
+    Drafter,
+    /// Formerly "agent".
+    #[serde(alias = "agent")]
+    User,
     Manager,
 }
 
 impl Role {
+    pub const ALL: [Role; 4] = [Role::Viewer, Role::Drafter, Role::User, Role::Manager];
+    /// Roles a bot may hold: managing people stays with people.
+    pub const BOT: [Role; 3] = [Role::Viewer, Role::Drafter, Role::User];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Role::Viewer => "viewer",
-            Role::Agent => "agent",
+            Role::Drafter => "drafter",
+            Role::User => "user",
             Role::Manager => "manager",
         }
     }
     pub fn parse(s: &str) -> Option<Role> {
         match s {
             "viewer" => Some(Role::Viewer),
-            "agent" => Some(Role::Agent),
+            "drafter" => Some(Role::Drafter),
+            "user" | "agent" => Some(Role::User),
             "manager" => Some(Role::Manager),
             _ => None,
         }
@@ -36,16 +46,22 @@ impl Role {
     pub fn label(self) -> &'static str {
         match self {
             Role::Viewer => "Viewer",
-            Role::Agent => "Agent",
+            Role::Drafter => "Drafter",
+            Role::User => "User",
             Role::Manager => "Manager",
         }
     }
-    /// Reply / send, labels, archive, delete, edit shared signatures.
-    pub fn can_send(self) -> bool {
-        self >= Role::Agent
+    /// Write, edit and discard shared drafts, upload attachments.
+    pub fn can_draft(self) -> bool {
+        self >= Role::Drafter
     }
+    /// Send, forward and undo send.
+    pub fn can_send(self) -> bool {
+        self >= Role::User
+    }
+    /// Labels, archive, spam, trash, star, assign, shared signatures.
     pub fn can_organize(self) -> bool {
-        self >= Role::Agent
+        self >= Role::User
     }
     pub fn can_manage_members(self) -> bool {
         self == Role::Manager
@@ -486,6 +502,9 @@ pub struct Member {
     pub role: Role,
     /// True while the invite has not been accepted by a first login.
     pub pending: bool,
+    /// A bot (API key) rather than a person.
+    #[serde(default)]
+    pub bot: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -758,4 +777,50 @@ pub struct SystemInfo {
     pub oidc_client_id: String,
     pub oidc_redirect_uri: String,
     pub oidc_scopes: String,
+}
+
+// ---------------------------------------------------------------------------
+// Bots: API access with one key, roles per mailbox like people
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BotInfo {
+    pub id: String,
+    pub name: String,
+    pub created_at: Millis,
+    pub created_by: Option<String>,
+    /// None: never expires.
+    pub expires_at: Option<Millis>,
+    pub expired: bool,
+    /// None: no key (deleted, or never made).
+    pub key: Option<BotKeyInfo>,
+    pub memberships: Vec<UserMembership>,
+    /// The viewer may rename it, change its expiry, and make or delete its key
+    /// (PoPosta admins, and Managers of every mailbox the bot is in).
+    pub can_manage: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BotKeyInfo {
+    /// The first characters, e.g. "ppb_3kF9x2Qa".
+    pub prefix: String,
+    pub created_at: Millis,
+    pub created_by: Option<String>,
+    pub last_used: Option<Millis>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BotInput {
+    pub name: String,
+    pub expires_at: Option<Millis>,
+    /// Only used when creating: the bot's first mailboxes and roles.
+    #[serde(default)]
+    pub memberships: Vec<UserMembershipUpdate>,
+}
+
+/// A new key, shown once.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BotKeyIssued {
+    pub bot: BotInfo,
+    pub key: String,
 }

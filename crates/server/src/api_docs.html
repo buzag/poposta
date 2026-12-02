@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PoPosta API for bots</title>
+<style>
+  :root { --ink:#1d2330; --muted:#5d6678; --line:#e3e6ec; --bg:#fbfbfd; --code:#f1f3f7; --accent:#4b4ad8; }
+  @media (prefers-color-scheme: dark) { :root { --ink:#e8eaf0; --muted:#a2a9b8; --line:#2c3240; --bg:#151821; --code:#1e2230; --accent:#9b9af5; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.6 Inter, system-ui, -apple-system, Segoe UI, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 1.7rem; margin: 0 0 4px; } h2 { margin: 36px 0 8px; font-size: 1.2rem; } h3 { margin: 22px 0 6px; font-size: 1rem; }
+  p.lead { color: var(--muted); margin: 0 0 20px; }
+  code, pre { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code); border-radius: 6px; }
+  code { padding: 1px 5px; } pre { padding: 12px 14px; overflow-x: auto; border: 1px solid var(--line); }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: .93rem; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; }
+  td:first-child { white-space: nowrap; }
+  .note { border-left: 3px solid var(--accent); padding: 6px 12px; background: var(--code); border-radius: 0 6px 6px 0; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body><main>
+<h1>PoPosta API for bots</h1>
+<p class="lead">Bots read and write PoPosta mail through the JSON API or through MCP, with one key each. A bot can do exactly what its role allows in each mailbox.</p>
+
+<h2>1. Get a key</h2>
+<p>In PoPosta, open <b>Admin → Bots</b>, create a bot, give it a role in one or more mailboxes and copy the key. The key is shown only once; regenerate it if it's lost. PoPosta admins, and Managers of every mailbox the bot is in, can rename the bot, change its expiry and make or delete its key.</p>
+<table>
+  <tr><th>Role</th><th>The bot can</th></tr>
+  <tr><td>Viewer</td><td>Read and search mail, mark conversations read or unread for itself.</td></tr>
+  <tr><td>Drafter</td><td>Everything a Viewer can, plus write, edit and discard shared drafts. It can't send: someone with the User role sends its drafts.</td></tr>
+  <tr><td>User</td><td>Everything a Drafter can, plus send, label, archive, star, trash, spam and assign.</td></tr>
+</table>
+<p>Bots can't be Managers. Every request is checked like a person's, and the audit log shows the bot's name.</p>
+
+<h2>2. Authenticate</h2>
+<p>Send the key on every request:</p>
+<pre>Authorization: Bearer ppb_…</pre>
+<p>A missing, deleted or expired key gets <code>401</code>; a role that doesn't allow the action gets <code>403</code>. Errors are JSON: <code>{"error": "forbidden", "message": "…"}</code>.</p>
+
+<h2>3a. MCP (for AI agents)</h2>
+<p>Endpoint: <code>{{BASE}}/mcp</code>, Streamable HTTP transport (stateless, JSON responses). For example, in Claude Code:</p>
+<pre>claude mcp add --transport http poposta {{BASE}}/mcp \
+  --header "Authorization: Bearer ppb_…"</pre>
+<p>Or in a client's JSON configuration:</p>
+<pre>{
+  "mcpServers": {
+    "poposta": {
+      "type": "http",
+      "url": "{{BASE}}/mcp",
+      "headers": { "Authorization": "Bearer ppb_…" }
+    }
+  }
+}</pre>
+<table>
+  <tr><th>Tool</th><th>What it does</th></tr>
+  <tr><td><code>list_mailboxes</code></td><td>Mailboxes, the bot's role in each and what it allows, unread counts, labels.</td></tr>
+  <tr><td><code>list_threads</code></td><td>Conversations in a folder (inbox, starred, assigned, sent, drafts, all, spam, trash) or a label.</td></tr>
+  <tr><td><code>search_threads</code></td><td>Gmail-style search: <code>from:</code>, <code>to:</code>, <code>subject:</code>, <code>has:attachment</code>, <code>is:unread</code>, <code>label:</code>, <code>before:</code>, <code>after:</code>.</td></tr>
+  <tr><td><code>get_thread</code></td><td>A conversation's messages as plain text, plus its shared drafts.</td></tr>
+  <tr><td><code>create_draft</code></td><td>A new shared draft; with <code>reply_to_thread_id</code> a reply with recipients and subject filled in. Drafter or higher.</td></tr>
+  <tr><td><code>update_draft</code></td><td>Change some fields of a draft the bot is editing.</td></tr>
+  <tr><td><code>delete_draft</code></td><td>Discard a draft.</td></tr>
+  <tr><td><code>send_draft</code></td><td>Send a draft (User role; 6 second hold).</td></tr>
+  <tr><td><code>update_thread</code></td><td>read, unread, archive, move_to_inbox, trash, untrash, spam, not_spam, star, unstar, add_label, remove_label, assign, unassign.</td></tr>
+</table>
+
+<h2>3b. JSON API</h2>
+<p>Base URL: <code>{{BASE}}/api/v1</code>. Times are Unix milliseconds. Mailboxes are referred to by slug (e.g. <code>support</code>), address or id.</p>
+<table>
+  <tr><th>Request</th><th>What it does</th></tr>
+  <tr><td><code>GET /me</code></td><td>The bot, its mailboxes, roles, counts and labels.</td></tr>
+  <tr><td><code>GET /threads?inbox=support&amp;folder=inbox</code></td><td>Conversations; also <code>label=</code>, <code>unread=true</code>, <code>cursor=</code> (from <code>next_cursor</code>). <code>inbox=all</code> lists every mailbox.</td></tr>
+  <tr><td><code>GET /search?q=…&amp;inbox=support</code></td><td>Search, same operators as above.</td></tr>
+  <tr><td><code>GET /threads/{mailbox}/{thread}</code></td><td>A conversation with all messages (<code>text</code> and cleaned <code>html</code>), drafts and reply defaults. <code>?read=true</code> marks it read.</td></tr>
+  <tr><td><code>POST /drafts</code></td><td>Create a shared draft. Body: <code>{"inbox_id", "thread_id", "in_reply_to", "from_address", "to", "cc", "bcc", "subject", "body"}</code>; <code>body</code> is HTML, <code>thread_id</code>/<code>in_reply_to</code> are null for new mail.</td></tr>
+  <tr><td><code>GET / PUT / DELETE /drafts/{id}</code></td><td>Read, replace or discard a draft.</td></tr>
+  <tr><td><code>POST /drafts/{id}/takeover</code></td><td>Become the draft's editor (only one at a time).</td></tr>
+  <tr><td><code>POST /messages</code></td><td>Send: <code>{"draft": {…draft fields…}, "draft_id": "…", "archive": false, "seen_latest": null, "force": false}</code>. User role.</td></tr>
+  <tr><td><code>DELETE /messages/{pending_id}</code></td><td>Undo a send within its 6 second hold.</td></tr>
+  <tr><td><code>POST /threads/actions</code></td><td><code>{"inbox_id", "thread_ids": […], "action": "archive"}</code>; also <code>read</code>, <code>unread</code>, <code>trash</code>, <code>star</code>, <code>add_label</code> + <code>label_id</code>, <code>assign</code> + <code>assignee_id</code>, …</td></tr>
+  <tr><td><code>POST /inboxes/{mailbox}/upload</code></td><td>Upload an attachment (raw body, <code>Content-Type</code>, <code>X-Filename</code>); put the result in the draft's <code>attachments</code>.</td></tr>
+  <tr><td><code>GET /inboxes/{mailbox}/members</code></td><td>Members, for assigning.</td></tr>
+</table>
+
+<h3>Example: draft a reply</h3>
+<pre>KEY=ppb_…
+# The latest conversations in "support"
+curl -s -H "Authorization: Bearer $KEY" "{{BASE}}/api/v1/threads?inbox=support"
+
+# Read one (reply_all holds the recipients, subject and in_reply_to to use)
+curl -s -H "Authorization: Bearer $KEY" "{{BASE}}/api/v1/threads/support/THREAD_ID"
+
+# Save a reply as a shared draft for the team to review and send
+curl -s -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"inbox_id":"support","thread_id":"THREAD_ID","in_reply_to":"MESSAGE_ID",
+       "from_address":"","to":"customer@example.com","cc":"","bcc":"",
+       "subject":"Re: Order 1234","body":"&lt;p&gt;Hi! Your order shipped today.&lt;/p&gt;"}' \
+  "{{BASE}}/api/v1/drafts"</pre>
+
+<p class="note">Live updates: <code>GET /api/v1/live</code> is a WebSocket with the same events the web app gets (the key goes in the <code>Authorization</code> header).</p>
+</main></body>
+</html>

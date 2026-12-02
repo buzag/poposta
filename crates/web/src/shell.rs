@@ -94,7 +94,7 @@ fn ComposeButton(current: Memo<Option<InboxInfo>>, #[prop(optional)] compact: bo
         let options = crate::sendable(&me);
         let pick = current
             .get_untracked()
-            .filter(|c| c.role >= Role::Agent)
+            .filter(|c| c.role >= Role::Drafter)
             .or_else(|| options.first().map(|(i, _)| i.clone()));
         match pick {
             Some(inbox) => ctx.compose.set(Some(ComposeInit { inbox_id: inbox.id.clone(), from: inbox.address.clone(), ..Default::default() })),
@@ -178,7 +178,7 @@ fn LabelLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Into
                                 {label.total}
                             </span>
                         })}
-                        <Show when=move || current.get().map(|c| c.role >= Role::Agent).unwrap_or(false)>
+                        <Show when=move || current.get().map(|c| c.role >= Role::User).unwrap_or(false)>
                             <button class="label-edit" data-tip="Edit or delete label" aria-label="Edit label"
                                 on:click={ let label_id = label_id.clone(); move |ev| {
                                     ev.prevent_default();
@@ -206,7 +206,7 @@ fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoVie
             <Show when=move || current.get().is_some()>
                 <div class="label-heading">
                     <span class="section-label">"LABELS"</span>
-                    <Show when=move || current.get().map(|c| c.role >= Role::Agent).unwrap_or(false)>
+                    <Show when=move || current.get().map(|c| c.role >= Role::User).unwrap_or(false)>
                         <button class="icon" aria-label="Create label"
                             on:click=move |_| if let Some(c) = current.get_untracked() { ctx.dialog.set(Some(Dialog::NewLabel(c.id))) }>
                             <i inner_html=icon("plus")></i>
@@ -485,7 +485,7 @@ fn SignatureRow(slug: Memo<String>, open: RwSignal<bool>) -> impl IntoView {
         });
     };
     view! {
-        <Show when=move || inbox.with(|i| i.as_ref().map(|i| i.role >= Role::Agent).unwrap_or(false))>
+        <Show when=move || inbox.with(|i| i.as_ref().map(|i| i.role >= Role::Drafter).unwrap_or(false))>
             <div class="menu-prefs">
                 <span class="pref-label">"Signature"<small>{move || inbox.get().map(|i| i.display_name).unwrap_or_default()}</small></span>
                 <div class="segmented" role="group" aria-label="Signature">
@@ -631,7 +631,7 @@ fn install_shortcuts(slug: Memo<String>) {
                         ev.prevent_default();
                         if let Some(me) = ctx.me.get_untracked() {
                             let options = crate::sendable(&me);
-                            let here = ctx.inbox(&slug.get_untracked()).filter(|i| i.role >= Role::Agent);
+                            let here = ctx.inbox(&slug.get_untracked()).filter(|i| i.role >= Role::Drafter);
                             if let Some(i) = here.or_else(|| options.first().map(|o| o.0.clone())) {
                                 ctx.compose.set(Some(ComposeInit { inbox_id: i.id.clone(), from: i.address.clone(), ..Default::default() }));
                             }

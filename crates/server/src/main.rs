@@ -6,11 +6,13 @@ mod access;
 mod actions;
 mod admin;
 mod auth;
+mod bots;
 mod config;
 mod error;
 mod html;
 mod live;
 mod mailindex;
+mod mcp;
 mod readstate;
 mod seed;
 mod send;
@@ -129,6 +131,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin/inboxes/{inbox}/icon", put(admin::set_icon))
         .route("/admin/domains", get(admin::domains).post(admin::add_domain))
         .route("/admin/domains/{name}", delete(admin::delete_domain))
+        .route("/bots", get(bots::list).post(bots::create))
+        .route("/bots/{id}", get(bots::get).put(bots::update).delete(bots::delete))
+        .route("/bots/{id}/key", post(bots::regenerate_key).delete(bots::delete_key))
+        .route("/bots/{id}/memberships", put(bots::membership))
         .route(
             "/inboxes/{inbox}/upload",
             post(send::upload).layer(axum::extract::DefaultBodyLimit::max(send::MAX_UPLOAD + 1024)),
@@ -141,6 +147,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/auth/test", get(auth::test_login))
         .route("/auth/logout", post(auth::logout).get(auth::logout))
         .route("/healthz", get(|| async { "ok" }))
+        .route("/mcp", post(mcp::handle).get(mcp::get))
+        .route("/api/docs", get(api_docs))
         .leptos_routes(&state, routes, {
             let opts = leptos_options.clone();
             move || poposta_web::shell(opts.clone())
@@ -160,4 +168,9 @@ async fn main() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
+}
+
+/// The bot API documentation, with this server's URL filled in.
+async fn api_docs(axum::extract::State(s): axum::extract::State<AppState>) -> axum::response::Html<String> {
+    axum::response::Html(include_str!("api_docs.html").replace("{{BASE}}", s.cfg.public_url.trim_end_matches('/')))
 }

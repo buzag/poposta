@@ -135,7 +135,7 @@ fn audit_name(a: &ThreadAction) -> &'static str {
 pub async fn apply(State(s): State<AppState>, user: CurrentUser, Json(req): Json<ActionRequest>) -> ApiResult<Json<ActionResult>> {
     let min = match req.action {
         ThreadAction::Read | ThreadAction::Unread => Role::Viewer,
-        _ => Role::Agent,
+        _ => Role::User,
     };
     let (inbox, _) = access::require(&s.db, &user, &req.inbox_id, min).await?;
     if req.thread_ids.is_empty() {
@@ -364,7 +364,7 @@ pub async fn create_label(
     Path(inbox_ref): Path<String>,
     Json(req): Json<LabelInput>,
 ) -> ApiResult<Json<poposta_api_types::LabelInfo>> {
-    let (inbox, _) = access::require(&s.db, &user, &inbox_ref, Role::Agent).await?;
+    let (inbox, _) = access::require(&s.db, &user, &inbox_ref, Role::User).await?;
     let name = req.name.trim();
     if name.is_empty() || name.len() > 60 {
         return Err(AppError::BadRequest("Enter a label name (up to 60 characters)".into()));
@@ -405,7 +405,7 @@ pub async fn update_label(
     Path((inbox_ref, label)): Path<(String, String)>,
     Json(req): Json<LabelInput>,
 ) -> ApiResult<Json<ActionResult>> {
-    let (inbox, _) = access::require(&s.db, &user, &inbox_ref, Role::Agent).await?;
+    let (inbox, _) = access::require(&s.db, &user, &inbox_ref, Role::User).await?;
     let boxes = access::boxes(&s.db, inbox.id).await?;
     if boxes.is_system(&label) {
         return Err(AppError::BadRequest("Not a label".into()));
@@ -450,7 +450,7 @@ pub async fn delete_label(
     user: CurrentUser,
     Path((inbox_ref, label)): Path<(String, String)>,
 ) -> ApiResult<Json<ActionResult>> {
-    let (inbox, _) = access::require(&s.db, &user, &inbox_ref, Role::Agent).await?;
+    let (inbox, _) = access::require(&s.db, &user, &inbox_ref, Role::User).await?;
     let boxes = access::boxes(&s.db, inbox.id).await?;
     if boxes.is_system(&label) {
         return Err(AppError::BadRequest("Not a label".into()));

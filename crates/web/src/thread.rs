@@ -165,7 +165,7 @@ pub fn ThreadPage() -> impl IntoView {
     // Reply to message `idx` (None = the latest).
     let reply_to = move |idx: Option<usize>, all: bool| {
         let Some(d) = detail.get_untracked() else { return };
-        if role() < Role::Agent {
+        if role() < Role::Drafter {
             ctx.toast("Viewers can read but not reply", None);
             return;
         }
@@ -199,7 +199,7 @@ pub fn ThreadPage() -> impl IntoView {
     // Forward message `idx` (None = the latest).
     let forward_msg = move |idx: Option<usize>| {
         let Some(d) = detail.get_untracked() else { return };
-        if role() < Role::Agent {
+        if role() < Role::Drafter {
             return;
         }
         let Some(m) = idx.and_then(|i| d.messages.get(i)).or(d.messages.last()).cloned() else { return };
@@ -241,7 +241,7 @@ pub fn ThreadPage() -> impl IntoView {
                 Some(Cmd::ReplyAll) => reply(true),
                 Some(Cmd::ReplySender) => reply(false),
                 Some(Cmd::Forward) => forward(),
-                Some(Cmd::Archive) if role() >= Role::Agent => {
+                Some(Cmd::Archive) if role() >= Role::User => {
                     act(if d.in_inbox { ThreadAction::Archive } else { ThreadAction::MoveToInbox });
                     go_back();
                 }
@@ -250,8 +250,8 @@ pub fn ThreadPage() -> impl IntoView {
                     go_back();
                 }
                 Some(Cmd::MarkRead) => act(ThreadAction::Read),
-                Some(Cmd::Star) if role() >= Role::Agent => act(if d.starred { ThreadAction::Unstar } else { ThreadAction::Star }),
-                Some(Cmd::Trash) if role() >= Role::Agent => {
+                Some(Cmd::Star) if role() >= Role::User => act(if d.starred { ThreadAction::Unstar } else { ThreadAction::Star }),
+                Some(Cmd::Trash) if role() >= Role::User => {
                     act(ThreadAction::Trash);
                     go_back();
                 }
@@ -284,7 +284,7 @@ pub fn ThreadPage() -> impl IntoView {
             <div class="thread-toolbar">
                 <div>
                     <button class="icon-text" data-tip="Back (u)" on:click=move |_| back_btn()><i inner_html=icon("back")></i><span>"Back"</span></button>
-                    <Show when=move || { role() >= Role::Agent && detail.with(|d| d.is_some()) }>
+                    <Show when=move || { role() >= Role::User && detail.with(|d| d.is_some()) }>
                         {
                             let after_action = after_action.clone();
                             let after_action2 = after_action2.clone();
@@ -318,7 +318,7 @@ pub fn ThreadPage() -> impl IntoView {
                         let gb = go_back.clone();
                         move |_| { act(ThreadAction::Unread); gb(); }
                     }><i inner_html=icon("mail")></i><span>"Mark unread"</span></button>
-                    <Show when=move || { role() >= Role::Agent }>
+                    <Show when=move || { role() >= Role::User }>
                         <button class="icon star" class:on=move || detail.with(|d| d.as_ref().map(|d| d.starred).unwrap_or(false)) data-tip="Star (s)" aria-label="Star"
                             on:click=move |_| if let Some(d) = detail.get_untracked() { act(if d.starred { ThreadAction::Unstar } else { ThreadAction::Star }) }>
                             <i inner_html=icon("star")></i>
@@ -355,7 +355,7 @@ pub fn ThreadPage() -> impl IntoView {
 
             {move || detail.get().map(|d| {
                 let labels = labels_of(&d);
-                let removable = role() >= Role::Agent;
+                let removable = role() >= Role::User;
                 let count = d.messages.len();
                 let has_remote = d.messages.iter().any(|m| m.has_remote_images);
                 let me_id = ctx.me.with(|m| m.as_ref().map(|m| m.user.id.clone()).unwrap_or_default());
@@ -422,7 +422,7 @@ pub fn ThreadPage() -> impl IntoView {
                                         </span>
                                         <time>{util::full_time(m.received_at)}</time>
                                         <span class="msg-actions">
-                                            <Show when=move || { role() >= Role::Agent }>
+                                            <Show when=move || { role() >= Role::Drafter }>
                                                 <button class="icon" data-tip="Reply" aria-label="Reply to this message"
                                                     on:click=move |ev| { ev.prevent_default(); ev.stop_propagation(); reply_to(Some(i), false) }>
                                                     <i inner_html=icon("reply")></i></button>
@@ -466,7 +466,7 @@ pub fn ThreadPage() -> impl IntoView {
 
                         {others_drafts.into_iter().map(|dr| {
                             let id = dr.id.clone();
-                            let can_take = role() >= Role::Agent;
+                            let can_take = role() >= Role::Drafter;
                             let iid = inbox_id.clone();
                             view! {
                                 <div class="draft-preview">
@@ -510,7 +510,7 @@ pub fn ThreadPage() -> impl IntoView {
                         <Composer init=init inline=true on_close=Callback::new(move |_| { close_composer(); load(); })/>
                     }.into_any(),
                     None => view! {
-                        <Show when=move || { detail.with(|d| d.is_some()) && role() >= Role::Agent }>
+                        <Show when=move || { detail.with(|d| d.is_some()) && role() >= Role::Drafter }>
                             <div class="reply-actions">
                                 <button class="icon-text primary-outline" data-tip="Reply all (r)" on:click=move |_| reply(true)><i inner_html=icon("replyAll")></i><span>"Reply all"</span></button>
                                 <button class="icon-text" data-tip="Reply to sender (Shift+R)" on:click=move |_| reply(false)><i inner_html=icon("reply")></i><span>"Reply"</span></button>

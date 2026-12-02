@@ -76,7 +76,7 @@ async fn check_from(db: &PgPool, inbox: &InboxRow, from: &str) -> ApiResult<Stri
 }
 
 pub async fn create_draft(State(s): State<AppState>, user: CurrentUser, Json(d): Json<DraftInput>) -> ApiResult<Json<DraftInfo>> {
-    let (inbox, _) = access::require(&s.db, &user, &d.inbox_id, Role::Agent).await?;
+    let (inbox, _) = access::require(&s.db, &user, &d.inbox_id, Role::Drafter).await?;
     let from = check_from(&s.db, &inbox, &d.from_address).await?;
     let id = Uuid::new_v4();
     sqlx::query(
@@ -111,7 +111,7 @@ pub async fn get_draft(State(s): State<AppState>, user: CurrentUser, Path(id): P
 
 pub async fn save_draft(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>, Json(d): Json<DraftInput>) -> ApiResult<Json<DraftInfo>> {
     let current = load_draft(&s.db, &id).await?;
-    let (inbox, _) = access::require(&s.db, &user, &current.inbox_id, Role::Agent).await?;
+    let (inbox, _) = access::require(&s.db, &user, &current.inbox_id, Role::Drafter).await?;
     if current.editor.id != user.id.to_string() {
         return Err(AppError::Conflict(format!("{} is editing this draft", current.editor.name)));
     }
@@ -138,7 +138,7 @@ pub async fn save_draft(State(s): State<AppState>, user: CurrentUser, Path(id): 
 
 pub async fn take_over(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<DraftInfo>> {
     let current = load_draft(&s.db, &id).await?;
-    let (inbox, _) = access::require(&s.db, &user, &current.inbox_id, Role::Agent).await?;
+    let (inbox, _) = access::require(&s.db, &user, &current.inbox_id, Role::Drafter).await?;
     sqlx::query("UPDATE drafts SET editor_id = $2, updated_at = now() WHERE id = $1")
         .bind(Uuid::parse_str(&id).unwrap_or_default())
         .bind(user.id)
@@ -152,7 +152,7 @@ pub async fn take_over(State(s): State<AppState>, user: CurrentUser, Path(id): P
 
 pub async fn delete_draft(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<ActionResult>> {
     let current = load_draft(&s.db, &id).await?;
-    let (inbox, _) = access::require(&s.db, &user, &current.inbox_id, Role::Agent).await?;
+    let (inbox, _) = access::require(&s.db, &user, &current.inbox_id, Role::Drafter).await?;
     remove_draft(&s, &inbox, Uuid::parse_str(&id).unwrap_or_default()).await?;
     s.hub
         .to_inbox(inbox.id, ServerMsg::DraftChanged { inbox_id: inbox.id.to_string(), thread_id: current.thread_id.clone(), draft_id: id })
@@ -262,7 +262,7 @@ fn s_(v: &Value) -> String {
 
 pub async fn send(State(s): State<AppState>, user: CurrentUser, Json(req): Json<SendRequest>) -> ApiResult<Json<SendAccepted>> {
     let d = &req.draft;
-    let (inbox, _) = access::require(&s.db, &user, &d.inbox_id, Role::Agent).await?;
+    let (inbox, _) = access::require(&s.db, &user, &d.inbox_id, Role::User).await?;
     let account = inbox.account()?.to_string();
     let boxes = access::boxes(&s.db, inbox.id).await?;
 
@@ -530,7 +530,7 @@ async fn mirror_one(s: &AppState, id: Uuid, inbox_id: Uuid, editor: Uuid, old: O
             .fetch_optional(&s.db)
             .await?;
         let Some((name, email)) = user else { return Ok(()) };
-        let cu = CurrentUser { id: editor, email, name, is_admin: false, session_id: String::new() };
+        let cu = CurrentUser { id: editor, email, name, is_admin: false, session_id: String::new(), is_bot: false };
         let input = DraftInput {
             inbox_id: d.inbox_id.clone(),
             thread_id: d.thread_id.clone(),
@@ -573,7 +573,7 @@ pub async fn upload(
     headers: axum::http::HeaderMap,
     body: axum::body::Bytes,
 ) -> ApiResult<Json<OutgoingAttachment>> {
-    let (inbox, _) = access::require(&s.db, &user, &inbox_ref, Role::Agent).await?;
+    let (inbox, _) = access::require(&s.db, &user, &inbox_ref, Role::Drafter).await?;
     if body.is_empty() {
         return Err(AppError::BadRequest("Empty file".into()));
     }

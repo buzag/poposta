@@ -58,20 +58,21 @@ async fn require_manager(s: &AppState, user: &CurrentUser, inbox_ref: &str) -> A
 }
 
 async fn members_of(db: &PgPool, inbox: Uuid) -> ApiResult<Vec<Member>> {
-    let rows: Vec<(Uuid, String, String, String)> = sqlx::query_as(
-        "SELECT u.id, u.name, u.email, m.role FROM memberships m JOIN users u ON u.id = m.principal_id
-         WHERE m.inbox_id = $1 ORDER BY lower(u.name)",
+    let rows: Vec<(Uuid, String, String, String, bool)> = sqlx::query_as(
+        "SELECT u.id, u.name, u.email, m.role, u.kind = 'bot' FROM memberships m JOIN users u ON u.id = m.principal_id
+         WHERE m.inbox_id = $1 ORDER BY u.kind = 'bot', lower(u.name)",
     )
     .bind(inbox)
     .fetch_all(db)
     .await?;
     let mut out: Vec<Member> = rows
         .into_iter()
-        .map(|(id, n, e, r)| Member {
+        .map(|(id, n, e, r, bot)| Member {
             person: Some(access::person(id, &n, &e)),
             email: e,
             role: Role::parse(&r).unwrap_or(Role::Viewer),
             pending: false,
+            bot,
         })
         .collect();
     let invites: Vec<(String, String)> =
@@ -79,7 +80,7 @@ async fn members_of(db: &PgPool, inbox: Uuid) -> ApiResult<Vec<Member>> {
             .bind(inbox)
             .fetch_all(db)
             .await?;
-    out.extend(invites.into_iter().map(|(e, r)| Member { person: None, email: e, role: Role::parse(&r).unwrap_or(Role::Viewer), pending: true }));
+    out.extend(invites.into_iter().map(|(e, r)| Member { person: None, email: e, role: Role::parse(&r).unwrap_or(Role::Viewer), pending: true, bot: false }));
     Ok(out)
 }
 
@@ -117,7 +118,7 @@ pub async fn overview(State(s): State<AppState>, user: CurrentUser) -> ApiResult
     for i in &inboxes {
         out.push(admin_inbox(&s.db, i).await?);
     }
-    let users: Vec<(Uuid, String, String)> = sqlx::query_as("SELECT id, name, email FROM users ORDER BY lower(name)")
+    let users: Vec<(Uuid, String, String)> = sqlx::query_as("SELECT id, name, email FROM users WHERE kind = 'person' ORDER BY lower(name)")
         .fetch_all(&s.db)
         .await?;
     let domains = if user.is_admin {
@@ -398,6 +399,9 @@ pub async fn change_role(State(s): State<AppState>, user: CurrentUser, Path(inbo
     let inbox = require_manager(&s, &user, &inbox_ref).await?;
     let email = req.email.trim().to_lowercase();
     let uid: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1").bind(&email).fetch_optional(&s.db).await?;
+    if let (Some(role), Some((id,))) = (req.role, uid) {
+        crate::bots::check_role(&s.db, id, role).await?;
+    }
     match (req.role, uid) {
         (Some(role), Some((uid,))) => {
             sqlx::query("UPDATE memberships SET role = $3 WHERE principal_id = $1 AND inbox_id = $2")
@@ -567,7 +571,7 @@ async fn load_users(db: &PgPool) -> ApiResult<Vec<AdminUser>> {
     let rows: Vec<(Uuid, String, String, bool, Option<DateTime<Utc>>, i64)> = sqlx::query_as(
         "SELECT u.id, u.name, u.email, u.is_admin, u.last_login,
                 (SELECT count(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > now())
-         FROM users u",
+         FROM users u WHERE u.kind = 'person'",
     )
     .fetch_all(db)
     .await?;
@@ -928,6 +932,9 @@ pub async fn set_user_membership(
         .fetch_optional(&s.db)
         .await?
         .ok_or_else(|| AppError::NotFound("User not found".into()))?;
+    if let Some(role) = req.role {
+        crate::bots::check_role(&s.db, uid, role).await?;
+    }
     match req.role {
         Some(role) => {
             sqlx::query(

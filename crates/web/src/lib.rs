@@ -97,6 +97,8 @@ pub fn App() -> impl IntoView {
                 <ParentRoute path=path!("/admin") view=admin::AdminShell>
                     <Route path=path!("mailboxes/:slug") view=admin::ManageMailbox/>
                     <Route path=path!("mailboxes") view=admin::Mailboxes/>
+                    <Route path=path!("bots/:id") view=admin::BotDetail/>
+                    <Route path=path!("bots") view=admin::Bots/>
                     <Route path=path!("users/:id") view=admin::UserDetail/>
                     <Route path=path!("users") view=admin::Users/>
                     <Route path=path!("invites/:email") view=admin::InviteDetail/>
@@ -165,7 +167,7 @@ fn LoginPage() -> impl IntoView {
 pub(crate) fn sendable(me: &Me) -> Vec<(poposta_api_types::InboxInfo, Vec<String>)> {
     me.inboxes
         .iter()
-        .filter(|i| i.role >= Role::Agent)
+        .filter(|i| i.role >= Role::Drafter)
         .map(|i| {
             let mut a = vec![i.address.clone()];
             a.extend(i.aliases.iter().map(|x| x.address.clone()));

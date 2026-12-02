@@ -218,7 +218,7 @@ pub async fn startup_settings(cfg: &crate::config::Config, db: &sqlx::PgPool) ->
     Ok((env, "environment"))
 }
 
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let mut b = [0u8; 32];
     rand::thread_rng().fill_bytes(&mut b);
     use base64::Engine;
@@ -578,8 +578,10 @@ pub struct CurrentUser {
     pub email: String,
     pub name: String,
     pub is_admin: bool,
-    /// The session's id (hash of the cookie token).
+    /// The session's id (hash of the cookie token); empty for bots.
     pub session_id: String,
+    /// Signed in with a bot key, not a browser session.
+    pub is_bot: bool,
 }
 
 /// Browser and address of the client, for the admin's session list.
@@ -627,6 +629,15 @@ impl FromRequestParts<AppState> for CurrentUser {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, s: &AppState) -> Result<Self, Self::Rejection> {
+        // Bots: "Authorization: Bearer ppb_…".
+        if let Some(key) = parts
+            .headers
+            .get(axum::http::header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        {
+            return crate::bots::authenticate(&s.db, key.trim()).await;
+        }
         let jar = CookieJar::from_headers(&parts.headers);
         let token = jar.get(SESSION_COOKIE).map(|c| c.value().to_string()).ok_or(AppError::Unauthorized)?;
         let session_id = hash_token(&token);
@@ -651,7 +662,7 @@ impl FromRequestParts<AppState> for CurrentUser {
             .execute(&s.db)
             .await?;
         }
-        Ok(CurrentUser { id, email, name, is_admin, session_id })
+        Ok(CurrentUser { id, email, name, is_admin, session_id, is_bot: false })
     }
 }
 

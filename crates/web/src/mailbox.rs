@@ -340,7 +340,7 @@ pub fn MailboxPage() -> impl IntoView {
                         let t_open = t.clone();
                         let t_star = t.clone();
                         let open_row = open_row.clone();
-                        let can_organize = role_in(&t.inbox_id) >= Role::Agent;
+                        let can_organize = role_in(&t.inbox_id) >= Role::User;
                         let inbox_id = t.inbox_id.clone();
                         let thread_id = t.thread_id.clone();
                         let server_active = t.active.clone();

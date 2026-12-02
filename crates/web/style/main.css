@@ -694,3 +694,20 @@ tbody.loading { opacity: .5; }
   .card .add-people select { flex: 1; width: auto; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; animation: none !important; } }
+
+/* Bots */
+.bot-avatar { background: var(--accent-soft); color: var(--accent-ink); display: inline-grid; place-items: center; }
+.bot-avatar svg { width: 60%; height: 60%; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+a.person { color: inherit; text-decoration: none; }
+a.person:hover b { text-decoration: underline; }
+.key-reveal { border-color: var(--accent); }
+.key-reveal h2 { display: flex; align-items: center; gap: 8px; }
+.key-reveal h2 i { display: inline-flex; width: 18px; }
+.key-box { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 10px 0; }
+.key-box code { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); font-size: .9rem; }
+.field { display: grid; gap: 6px; }
+.field-label { font-weight: 600; }
+.expiry-input { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.expiry-input input[type=date] { width: auto; }
+.check-inline { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer; }
+.drafter-note { align-self: center; }

@@ -29,6 +29,8 @@ pub fn Composer(
     let ctx = ctx();
     let in_thread = init.thread_id.is_some();
     let inbox_id = init.inbox_id.clone();
+    // Drafters write drafts; someone with the User role sends them.
+    let can_send = ctx.inbox(&inbox_id).map(|i| i.role.can_send()).unwrap_or(false);
     let from = RwSignal::new(init.from.clone());
     let to = RwSignal::new(init.to.clone());
     let cc = RwSignal::new(init.cc.clone());
@@ -229,6 +231,10 @@ pub fn Composer(
             if read_only.get_untracked().is_some() || sending.get_untracked() {
                 return;
             }
+            if !can_send {
+                ctx.toast("Your role here is Drafter: save the draft, and someone with the User role sends it", None);
+                return;
+            }
             if uploading.get_untracked() > 0 {
                 ctx.toast("Wait for the attachments to finish uploading", None);
                 return;
@@ -253,6 +259,41 @@ pub fn Composer(
                             _ => ctx.error(&e),
                         }
                     }
+                }
+            });
+        }
+    };
+
+    // Drafter: save now and close; the draft stays shared in the mailbox.
+    let save_and_close = {
+        let input = input.clone();
+        move || {
+            if read_only.get_untracked().is_some() || sending.get_untracked() {
+                return;
+            }
+            if uploading.get_untracked() > 0 {
+                ctx.toast("Wait for the attachments to finish uploading", None);
+                return;
+            }
+            if let Some(el) = editor.get_untracked() {
+                body.set(el.inner_html());
+            }
+            edit_gen.update(|g| *g += 1); // cancel pending autosave
+            let data = input();
+            sending.set(true);
+            spawn_local(async move {
+                let res = match draft_id.get_untracked() {
+                    None => api::post::<_, DraftInfo>("/drafts", &data).await,
+                    Some(id) => api::put::<_, DraftInfo>(&format!("/drafts/{id}"), &data).await,
+                };
+                sending.set(false);
+                match res {
+                    Ok(_) => {
+                        ctx.toast("Draft saved for the mailbox — someone with the User role can send it", None);
+                        ctx.bump_mail();
+                        on_close.run(());
+                    }
+                    Err(e) => ctx.error(&e),
                 }
             });
         }
@@ -578,9 +619,21 @@ pub fn Composer(
                 })
             }}
             <div class="dialog-actions">
-                <button class="primary" title="Send (Ctrl/Cmd+Enter)" prop:disabled=move || read_only.get().is_some() || sending.get()
-                    on:click=move |_| send_btn(false, false)><i inner_html=icon("send")></i>"Send"</button>
-                <Show when=move || in_thread>
+                {if can_send {
+                    view! {
+                        <button class="primary" title="Send (Ctrl/Cmd+Enter)" prop:disabled=move || read_only.get().is_some() || sending.get()
+                            on:click=move |_| send_btn(false, false)><i inner_html=icon("send")></i>"Send"</button>
+                    }.into_any()
+                } else {
+                    let save_and_close = save_and_close.clone();
+                    view! {
+                        <button class="primary" title="Your role is Drafter: the draft is shared with the mailbox, and someone with the User role sends it"
+                            prop:disabled=move || read_only.get().is_some() || sending.get()
+                            on:click=move |_| save_and_close()><i inner_html=icon("draft")></i>"Save draft"</button>
+                        <small class="muted drafter-note">"Drafter: you can't send from this mailbox"</small>
+                    }.into_any()
+                }}
+                <Show when=move || in_thread && can_send>
                     <button class="icon-text" title="Send and archive (Ctrl/Cmd+Shift+Enter)" prop:disabled=move || read_only.get().is_some() || sending.get()
                         on:click={ let s = send_archive_btn.clone(); move |_| s(true, false) }>"Send & archive"</button>
                 </Show>
