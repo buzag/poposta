@@ -1,0 +1,262 @@
+//! Small browser helpers: timers, time formatting, icons, scrolling.
+
+pub fn icon(name: &str) -> String {
+    let p = match name {
+        "mail" => r#"<rect x="3" y="5" width="18" height="14" rx="3"/><path d="m4 7 8 6 8-6"/>"#,
+        "inbox" => r#"<path d="M4 5h16l2 9v5H2v-5z M2 14h6l2 3h4l2-3h6"/>"#,
+        "star" => r#"<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1 6.2-5.5-2.9-5.5 2.9 1-6.2L3 9.6l6.2-.9z"/>"#,
+        "send" => r#"<path d="m22 2-7 20-4-9-9-4 20-7ZM22 2 11 13"/>"#,
+        "archive" => r#"<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v12h14V8m-9 4h4"/>"#,
+        "settings" => r#"<circle cx="12" cy="12" r="3"/><path d="m9 3-.8 2.5L6 7l-2.6-.4L2 10l2 2-2 2 1.4 3.4L6 17l2.2 1.5L9 21h6l.8-2.5L18 17l2.6.4L22 14l-2-2 2-2-1.4-3.4L18 7l-2.2-1.5L15 3z"/>"#,
+        "pen" => r#"<path d="M12 19h8M4 20l1-5L16 4l4 4L9 19z M14 6l4 4"/>"#,
+        "search" => r#"<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>"#,
+        "plus" => r#"<path d="M12 5v14M5 12h14"/>"#,
+        "chevron" => r#"<path d="m9 5 7 7-7 7"/>"#,
+        "left" => r#"<path d="m15 5-7 7 7 7"/>"#,
+        "refresh" => r#"<path d="M20 11a8 8 0 1 0-2 6m2-12v6h-6"/>"#,
+        "menu" => r#"<path d="M3 6h18M3 12h18M3 18h18"/>"#,
+        "switch" => r#"<path d="M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4"/>"#,
+        "back" => r#"<path d="M20 12H4m7-7-7 7 7 7"/>"#,
+        "reply" => r#"<path d="m10 5-7 6 7 6v-4h3c4 0 6 2 8 5-1-7-4-10-11-9z"/>"#,
+        "replyAll" => r#"<path d="m11 5-7 6 7 6v-4h3c3 0 5 2 7 5-1-7-4-10-10-9zM3 8l-3 3 3 3"/>"#,
+        "forward" => r#"<path d="m14 5 7 6-7 6v-4h-3c-4 0-6 2-8 5 1-7 4-10 11-9z"/>"#,
+        "tag" => r#"<path d="M3 4h8l10 10-7 7L3 10z"/><circle cx="7.5" cy="8" r="1"/>"#,
+        "close" => r#"<path d="m6 6 12 12M18 6 6 18"/>"#,
+        "trash" => r#"<path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3"/>"#,
+        "spam" => r#"<path d="M12 3 2 20h20zM12 10v4m0 3v.5"/>"#,
+        "user" => r#"<circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/>"#,
+        "file" => r#"<path d="M6 3h8l5 5v13H6z M14 3v5h5"/>"#,
+        "clip" => r#"<path d="m20 11-8 8a5 5 0 0 1-7-7l9-9a3.5 3.5 0 0 1 5 5l-9 9a2 2 0 0 1-3-3l8-8"/>"#,
+        "draft" => r#"<path d="M5 3h10l4 4v14H5z M9 13h6m-6 4h4"/>"#,
+        "assign" => r#"<circle cx="9" cy="8" r="4"/><path d="M2 21c1-4 3-6 7-6 2 0 3 .5 4 1.2M17 14v6m-3-3h6"/>"#,
+        "logout" => r#"<path d="M15 4h4v16h-4M10 17l5-5-5-5m5 5H3"/>"#,
+        "shield" => r#"<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/>"#,
+        "keyboard" => r#"<rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h1m3 0h1m3 0h1m3 0h1M7 14h10"/>"#,
+        "check" => r#"<path d="m5 12 5 5 9-10"/>"#,
+        "eye" => r#"<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>"#,
+        _ => r#"<circle cx="12" cy="12" r="2"/>"#,
+    };
+    format!(
+        r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{p}</svg>"#
+    )
+}
+
+pub const LOGO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="34" height="34" aria-hidden="true"><rect x="4" y="8" width="27" height="23" rx="6" fill="#d3c7f7" transform="rotate(-17 17 20)"/><g transform="rotate(8 22 21)"><rect x="9" y="10" width="27" height="23" rx="6" fill="#4b388e"/><rect x="15" y="16" width="15" height="11" rx="2.5" fill="none" stroke="#fff" stroke-width="1.5"/><path d="m16 18 6.5 4.5L29 18" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></g></svg>"##;
+
+/// Runs `f` after `ms` milliseconds (browser only).
+pub fn after(ms: u32, f: impl FnOnce() + 'static) {
+    #[cfg(feature = "hydrate")]
+    {
+        gloo_timers::callback::Timeout::new(ms, f).forget();
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = (ms, f);
+    }
+}
+
+pub fn now_ms() -> i64 {
+    #[cfg(feature = "hydrate")]
+    {
+        js_sys::Date::now() as i64
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        0
+    }
+}
+
+/// Gmail-style list time: "10:42 AM", "Yesterday", "Mon", "Nov 25", "Nov 25, 2025".
+pub fn list_time(ms: i64) -> String {
+    #[cfg(feature = "hydrate")]
+    {
+        use js_sys::Date;
+        let d = Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64));
+        let now = Date::new_0();
+        let same_day = |a: &Date, b: &Date| a.get_full_year() == b.get_full_year() && a.get_month() == b.get_month() && a.get_date() == b.get_date();
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+        if same_day(&d, &now) {
+            return clock(&d);
+        }
+        let yesterday = Date::new(&wasm_bindgen::JsValue::from_f64(now.get_time() - 86_400_000.0));
+        if same_day(&d, &yesterday) {
+            return "Yesterday".into();
+        }
+        let age_days = (now.get_time() - d.get_time()) / 86_400_000.0;
+        if age_days < 6.0 {
+            return days[d.get_day() as usize].into();
+        }
+        if d.get_full_year() == now.get_full_year() {
+            return format!("{} {}", months[d.get_month() as usize], d.get_date());
+        }
+        format!("{} {}, {}", months[d.get_month() as usize], d.get_date(), d.get_full_year())
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = ms;
+        String::new()
+    }
+}
+
+#[cfg(feature = "hydrate")]
+fn clock(d: &js_sys::Date) -> String {
+    let h = d.get_hours();
+    let m = d.get_minutes();
+    let (h12, ap) = match h {
+        0 => (12, "AM"),
+        1..=11 => (h, "AM"),
+        12 => (12, "PM"),
+        _ => (h - 12, "PM"),
+    };
+    format!("{h12}:{m:02} {ap}")
+}
+
+/// Thread view time: "Dec 2, 10:42 AM (40 minutes ago)".
+pub fn full_time(ms: i64) -> String {
+    #[cfg(feature = "hydrate")]
+    {
+        let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64));
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        let mins = ((now_ms() - ms) / 60_000).max(0);
+        let ago = if mins < 1 {
+            "just now".to_string()
+        } else if mins < 60 {
+            format!("{mins} minute{} ago", if mins == 1 { "" } else { "s" })
+        } else if mins < 60 * 24 {
+            let h = mins / 60;
+            format!("{h} hour{} ago", if h == 1 { "" } else { "s" })
+        } else {
+            let dd = mins / 1440;
+            format!("{dd} day{} ago", if dd == 1 { "" } else { "s" })
+        };
+        format!("{} {}, {} ({ago})", months[d.get_month() as usize], d.get_date(), clock(&d))
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = ms;
+        String::new()
+    }
+}
+
+pub fn human_size(b: i64) -> String {
+    if b < 1024 {
+        format!("{b} B")
+    } else if b < 1024 * 1024 {
+        format!("{} KB", b / 1024)
+    } else {
+        format!("{:.1} MB", b as f64 / 1_048_576.0)
+    }
+}
+
+pub fn scroll_y() -> f64 {
+    #[cfg(feature = "hydrate")]
+    {
+        web_sys::window().and_then(|w| w.scroll_y().ok()).unwrap_or(0.0)
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        0.0
+    }
+}
+
+pub fn scroll_top() {
+    #[cfg(feature = "hydrate")]
+    {
+        if let Some(w) = web_sys::window() {
+            w.scroll_to_with_x_and_y(0.0, 0.0);
+        }
+    }
+}
+
+pub fn focus(id: &str) {
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::JsCast;
+        if let Some(el) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id(id))
+            .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+        {
+            let _ = el.focus();
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = id;
+    }
+}
+
+pub fn scroll_into_view(id: &str) {
+    #[cfg(feature = "hydrate")]
+    {
+        if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.get_element_by_id(id)) {
+            let opts = web_sys::ScrollIntoViewOptions::new();
+            opts.set_block(web_sys::ScrollLogicalPosition::Nearest);
+            el.scroll_into_view_with_scroll_into_view_options(&opts);
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = id;
+    }
+}
+
+/// Whether keyboard focus is in a text field (shortcuts are off there).
+pub fn typing_in_field() -> bool {
+    #[cfg(feature = "hydrate")]
+    {
+        web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.active_element())
+            .map(|e| {
+                let t = e.tag_name().to_lowercase();
+                t == "input" || t == "textarea" || t == "select" || e.has_attribute("contenteditable")
+            })
+            .unwrap_or(false)
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        false
+    }
+}
+
+pub fn set_location(href: &str) {
+    #[cfg(feature = "hydrate")]
+    {
+        if let Some(w) = web_sys::window() {
+            let _ = w.location().set_href(href);
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = href;
+    }
+}
+
+pub fn confirm(msg: &str) -> bool {
+    #[cfg(feature = "hydrate")]
+    {
+        web_sys::window().and_then(|w| w.confirm_with_message(msg).ok()).unwrap_or(false)
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = msg;
+        false
+    }
+}
+
+pub fn presence_text(entries: &[poposta_api_types::PresenceEntry]) -> Option<String> {
+    use poposta_api_types::Activity;
+    let first = |e: &poposta_api_types::PresenceEntry| e.person.name.split_whitespace().next().unwrap_or(&e.person.name).to_string();
+    let replying: Vec<String> = entries.iter().filter(|e| e.activity != Activity::Viewing).map(first).collect();
+    if replying.is_empty() {
+        return None;
+    }
+    let names = match replying.len() {
+        1 => replying[0].clone(),
+        2 => format!("{} and {}", replying[0], replying[1]),
+        n => format!("{}, {} and {} others", replying[0], replying[1], n - 2),
+    };
+    Some(format!("{names} {} replying", if replying.len() == 1 { "is" } else { "are" }))
+}

@@ -1,0 +1,46 @@
+# Dev OIDC provider. PoPosta only uses standard OIDC, so Zitadel/Keycloak can replace this.
+issuer: http://poposta.netbird.local:5556/dex
+storage:
+  type: sqlite3
+  config: { file: /var/dex/dex.db }
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+expiry:
+  idTokens: 1h
+  refreshTokens:
+    validIfNotUsedFor: 720h
+staticClients:
+  - id: poposta
+    name: PoPosta
+    secret: poposta-dev-oidc-secret
+    redirectURIs:
+      - http://poposta.netbird.local:3000/auth/callback
+      - http://localhost:3000/auth/callback
+enablePasswordDB: true
+staticPasswords:   # dev users, password: poposta
+  - email: "admin@example.com"
+    hash: "$2a$10$SYdoztQQn20bvQxOBlDahOlEi.EukWe7oTQS3LtFPmjY3mYQe7PEq"
+    username: "Gabor Buza"
+    userID: "0000-1a"
+  - email: "judit@example.com"
+    hash: "$2a$10$SYdoztQQn20bvQxOBlDahOlEi.EukWe7oTQS3LtFPmjY3mYQe7PEq"
+    username: "Judit"
+    userID: "0000-5e"
+  - email: "szabi@example.com"
+    hash: "$2a$10$SYdoztQQn20bvQxOBlDahOlEi.EukWe7oTQS3LtFPmjY3mYQe7PEq"
+    username: "Szabi"
+    userID: "0000-6f"
+  - email: "sophie@studionorth.test"
+    hash: "$2a$10$SYdoztQQn20bvQxOBlDahOlEi.EukWe7oTQS3LtFPmjY3mYQe7PEq"
+    username: "Sophie Chen"
+    userID: "0000-2b"
+  - email: "jamie@studionorth.test"
+    hash: "$2a$10$SYdoztQQn20bvQxOBlDahOlEi.EukWe7oTQS3LtFPmjY3mYQe7PEq"
+    username: "Jamie Rivera"
+    userID: "0000-3c"
+  - email: "taylor@studionorth.test"
+    hash: "$2a$10$SYdoztQQn20bvQxOBlDahOlEi.EukWe7oTQS3LtFPmjY3mYQe7PEq"
+    username: "Taylor Kim"
+    userID: "0000-4d"

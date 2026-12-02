@@ -1,0 +1,462 @@
+//! Thin client for Stalwart 1.x.
+//!
+//! * Mail is reached through ONE service account that is a member of every
+//!   group inbox; JMAP gives that session one account id per inbox.
+//! * Groups, membership and aliases are managed with the admin credential via
+//!   Stalwart's `urn:stalwart:jmap` management objects (`x:Account`, `x:Domain`).
+//! * Changes arrive over the JMAP EventSource push endpoint.
+
+use futures::StreamExt;
+use serde_json::{json, Map, Value};
+use std::collections::HashMap;
+use std::time::Duration;
+use tokio::sync::{mpsc, RwLock};
+
+pub const CORE: &str = "urn:ietf:params:jmap:core";
+pub const MAIL: &str = "urn:ietf:params:jmap:mail";
+pub const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
+pub const STALWART: &str = "urn:stalwart:jmap";
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("http: {0}")]
+    Http(#[from] reqwest::Error),
+    #[error("jmap method error {method}: {kind} {description}")]
+    Method { method: String, kind: String, description: String },
+    #[error("jmap set failed: {0}")]
+    SetFailed(String),
+    #[error("unexpected response: {0}")]
+    Unexpected(String),
+    #[error("not found: {0}")]
+    NotFound(String),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Clone, Debug)]
+pub struct Credentials {
+    pub user: String,
+    pub secret: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// e.g. http://127.0.0.1:8080
+    pub base_url: String,
+    pub service: Credentials,
+    pub admin: Credentials,
+}
+
+#[derive(Clone, Debug)]
+pub struct SessionAccount {
+    pub id: String,
+    pub name: String,
+    pub is_personal: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct GroupInfo {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub aliases: Vec<String>,
+    pub description: Option<String>,
+}
+
+/// Responses of one JMAP request, in call order.
+#[derive(Debug)]
+pub struct Responses(pub Vec<(String, Value, String)>);
+
+impl Responses {
+    /// Body of the response with the given call id; method errors become `Err`.
+    pub fn get(&self, call_id: &str) -> Result<&Value> {
+        let (name, body, _) = self
+            .0
+            .iter()
+            .find(|(_, _, id)| id == call_id)
+            .ok_or_else(|| Error::Unexpected(format!("missing response {call_id}")))?;
+        if name == "error" {
+            return Err(Error::Method {
+                method: call_id.to_string(),
+                kind: body["type"].as_str().unwrap_or("").to_string(),
+                description: body["description"].as_str().unwrap_or("").to_string(),
+            });
+        }
+        Ok(body)
+    }
+
+    /// Like `get`, but also turns `notCreated` / `notUpdated` / `notDestroyed` into errors.
+    pub fn set_ok(&self, call_id: &str) -> Result<&Value> {
+        let body = self.get(call_id)?;
+        for key in ["notCreated", "notUpdated", "notDestroyed"] {
+            if let Some(m) = body.get(key).and_then(Value::as_object) {
+                if !m.is_empty() {
+                    return Err(Error::SetFailed(format!("{key}: {}", Value::Object(m.clone()))));
+                }
+            }
+        }
+        Ok(body)
+    }
+}
+
+pub struct Stalwart {
+    http: reqwest::Client,
+    cfg: Config,
+    admin_account: RwLock<Option<String>>,
+}
+
+impl Stalwart {
+    pub fn new(cfg: Config) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .expect("reqwest client");
+        Stalwart { http, cfg, admin_account: RwLock::new(None) }
+    }
+
+    pub fn service_user(&self) -> &str {
+        &self.cfg.service.user
+    }
+
+    async fn request(&self, creds: &Credentials, using: &[&str], calls: Vec<Value>) -> Result<Responses> {
+        let body = json!({ "using": using, "methodCalls": calls });
+        let resp = self
+            .http
+            .post(format!("{}/jmap/", self.cfg.base_url))
+            .basic_auth(&creds.user, Some(&creds.secret))
+            .json(&body)
+            .send()
+            .await?;
+        let status = resp.status();
+        let v: Value = resp.json().await?;
+        if !status.is_success() {
+            return Err(Error::Unexpected(format!("HTTP {status}: {v}")));
+        }
+        let mut out = Vec::new();
+        for r in v["methodResponses"].as_array().cloned().unwrap_or_default() {
+            let a = r.as_array().cloned().unwrap_or_default();
+            if a.len() == 3 {
+                out.push((
+                    a[0].as_str().unwrap_or("").to_string(),
+                    a[1].clone(),
+                    a[2].as_str().unwrap_or("").to_string(),
+                ));
+            }
+        }
+        Ok(Responses(out))
+    }
+
+    /// JMAP request as the service account (mail + submission).
+    pub async fn jmap(&self, calls: Vec<Value>) -> Result<Responses> {
+        self.request(&self.cfg.service, &[CORE, MAIL, SUBMISSION], calls).await
+    }
+
+    /// Management request as the admin.
+    pub async fn admin(&self, calls: Vec<Value>) -> Result<Responses> {
+        self.request(&self.cfg.admin, &[CORE, STALWART, MAIL], calls).await
+    }
+
+    async fn session_for(&self, creds: &Credentials) -> Result<Value> {
+        Ok(self
+            .http
+            .get(format!("{}/jmap/session", self.cfg.base_url))
+            .basic_auth(&creds.user, Some(&creds.secret))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+
+    /// Accounts reachable by the service account (its own + one per group inbox).
+    pub async fn service_accounts(&self) -> Result<Vec<SessionAccount>> {
+        let s = self.session_for(&self.cfg.service).await?;
+        let mut out = Vec::new();
+        if let Some(m) = s["accounts"].as_object() {
+            for (id, a) in m {
+                out.push(SessionAccount {
+                    id: id.clone(),
+                    name: a["name"].as_str().unwrap_or("").to_string(),
+                    is_personal: a["isPersonal"].as_bool().unwrap_or(false),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn admin_account_id(&self) -> Result<String> {
+        if let Some(id) = self.admin_account.read().await.clone() {
+            return Ok(id);
+        }
+        let s = self.session_for(&self.cfg.admin).await?;
+        let id = s["primaryAccounts"][MAIL]
+            .as_str()
+            .ok_or_else(|| Error::Unexpected("admin session without primary account".into()))?
+            .to_string();
+        *self.admin_account.write().await = Some(id.clone());
+        Ok(id)
+    }
+
+    // ---------------------------------------------------------------------
+    // Management
+    // ---------------------------------------------------------------------
+
+    pub async fn domains(&self) -> Result<Vec<(String, String)>> {
+        let aid = self.admin_account_id().await?;
+        let r = self
+            .admin(vec![
+                json!(["x:Domain/query", {"accountId": aid}, "0"]),
+                json!(["x:Domain/get", {"accountId": aid, "#ids": {"resultOf": "0", "name": "x:Domain/query", "path": "/ids"}, "properties": ["name"]}, "1"]),
+            ])
+            .await?;
+        Ok(list(r.get("1")?)
+            .iter()
+            .map(|d| (s(&d["id"]), s(&d["name"])))
+            .collect())
+    }
+
+    pub async fn domain_id(&self, name: &str) -> Result<String> {
+        self.domains()
+            .await?
+            .into_iter()
+            .find(|(_, n)| n.eq_ignore_ascii_case(name))
+            .map(|(id, _)| id)
+            .ok_or_else(|| Error::NotFound(format!("domain {name}")))
+    }
+
+    async fn accounts(&self, kind: &str) -> Result<Vec<Value>> {
+        let aid = self.admin_account_id().await?;
+        let r = self
+            .admin(vec![
+                json!(["x:Account/query", {"accountId": aid}, "0"]),
+                json!(["x:Account/get", {"accountId": aid, "#ids": {"resultOf": "0", "name": "x:Account/query", "path": "/ids"}}, "1"]),
+            ])
+            .await?;
+        Ok(list(r.get("1")?)
+            .into_iter()
+            .filter(|a| a["@type"].as_str() == Some(kind))
+            .collect())
+    }
+
+    pub async fn groups(&self) -> Result<Vec<GroupInfo>> {
+        let domains: HashMap<String, String> = self.domains().await?.into_iter().collect();
+        Ok(self
+            .accounts("Group")
+            .await?
+            .into_iter()
+            .map(|g| {
+                let aliases = g["aliases"]
+                    .as_object()
+                    .map(|m| {
+                        m.values()
+                            .filter_map(|a| {
+                                let d = domains.get(a["domainId"].as_str()?)?;
+                                Some(format!("{}@{}", a["name"].as_str()?, d))
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                GroupInfo {
+                    id: s(&g["id"]),
+                    name: s(&g["name"]),
+                    email: s(&g["emailAddress"]),
+                    aliases,
+                    description: g["description"].as_str().map(str::to_string),
+                }
+            })
+            .collect())
+    }
+
+    async fn service_principal(&self) -> Result<Value> {
+        let user = self.cfg.service.user.to_lowercase();
+        self.accounts("User")
+            .await?
+            .into_iter()
+            .find(|a| a["emailAddress"].as_str().map(str::to_lowercase) == Some(user.clone()))
+            .ok_or_else(|| Error::NotFound("service account principal".into()))
+    }
+
+    /// Creates the group principal for an inbox and returns its principal id.
+    pub async fn create_group(&self, local_part: &str, domain: &str, description: &str) -> Result<String> {
+        let aid = self.admin_account_id().await?;
+        let domain_id = self.domain_id(domain).await?;
+        let r = self
+            .admin(vec![json!(["x:Account/set", {"accountId": aid, "create": {"g": {
+                "@type": "Group", "name": local_part, "domainId": domain_id, "description": description,
+                "roles": {"@type": "Default"}, "permissions": {"@type": "Inherit"}
+            }}}, "0"])])
+            .await?;
+        let body = r.set_ok("0")?;
+        Ok(s(&body["created"]["g"]["id"]))
+    }
+
+    pub async fn delete_group(&self, group_id: &str) -> Result<()> {
+        let aid = self.admin_account_id().await?;
+        // A group cannot be destroyed while accounts are linked to it as members.
+        let svc = self.service_principal().await?;
+        if svc["memberGroupIds"].get(group_id).is_some() {
+            let r = self
+                .admin(vec![json!(["x:Account/set", {"accountId": aid, "update": {
+                    s(&svc["id"]): {format!("memberGroupIds/{group_id}"): null}
+                }}, "0"])])
+                .await?;
+            r.set_ok("0")?;
+        }
+        let r = self
+            .admin(vec![json!(["x:Account/set", {"accountId": aid, "destroy": [group_id]}, "0"])])
+            .await?;
+        r.set_ok("0")?;
+        Ok(())
+    }
+
+    /// Ensures the service account is a member of every given group.
+    pub async fn ensure_service_member(&self, group_ids: &[String]) -> Result<bool> {
+        let aid = self.admin_account_id().await?;
+        let p = self.service_principal().await?;
+        let mut current: Map<String, Value> = p["memberGroupIds"].as_object().cloned().unwrap_or_default();
+        let mut changed = false;
+        for g in group_ids {
+            if !current.contains_key(g) {
+                current.insert(g.clone(), Value::Bool(true));
+                changed = true;
+            }
+        }
+        if changed {
+            let r = self
+                .admin(vec![json!(["x:Account/set", {"accountId": aid, "update": {
+                    s(&p["id"]): {"memberGroupIds": Value::Object(current)}
+                }}, "0"])])
+                .await?;
+            r.set_ok("0")?;
+        }
+        Ok(changed)
+    }
+
+    pub async fn set_group_aliases(&self, group_id: &str, aliases: &[String]) -> Result<()> {
+        let aid = self.admin_account_id().await?;
+        let domains = self.domains().await?;
+        let mut m = Map::new();
+        for (i, a) in aliases.iter().enumerate() {
+            let (local, dom) = a.split_once('@').ok_or_else(|| Error::Unexpected(format!("bad alias {a}")))?;
+            let did = domains
+                .iter()
+                .find(|(_, n)| n.eq_ignore_ascii_case(dom))
+                .map(|(id, _)| id.clone())
+                .ok_or_else(|| Error::NotFound(format!("domain {dom}")))?;
+            m.insert(i.to_string(), json!({"name": local, "domainId": did, "enable": true}));
+        }
+        let r = self
+            .admin(vec![json!(["x:Account/set", {"accountId": aid, "update": {group_id: {"aliases": Value::Object(m)}}}, "0"])])
+            .await?;
+        r.set_ok("0")?;
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------------
+    // Blobs and push
+    // ---------------------------------------------------------------------
+
+    pub async fn download(&self, account_id: &str, blob_id: &str, name: &str, mime: &str) -> Result<reqwest::Response> {
+        let url = format!(
+            "{}/jmap/download/{}/{}/{}?accept={}",
+            self.cfg.base_url,
+            account_id,
+            blob_id,
+            urlencode(name),
+            urlencode(mime)
+        );
+        Ok(self
+            .http
+            .get(url)
+            .basic_auth(&self.cfg.service.user, Some(&self.cfg.service.secret))
+            .send()
+            .await?
+            .error_for_status()?)
+    }
+
+    /// Streams JMAP StateChange events (account id -> changed types) forever,
+    /// reconnecting with backoff.
+    pub async fn watch(&self, tx: mpsc::Sender<HashMap<String, Vec<String>>>) {
+        let mut backoff = 1u64;
+        loop {
+            match self.watch_once(&tx).await {
+                Ok(()) => backoff = 1,
+                Err(e) => {
+                    tracing::warn!(error = %e, "stalwart event stream dropped");
+                    backoff = (backoff * 2).min(30);
+                }
+            }
+            if tx.is_closed() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(backoff)).await;
+        }
+    }
+
+    async fn watch_once(&self, tx: &mpsc::Sender<HashMap<String, Vec<String>>>) -> Result<()> {
+        let url = format!(
+            "{}/jmap/eventsource/?types=Email,Mailbox,Thread,EmailDelivery&closeafter=no&ping=30",
+            self.cfg.base_url
+        );
+        let http = reqwest::Client::builder().build()?;
+        let resp = http
+            .get(url)
+            .basic_auth(&self.cfg.service.user, Some(&self.cfg.service.secret))
+            .header("accept", "text/event-stream")
+            .send()
+            .await?
+            .error_for_status()?;
+        tracing::info!("stalwart event stream connected");
+        let mut stream = resp.bytes_stream();
+        let mut buf = String::new();
+        while let Some(chunk) = stream.next().await {
+            buf.push_str(&String::from_utf8_lossy(&chunk?));
+            while let Some(pos) = buf.find("\n\n") {
+                let event: String = buf.drain(..pos + 2).collect();
+                let mut data = String::new();
+                for line in event.lines() {
+                    if let Some(d) = line.strip_prefix("data:") {
+                        data.push_str(d.trim_start());
+                    }
+                }
+                if data.is_empty() {
+                    continue;
+                }
+                let Ok(v) = serde_json::from_str::<Value>(&data) else { continue };
+                if v["@type"] != "StateChange" {
+                    continue;
+                }
+                let mut changed = HashMap::new();
+                if let Some(m) = v["changed"].as_object() {
+                    for (acct, types) in m {
+                        let t = types.as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
+                        changed.insert(acct.clone(), t);
+                    }
+                }
+                if tx.send(changed).await.is_err() {
+                    return Ok(());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn s(v: &Value) -> String {
+    v.as_str().unwrap_or("").to_string()
+}
+
+pub fn list(v: &Value) -> Vec<Value> {
+    v["list"].as_array().cloned().unwrap_or_default()
+}
+
+pub fn urlencode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}

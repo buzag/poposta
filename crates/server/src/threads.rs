@@ -1,0 +1,747 @@
+//! Screen-ready reads: /me, thread lists, a thread, search, attachments.
+
+use crate::access::{self, InboxRow};
+use crate::auth::CurrentUser;
+use crate::error::{ApiResult, AppError};
+use crate::html;
+use crate::readstate::{self, unread_sql};
+use crate::AppState;
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderValue};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use chrono::{DateTime, Utc};
+use poposta_api_types::*;
+use poposta_core::{display, recipients, search as gsearch};
+use poposta_stalwart::{list as jlist, s as sv};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+const PAGE: i64 = 100;
+
+fn ms(t: DateTime<Utc>) -> Millis {
+    t.timestamp_millis()
+}
+
+// ---------------------------------------------------------------------------
+// /me
+// ---------------------------------------------------------------------------
+
+pub async fn labels_for(db: &sqlx::PgPool, user: Uuid, inbox: Uuid) -> ApiResult<Vec<LabelInfo>> {
+    let rows: Vec<(String, String, Option<i32>)> = sqlx::query_as(
+        "SELECT mb.mailbox_id, mb.name, lc.color FROM mailboxes mb
+         LEFT JOIN label_colors lc ON lc.inbox_id = mb.inbox_id AND lc.label_id = mb.mailbox_id
+         WHERE mb.inbox_id = $1 AND mb.role IS NULL ORDER BY lower(mb.name)",
+    )
+    .bind(inbox)
+    .fetch_all(db)
+    .await?;
+    let counts: Vec<(String, i64)> = sqlx::query_as(&format!(
+        "SELECT l, count(DISTINCT m.thread_id) FROM mail_index m, unnest(m.labels) l
+         WHERE m.inbox_id = $2 AND NOT m.in_trash AND NOT m.in_spam AND {} GROUP BY l",
+        unread_sql("$1")
+    ))
+    .bind(user)
+    .bind(inbox)
+    .fetch_all(db)
+    .await?;
+    let counts: HashMap<String, i64> = counts.into_iter().collect();
+    Ok(rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, name, color))| LabelInfo {
+            unread: counts.get(&id).copied().unwrap_or(0),
+            id,
+            name,
+            color: color.unwrap_or(i as i32 % 4),
+        })
+        .collect())
+}
+
+async fn folder_counts(db: &sqlx::PgPool, user: Uuid, inbox: Uuid) -> ApiResult<FolderCounts> {
+    let unread_threads = |cond: &str| {
+        format!(
+            "SELECT count(*) FROM (SELECT 1 FROM mail_index m WHERE m.inbox_id = $2 AND NOT m.is_draft
+             GROUP BY m.thread_id HAVING bool_or({cond}) AND bool_or({})) x",
+            unread_sql("$1")
+        )
+    };
+    let (inbox_unread,): (i64,) = sqlx::query_as(&unread_threads("m.in_inbox")).bind(user).bind(inbox).fetch_one(db).await?;
+    let (spam_unread,): (i64,) = sqlx::query_as(&unread_threads("m.in_spam")).bind(user).bind(inbox).fetch_one(db).await?;
+    let (assigned_to_me,): (i64,) =
+        sqlx::query_as("SELECT count(*) FROM assignments WHERE assignee_id = $1 AND inbox_id = $2")
+            .bind(user)
+            .bind(inbox)
+            .fetch_one(db)
+            .await?;
+    let (drafts,): (i64,) = sqlx::query_as("SELECT count(*) FROM drafts WHERE inbox_id = $1")
+        .bind(inbox)
+        .fetch_one(db)
+        .await?;
+    Ok(FolderCounts { inbox_unread, assigned_to_me, drafts, spam_unread })
+}
+
+pub async fn me(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<Me>> {
+    let mut inboxes = Vec::new();
+    for (inbox, role) in access::my_inboxes(&s.db, user.id).await? {
+        inboxes.push(InboxInfo {
+            id: inbox.id.to_string(),
+            slug: inbox.slug.clone(),
+            address: inbox.address.clone(),
+            aliases: access::aliases(&s.db, inbox.id).await?,
+            display_name: inbox.display_name.clone(),
+            mark: inbox.mark(),
+            role,
+            counts: folder_counts(&s.db, user.id, inbox.id).await?,
+            labels: labels_for(&s.db, user.id, inbox.id).await?,
+        });
+    }
+    Ok(Json(Me { user: access::person(user.id, &user.name, &user.email), is_admin: user.is_admin, inboxes }))
+}
+
+// ---------------------------------------------------------------------------
+// Thread lists
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct ListFilter {
+    folder: Option<Folder>,
+    label: Option<String>,
+    only: Option<(Vec<Uuid>, Vec<String>)>,
+    unread: Option<bool>,
+    starred: Option<bool>,
+    include_hidden: bool,
+    offset: i64,
+}
+
+async fn summaries(s: &AppState, user: &CurrentUser, inboxes: &[InboxRow], f: ListFilter) -> ApiResult<ThreadPage> {
+    if f.folder == Some(Folder::Drafts) {
+        return draft_summaries(s, inboxes).await;
+    }
+    let ids: Vec<Uuid> = inboxes.iter().map(|i| i.id).collect();
+    let cond = match (f.folder, &f.label) {
+        (_, Some(_)) => "t.has_label AND NOT t.all_hidden",
+        (Some(Folder::Inbox), _) => "t.in_inbox",
+        (Some(Folder::Starred), _) => "t.starred AND NOT t.all_hidden",
+        (Some(Folder::Assigned), _) => {
+            "EXISTS (SELECT 1 FROM assignments a WHERE a.inbox_id = t.inbox_id AND a.thread_id = t.thread_id AND a.assignee_id = $1)"
+        }
+        (Some(Folder::Sent), _) => "t.any_sent AND NOT t.all_hidden",
+        (Some(Folder::Spam), _) => "t.in_spam",
+        (Some(Folder::Trash), _) => "t.in_trash",
+        (Some(Folder::All), _) | (Some(Folder::Drafts), _) => "NOT t.all_hidden",
+        (None, None) if f.include_hidden => "true",
+        (None, None) => "NOT t.all_hidden",
+    };
+    let only = if f.only.is_some() {
+        "AND (m.inbox_id, m.thread_id) IN (SELECT * FROM unnest($7::uuid[], $8::text[]))"
+    } else {
+        ""
+    };
+    let sql = format!(
+        "WITH t AS (
+            SELECT m.inbox_id, m.thread_id, max(m.received_at) AS latest_at,
+              bool_or(m.in_inbox) AS in_inbox, bool_or(m.in_trash) AS in_trash, bool_or(m.in_spam) AS in_spam,
+              bool_and(m.in_trash OR m.in_spam) AS all_hidden, bool_or(m.is_sent) AS any_sent,
+              bool_or('$flagged' = ANY(m.keywords)) AS starred, bool_or({unread}) AS unread,
+              bool_or($4::text IS NOT NULL AND $4 = ANY(m.labels)) AS has_label
+            FROM mail_index m WHERE m.inbox_id = ANY($2) AND NOT m.is_draft {only}
+            GROUP BY m.inbox_id, m.thread_id)
+         SELECT t.inbox_id, t.thread_id, t.latest_at, t.in_inbox, t.starred, t.unread, count(*) OVER () AS total
+         FROM t WHERE {cond} AND ($3::bool IS NULL OR t.unread = $3) AND ($9::bool IS NULL OR t.starred = $9)
+         ORDER BY t.latest_at DESC OFFSET $5 LIMIT $6",
+        unread = unread_sql("$1"),
+    );
+    let (only_inboxes, only_threads) = f.only.clone().unwrap_or_default();
+    let rows: Vec<(Uuid, String, DateTime<Utc>, bool, bool, bool, i64)> = sqlx::query_as(&sql)
+        .bind(user.id)
+        .bind(&ids)
+        .bind(f.unread)
+        .bind(&f.label)
+        .bind(f.offset)
+        .bind(PAGE)
+        .bind(&only_inboxes)
+        .bind(&only_threads)
+        .bind(f.starred)
+        .fetch_all(&s.db)
+        .await?;
+    let total = rows.first().map(|r| r.6).unwrap_or(0);
+    let next_cursor = (f.offset + (rows.len() as i64) < total).then(|| (f.offset + PAGE).to_string());
+
+    // Second pass: the messages of just this page's threads.
+    let page_inboxes: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
+    let page_threads: Vec<String> = rows.iter().map(|r| r.1.clone()).collect();
+    type Row = (Uuid, String, Option<String>, String, sqlx::types::Json<Vec<Address>>, String, String, bool, bool, Vec<String>);
+    let msgs: Vec<Row> = sqlx::query_as(
+        "SELECT inbox_id, thread_id, from_name, from_email, to_json, subject, preview, has_attachment, is_sent, labels
+         FROM mail_index WHERE NOT is_draft AND (inbox_id, thread_id) IN (SELECT * FROM unnest($1::uuid[], $2::text[]))
+         ORDER BY received_at ASC",
+    )
+    .bind(&page_inboxes)
+    .bind(&page_threads)
+    .fetch_all(&s.db)
+    .await?;
+    let mut by_thread: HashMap<(Uuid, String), Vec<&Row>> = HashMap::new();
+    for m in &msgs {
+        by_thread.entry((m.0, m.1.clone())).or_default().push(m);
+    }
+    let assignees = assignees(s, &page_inboxes, &page_threads).await?;
+    let slugs: HashMap<Uuid, (&str, &str)> = inboxes.iter().map(|i| (i.id, (i.slug.as_str(), i.display_name.as_str()))).collect();
+
+    let mut threads = Vec::new();
+    for (inbox_id, thread_id, latest_at, in_inbox, starred, unread, _) in rows {
+        let Some(ms_) = by_thread.get(&(inbox_id, thread_id.clone())) else { continue };
+        let (slug, inbox_name) = slugs.get(&inbox_id).copied().unwrap_or(("", ""));
+        let mut senders: Vec<String> = Vec::new();
+        let mut labels: Vec<String> = Vec::new();
+        let mut has_attachment = false;
+        let mut any_sent = false;
+        for m in ms_ {
+            // Correspondents first, the inbox itself ("me") last.
+            if m.8 {
+                any_sent = true;
+            } else {
+                let name = m.2.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| m.3.clone());
+                senders.retain(|x| x != &name);
+                senders.push(name);
+            }
+            for l in &m.9 {
+                if !labels.contains(l) {
+                    labels.push(l.clone());
+                }
+            }
+            has_attachment |= m.7;
+        }
+        if any_sent {
+            senders.push(inbox_name.to_string());
+        }
+        let first = ms_[0];
+        let last = ms_[ms_.len() - 1];
+        let lead = ms_.iter().rev().find(|m| !m.8).copied().unwrap_or(first);
+        let lead_name = lead.2.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| lead.3.clone());
+        let sent_to = ms_.iter().rev().find(|m| m.8).and_then(|m| m.4 .0.first().map(|a| a.email.clone()));
+        threads.push(ThreadSummary {
+            inbox_id: inbox_id.to_string(),
+            inbox_slug: slug.to_string(),
+            subject: if first.5.is_empty() { "(no subject)".into() } else { first.5.clone() },
+            snippet: last.6.clone(),
+            sender_initials: if lead.8 { display::initials(inbox_name) } else { display::initials(&lead_name) },
+            sender_color: display::avatar_color(&lead.3).to_string(),
+            senders,
+            message_count: ms_.len() as i64,
+            latest_at: ms(latest_at),
+            labels,
+            has_attachment,
+            unread,
+            starred,
+            in_inbox,
+            assignee: assignees.get(&(inbox_id, thread_id.clone())).cloned(),
+            active: s.hub.active(inbox_id, &thread_id, Some(user.id)),
+            sent_to: if f.folder == Some(Folder::Sent) { sent_to } else { None },
+            thread_id,
+        });
+    }
+    Ok(ThreadPage { threads, next_cursor, total })
+}
+
+async fn assignees(s: &AppState, inboxes: &[Uuid], threads: &[String]) -> ApiResult<HashMap<(Uuid, String), Person>> {
+    let rows: Vec<(Uuid, String, Uuid, String, String)> = sqlx::query_as(
+        "SELECT a.inbox_id, a.thread_id, u.id, u.name, u.email FROM assignments a JOIN users u ON u.id = a.assignee_id
+         WHERE (a.inbox_id, a.thread_id) IN (SELECT * FROM unnest($1::uuid[], $2::text[]))",
+    )
+    .bind(inboxes)
+    .bind(threads)
+    .fetch_all(&s.db)
+    .await?;
+    Ok(rows.into_iter().map(|(i, t, u, n, e)| ((i, t), access::person(u, &n, &e))).collect())
+}
+
+async fn draft_summaries(s: &AppState, inboxes: &[InboxRow]) -> ApiResult<ThreadPage> {
+    let ids: Vec<Uuid> = inboxes.iter().map(|i| i.id).collect();
+    let rows: Vec<(Uuid, Uuid, String, String, String, DateTime<Utc>, String, String)> = sqlx::query_as(
+        "SELECT d.id, d.inbox_id, d.subject, d.body, d.to_field, d.updated_at, u.name, u.email
+         FROM drafts d JOIN users u ON u.id = d.editor_id WHERE d.inbox_id = ANY($1) ORDER BY d.updated_at DESC LIMIT 200",
+    )
+    .bind(&ids)
+    .fetch_all(&s.db)
+    .await?;
+    let slugs: HashMap<Uuid, &str> = inboxes.iter().map(|i| (i.id, i.slug.as_str())).collect();
+    let threads: Vec<ThreadSummary> = rows
+        .into_iter()
+        .map(|(id, inbox, subject, body, to, at, name, email)| ThreadSummary {
+            inbox_id: inbox.to_string(),
+            inbox_slug: slugs.get(&inbox).copied().unwrap_or("").to_string(),
+            thread_id: format!("draft:{id}"),
+            subject: if subject.is_empty() { "(no subject)".into() } else { subject },
+            snippet: body.chars().take(160).collect(),
+            senders: vec![format!("Draft · {name}")],
+            sender_initials: display::initials(&name),
+            sender_color: display::avatar_color(&email).to_string(),
+            message_count: 1,
+            latest_at: ms(at),
+            labels: vec![],
+            has_attachment: false,
+            unread: false,
+            starred: false,
+            in_inbox: false,
+            assignee: None,
+            active: vec![],
+            sent_to: (!to.is_empty()).then_some(to),
+        })
+        .collect();
+    let total = threads.len() as i64;
+    Ok(ThreadPage { threads, next_cursor: None, total })
+}
+
+/// "all" or an inbox slug/id -> the inboxes to read from, permission-checked.
+async fn scope(s: &AppState, user: &CurrentUser, inbox: &str) -> ApiResult<Vec<InboxRow>> {
+    if inbox == "all" || inbox.is_empty() {
+        Ok(access::my_inboxes(&s.db, user.id).await?.into_iter().map(|(i, _)| i).collect())
+    } else {
+        Ok(vec![access::require(&s.db, user, inbox, Role::Viewer).await?.0])
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ListQuery {
+    inbox: String,
+    folder: Option<String>,
+    label: Option<String>,
+    cursor: Option<String>,
+    unread: Option<bool>,
+}
+
+pub async fn list(State(s): State<AppState>, user: CurrentUser, Query(q): Query<ListQuery>) -> ApiResult<Json<ThreadPage>> {
+    let inboxes = scope(&s, &user, &q.inbox).await?;
+    let mut f = ListFilter {
+        offset: q.cursor.as_deref().and_then(|c| c.parse().ok()).unwrap_or(0),
+        unread: q.unread,
+        ..Default::default()
+    };
+    if let Some(label) = q.label.filter(|l| !l.is_empty()) {
+        if inboxes.len() != 1 {
+            return Err(AppError::BadRequest("Labels belong to one inbox".into()));
+        }
+        // Accept a label id or a (case-insensitive) name.
+        let id: Option<(String,)> = sqlx::query_as(
+            "SELECT mailbox_id FROM mailboxes WHERE inbox_id = $1 AND role IS NULL AND (mailbox_id = $2 OR lower(name) = lower($2))",
+        )
+        .bind(inboxes[0].id)
+        .bind(&label)
+        .fetch_optional(&s.db)
+        .await?;
+        f.label = Some(id.ok_or_else(|| AppError::NotFound("Label not found".into()))?.0);
+    } else {
+        f.folder = Some(q.folder.as_deref().and_then(Folder::parse).unwrap_or(Folder::Inbox));
+    }
+    Ok(Json(summaries(&s, &user, &inboxes, f).await?))
+}
+
+// ---------------------------------------------------------------------------
+// Search: Gmail operators -> JMAP Email/query; is:unread uses our read tables.
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct SearchQueryParams {
+    q: String,
+    inbox: Option<String>,
+    cursor: Option<String>,
+}
+
+fn day(d: &str) -> String {
+    format!("{d}T00:00:00Z")
+}
+
+pub async fn search(State(s): State<AppState>, user: CurrentUser, Query(p): Query<SearchQueryParams>) -> ApiResult<Json<ThreadPage>> {
+    let inboxes = scope(&s, &user, p.inbox.as_deref().unwrap_or("all")).await?;
+    let q = gsearch::parse(&p.q);
+    let mut f = ListFilter {
+        offset: p.cursor.as_deref().and_then(|c| c.parse().ok()).unwrap_or(0),
+        unread: q.unread,
+        starred: q.starred,
+        include_hidden: true,
+        ..Default::default()
+    };
+    let mut only_inboxes = Vec::new();
+    let mut only_threads = Vec::new();
+    for inbox in &inboxes {
+        let Ok(account) = inbox.account() else { continue };
+        let Ok(boxes) = access::boxes(&s.db, inbox.id).await else { continue };
+        let mut conds: Vec<Value> = Vec::new();
+        for t in &q.text {
+            conds.push(json!({"text": t}));
+        }
+        for t in &q.from {
+            conds.push(json!({"from": t}));
+        }
+        for t in &q.to {
+            conds.push(json!({"to": t}));
+        }
+        for t in &q.subject {
+            conds.push(json!({"subject": t}));
+        }
+        if q.has_attachment {
+            conds.push(json!({"hasAttachment": true}));
+        }
+        if let Some(b) = &q.before {
+            conds.push(json!({"before": day(b)}));
+        }
+        if let Some(a) = &q.after {
+            conds.push(json!({"after": day(a)}));
+        }
+        let mut skip = false;
+        for l in &q.labels {
+            let id: Option<(String,)> = sqlx::query_as(
+                "SELECT mailbox_id FROM mailboxes WHERE inbox_id = $1 AND role IS NULL AND lower(name) = lower($2)",
+            )
+            .bind(inbox.id)
+            .bind(l)
+            .fetch_optional(&s.db)
+            .await?;
+            match id {
+                Some((id,)) => conds.push(json!({"inMailbox": id})),
+                None => skip = true,
+            }
+        }
+        if skip {
+            continue;
+        }
+        match q.location {
+            Some(gsearch::Location::Inbox) => conds.push(json!({"inMailbox": boxes.inbox})),
+            Some(gsearch::Location::Sent) => conds.push(json!({"inMailbox": boxes.sent})),
+            Some(gsearch::Location::Drafts) => conds.push(json!({"inMailbox": boxes.drafts})),
+            Some(gsearch::Location::Spam) => conds.push(json!({"inMailbox": boxes.junk})),
+            Some(gsearch::Location::Trash) => conds.push(json!({"inMailbox": boxes.trash})),
+            Some(gsearch::Location::Anywhere) => {}
+            None => conds.push(json!({"inMailboxOtherThan": [boxes.trash, boxes.junk, boxes.drafts]})),
+        }
+        let filter = json!({"operator": "AND", "conditions": conds});
+        let r = s
+            .st
+            .jmap(vec![json!(["Email/query", {"accountId": account, "filter": filter, "sort": [{"property": "receivedAt", "isAscending": false}], "limit": 500}, "0"])])
+            .await?;
+        let ids: Vec<String> = r.get("0")?["ids"].as_array().map(|a| a.iter().map(s_).collect()).unwrap_or_default();
+        if ids.is_empty() {
+            continue;
+        }
+        let threads: Vec<(String,)> =
+            sqlx::query_as("SELECT DISTINCT thread_id FROM mail_index WHERE inbox_id = $1 AND email_id = ANY($2)")
+                .bind(inbox.id)
+                .bind(&ids)
+                .fetch_all(&s.db)
+                .await?;
+        for (t,) in threads {
+            only_inboxes.push(inbox.id);
+            only_threads.push(t);
+        }
+    }
+    f.only = Some((only_inboxes, only_threads));
+    Ok(Json(summaries(&s, &user, &inboxes, f).await?))
+}
+
+fn s_(v: &Value) -> String {
+    sv(v)
+}
+
+// ---------------------------------------------------------------------------
+// One thread
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct DetailQuery {
+    read: Option<bool>,
+    images: Option<bool>,
+}
+
+fn addrs(v: &Value) -> Vec<Address> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .map(|x| Address {
+                    name: x["name"].as_str().map(str::to_string).filter(|n| !n.is_empty()),
+                    email: x["email"].as_str().unwrap_or("").to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub async fn detail(
+    State(s): State<AppState>,
+    user: CurrentUser,
+    Path((inbox_ref, thread_id)): Path<(String, String)>,
+    Query(q): Query<DetailQuery>,
+) -> ApiResult<Json<ThreadDetail>> {
+    let (inbox, role) = access::require(&s.db, &user, &inbox_ref, Role::Viewer).await?;
+    let account = inbox.account()?.to_string();
+    let boxes = access::boxes(&s.db, inbox.id).await?;
+
+    if q.read.unwrap_or(false) {
+        let n = readstate::mark_threads_read(&s.db, user.id, inbox.id, std::slice::from_ref(&thread_id)).await?;
+        if n > 0 {
+            s.hub.read_changed(user.id, inbox.id, vec![thread_id.clone()]).await;
+        }
+    }
+
+    let rows: Vec<(String, bool, bool)> = sqlx::query_as(&format!(
+        "SELECT m.email_id, {} AS unread, m.is_sent FROM mail_index m
+         WHERE m.inbox_id = $2 AND m.thread_id = $3 AND NOT m.is_draft ORDER BY m.received_at ASC",
+        unread_sql("$1")
+    ))
+    .bind(user.id)
+    .bind(inbox.id)
+    .bind(&thread_id)
+    .fetch_all(&s.db)
+    .await?;
+    if rows.is_empty() {
+        return Err(AppError::NotFound("Conversation not found".into()));
+    }
+    let ids: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
+    let r = s
+        .st
+        .jmap(vec![json!(["Email/get", {
+            "accountId": account, "ids": ids,
+            "properties": ["id", "threadId", "from", "to", "cc", "replyTo", "subject", "receivedAt", "preview", "htmlBody",
+                           "textBody", "attachments", "bodyValues", "mailboxIds", "keywords", "messageId"],
+            "fetchHTMLBodyValues": true, "fetchTextBodyValues": true, "maxBodyValueBytes": 2_000_000
+        }, "0"])])
+        .await?;
+    let mut emails: HashMap<String, Value> = jlist(r.get("0")?).into_iter().map(|e| (sv(&e["id"]), e)).collect();
+
+    let sent_by: HashMap<String, Person> = {
+        let rows: Vec<(String, Uuid, String, String)> = sqlx::query_as(
+            "SELECT a.email_id, u.id, u.name, u.email FROM audit_log a JOIN users u ON u.id = a.principal_id
+             WHERE a.inbox_id = $1 AND a.thread_id = $2 AND a.action = 'message.sent' AND a.email_id IS NOT NULL",
+        )
+        .bind(inbox.id)
+        .bind(&thread_id)
+        .fetch_all(&s.db)
+        .await?;
+        rows.into_iter().map(|(e, u, n, m)| (e, access::person(u, &n, &m))).collect()
+    };
+
+    let show_images = q.images.unwrap_or(false);
+    let mut messages = Vec::new();
+    let mut labels: Vec<String> = Vec::new();
+    let (mut in_inbox, mut in_trash, mut in_spam, mut starred) = (false, false, false, false);
+    for (id, unread, is_sent) in &rows {
+        let Some(e) = emails.remove(id) else { continue };
+        let mb: Vec<String> = e["mailboxIds"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+        in_inbox |= mb.contains(&boxes.inbox);
+        in_trash |= mb.contains(&boxes.trash);
+        in_spam |= !boxes.junk.is_empty() && mb.contains(&boxes.junk);
+        starred |= e["keywords"].get("$flagged").is_some();
+        for m in mb.iter().filter(|m| !boxes.is_system(m)) {
+            if !labels.contains(m) {
+                labels.push(m.clone());
+            }
+        }
+        messages.push(build_message(&inbox, &account, &e, *unread, *is_sent, show_images, sent_by.get(id).cloned()));
+    }
+    let subject = messages.first().map(|m| m.subject.clone()).unwrap_or_default();
+
+    // Reply defaults from the latest message.
+    let own = access::own_addresses(&s.db, &inbox).await?;
+    let ownref = recipients::OwnAddresses { addresses: &own };
+    let last = messages.last().cloned();
+    let (reply_all, reply_sender) = match &last {
+        Some(m) => {
+            let input = recipients::ReplyInput { from: &m.from, reply_to: &m.reply_to, to: &m.to, cc: &m.cc, is_own_message: m.is_sent };
+            let from_address = ownref
+                .matching(m.to.iter().chain(m.cc.iter()).chain(std::iter::once(&m.from)))
+                .unwrap_or_else(|| inbox.address.clone());
+            let all = recipients::reply_all(&input, &ownref);
+            let one = recipients::reply_sender(&input, &ownref);
+            let subj = display::reply_subject(&m.subject);
+            (
+                ReplyDefaults { from_address: from_address.clone(), to: all.to, cc: all.cc, subject: subj.clone(), in_reply_to: Some(m.id.clone()) },
+                ReplyDefaults { from_address, to: one.to, cc: one.cc, subject: subj, in_reply_to: Some(m.id.clone()) },
+            )
+        }
+        None => Default::default(),
+    };
+
+    // "Seen by": other members for whom the latest inbound message is read.
+    let latest_inbound = rows.iter().rev().find(|r| !r.2).map(|r| r.0.clone());
+    let seen_by = match latest_inbound {
+        Some(eid) => {
+            let rows: Vec<(Uuid, String, String)> = sqlx::query_as(&format!(
+                "SELECT u.id, u.name, u.email FROM memberships ms JOIN users u ON u.id = ms.principal_id
+                 JOIN mail_index m ON m.inbox_id = ms.inbox_id AND m.email_id = $2
+                 WHERE ms.inbox_id = $1 AND u.id <> $3 AND NOT {}",
+                unread_sql("u.id")
+            ))
+            .bind(inbox.id)
+            .bind(&eid)
+            .bind(user.id)
+            .fetch_all(&s.db)
+            .await?;
+            rows.into_iter().map(|(i, n, e)| access::person(i, &n, &e)).collect()
+        }
+        None => vec![],
+    };
+
+    let assignee: Option<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT u.id, u.name, u.email FROM assignments a JOIN users u ON u.id = a.assignee_id WHERE a.inbox_id = $1 AND a.thread_id = $2",
+    )
+    .bind(inbox.id)
+    .bind(&thread_id)
+    .fetch_optional(&s.db)
+    .await?;
+
+    let drafts = crate::send::drafts_for_thread(&s.db, inbox.id, &thread_id).await?;
+    let unread = messages.iter().any(|m| m.unread);
+    let _ = role;
+    Ok(Json(ThreadDetail {
+        inbox_id: inbox.id.to_string(),
+        inbox_slug: inbox.slug.clone(),
+        thread_id: thread_id.clone(),
+        subject,
+        labels,
+        messages,
+        in_inbox,
+        in_trash,
+        in_spam,
+        starred,
+        unread,
+        assignee: assignee.map(|(i, n, e)| access::person(i, &n, &e)),
+        seen_by,
+        drafts,
+        active: s.hub.active(inbox.id, &thread_id, Some(user.id)),
+        reply_all,
+        reply_sender,
+    }))
+}
+
+fn body_of(e: &Value, key: &str) -> Option<(String, String)> {
+    let parts = e[key].as_array()?;
+    let mut out = String::new();
+    let mut kind = String::new();
+    for p in parts {
+        let pid = p["partId"].as_str()?;
+        if let Some(v) = e["bodyValues"][pid]["value"].as_str() {
+            out.push_str(v);
+            kind = p["type"].as_str().unwrap_or("").to_string();
+        }
+    }
+    (!out.is_empty()).then_some((out, kind))
+}
+
+pub fn attachment_url(inbox_slug: &str, blob: &str, name: &str, mime: &str) -> String {
+    let data = format!("{inbox_slug}/{blob}");
+    format!(
+        "/api/v1/attachments/{inbox_slug}/{blob}/{}?type={}&{}",
+        poposta_stalwart::urlencode(if name.is_empty() { "file" } else { name }),
+        poposta_stalwart::urlencode(mime),
+        access::signed_query(&data)
+    )
+}
+
+fn build_message(inbox: &InboxRow, _account: &str, e: &Value, unread: bool, is_sent: bool, show_images: bool, sent_by: Option<Person>) -> Message {
+    let mut attachments = Vec::new();
+    let mut cids = HashMap::new();
+    for a in e["attachments"].as_array().cloned().unwrap_or_default() {
+        let blob = sv(&a["blobId"]);
+        let name = a["name"].as_str().unwrap_or("attachment").to_string();
+        let mime = a["type"].as_str().unwrap_or("application/octet-stream").to_string();
+        let url = attachment_url(&inbox.slug, &blob, &name, &mime);
+        if let Some(cid) = a["cid"].as_str() {
+            cids.insert(cid.trim_matches(['<', '>']).to_string(), url.clone());
+            if a["disposition"].as_str() == Some("inline") {
+                continue;
+            }
+        }
+        attachments.push(Attachment {
+            is_image: mime.starts_with("image/"),
+            blob_id: blob,
+            name,
+            mime_type: mime,
+            size: a["size"].as_i64().unwrap_or(0),
+            url,
+        });
+    }
+    let text = body_of(e, "textBody").map(|(t, k)| if k == "text/html" { display::html_to_text(&t) } else { t }).unwrap_or_default();
+    let raw_html = match body_of(e, "htmlBody") {
+        Some((h, k)) if k == "text/html" => h,
+        _ => display::text_to_html(&text),
+    };
+    let (html, has_remote_images) = html::clean(&raw_html, cids, show_images);
+    let from = addrs(&e["from"]).into_iter().next().unwrap_or(Address { name: None, email: String::new() });
+    let mut from = from;
+    if is_sent && from.name.is_none() {
+        from.name = Some(inbox.display_name.clone());
+    }
+    Message {
+        id: sv(&e["id"]),
+        from,
+        to: addrs(&e["to"]),
+        cc: addrs(&e["cc"]),
+        reply_to: addrs(&e["replyTo"]),
+        subject: e["subject"].as_str().unwrap_or("").to_string(),
+        received_at: e["receivedAt"]
+            .as_str()
+            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
+            .map(|d| d.timestamp_millis())
+            .unwrap_or(0),
+        preview: e["preview"].as_str().unwrap_or("").to_string(),
+        html,
+        text,
+        has_remote_images,
+        attachments,
+        unread,
+        is_sent,
+        sent_by,
+        is_draft: e["keywords"].get("$draft").is_some(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Attachments (signed URL or member session)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct AttachmentQuery {
+    #[serde(rename = "type")]
+    mime: Option<String>,
+    exp: Option<i64>,
+    sig: Option<String>,
+    download: Option<bool>,
+}
+
+pub async fn attachment(
+    State(s): State<AppState>,
+    user: Option<CurrentUser>,
+    Path((inbox_ref, blob, name)): Path<(String, String, String)>,
+    Query(q): Query<AttachmentQuery>,
+) -> ApiResult<Response> {
+    let inbox = access::inbox(&s.db, &inbox_ref).await?;
+    let signed = match (q.exp, &q.sig) {
+        (Some(exp), Some(sig)) => access::verify(&format!("{}/{blob}", inbox.slug), exp, sig),
+        _ => false,
+    };
+    if !signed {
+        let user = user.ok_or(AppError::Unauthorized)?;
+        access::require(&s.db, &user, &inbox.id.to_string(), Role::Viewer).await?;
+    }
+    let mime = q.mime.unwrap_or_else(|| "application/octet-stream".into());
+    let resp = s.st.download(inbox.account()?, &blob, &name, &mime).await?;
+    let inline = !q.download.unwrap_or(false) && (mime.starts_with("image/") || mime == "application/pdf");
+    let disposition = format!(
+        "{}; filename=\"{}\"",
+        if inline { "inline" } else { "attachment" },
+        name.replace(['"', '\\', '\r', '\n'], "_")
+    );
+    let mut out = Body::from_stream(resp.bytes_stream()).into_response();
+    let h = out.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_str(&mime).unwrap_or(HeaderValue::from_static("application/octet-stream")));
+    if let Ok(v) = HeaderValue::from_str(&disposition) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
+    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    Ok(out)
+}
+

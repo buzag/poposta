@@ -1,0 +1,565 @@
+//! Shared drafts and sending.
+//!
+//! * Drafts are visible to the whole inbox, one editor at a time ("Take over").
+//!   They live in our database for live preview and are mirrored to the
+//!   inbox's Drafts mailbox in Stalwart every ~2 seconds.
+//! * Send holds the message on the server for 6 seconds; Undo cancels it and
+//!   reopens the draft. Closing the tab does not lose the message.
+
+use crate::access::{self, InboxRow};
+use crate::admin::audit;
+use crate::auth::CurrentUser;
+use crate::error::{ApiResult, AppError};
+use crate::AppState;
+use axum::extract::{Path, State};
+use axum::Json;
+use chrono::{DateTime, Utc};
+use poposta_api_types::*;
+use poposta_core::{display, recipients, signature};
+use poposta_stalwart::{list, s};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::time::Duration;
+use uuid::Uuid;
+
+pub const HOLD_SECONDS: i64 = 6;
+
+type DraftRow = (
+    Uuid, Uuid, Option<String>, Option<String>, Uuid, String, String, String, String, String, String, Option<Uuid>,
+    DateTime<Utc>, String, String,
+);
+
+const DRAFT_SELECT: &str = "SELECT d.id, d.inbox_id, d.thread_id, d.in_reply_to, d.editor_id, d.from_address, d.to_field, d.cc_field,
+    d.bcc_field, d.subject, d.body, d.signature_id, d.updated_at, u.name, u.email FROM drafts d JOIN users u ON u.id = d.editor_id";
+
+fn to_info(r: DraftRow) -> DraftInfo {
+    DraftInfo {
+        id: r.0.to_string(),
+        inbox_id: r.1.to_string(),
+        thread_id: r.2,
+        in_reply_to: r.3,
+        editor: access::person(r.4, &r.13, &r.14),
+        from_address: r.5,
+        to: r.6,
+        cc: r.7,
+        bcc: r.8,
+        subject: r.9,
+        body: r.10,
+        signature_id: r.11.map(|u| u.to_string()),
+        updated_at: r.12.timestamp_millis(),
+    }
+}
+
+pub async fn drafts_for_thread(db: &PgPool, inbox: Uuid, thread: &str) -> ApiResult<Vec<DraftInfo>> {
+    let rows: Vec<DraftRow> = sqlx::query_as(&format!("{DRAFT_SELECT} WHERE d.inbox_id = $1 AND d.thread_id = $2 ORDER BY d.updated_at"))
+        .bind(inbox)
+        .bind(thread)
+        .fetch_all(db)
+        .await?;
+    Ok(rows.into_iter().map(to_info).collect())
+}
+
+async fn load_draft(db: &PgPool, id: &str) -> ApiResult<DraftInfo> {
+    let id = Uuid::parse_str(id).map_err(|_| AppError::NotFound("Draft not found".into()))?;
+    let row: Option<DraftRow> = sqlx::query_as(&format!("{DRAFT_SELECT} WHERE d.id = $1")).bind(id).fetch_optional(db).await?;
+    row.map(to_info).ok_or_else(|| AppError::NotFound("Draft not found".into()))
+}
+
+async fn check_from(db: &PgPool, inbox: &InboxRow, from: &str) -> ApiResult<String> {
+    let own = access::own_addresses(db, inbox).await?;
+    if from.is_empty() {
+        return Ok(inbox.address.clone());
+    }
+    own.into_iter()
+        .find(|a| a.eq_ignore_ascii_case(from))
+        .ok_or_else(|| AppError::BadRequest("You can only send from this inbox's addresses".into()))
+}
+
+fn parse_sig(id: &Option<String>) -> Option<Uuid> {
+    id.as_deref().and_then(|s| Uuid::parse_str(s).ok())
+}
+
+pub async fn create_draft(State(s): State<AppState>, user: CurrentUser, Json(d): Json<DraftInput>) -> ApiResult<Json<DraftInfo>> {
+    let (inbox, _) = access::require(&s.db, &user, &d.inbox_id, Role::Agent).await?;
+    let from = check_from(&s.db, &inbox, &d.from_address).await?;
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO drafts (id, inbox_id, thread_id, in_reply_to, editor_id, created_by, from_address, to_field, cc_field, bcc_field, subject, body, signature_id)
+         VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11,$12)",
+    )
+    .bind(id)
+    .bind(inbox.id)
+    .bind(&d.thread_id)
+    .bind(&d.in_reply_to)
+    .bind(user.id)
+    .bind(&from)
+    .bind(&d.to)
+    .bind(&d.cc)
+    .bind(&d.bcc)
+    .bind(&d.subject)
+    .bind(&d.body)
+    .bind(parse_sig(&d.signature_id))
+    .execute(&s.db)
+    .await?;
+    s.hub
+        .to_inbox(inbox.id, ServerMsg::DraftChanged { inbox_id: inbox.id.to_string(), thread_id: d.thread_id.clone(), draft_id: id.to_string() })
+        .await;
+    Ok(Json(load_draft(&s.db, &id.to_string()).await?))
+}
+
+pub async fn get_draft(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<DraftInfo>> {
+    let d = load_draft(&s.db, &id).await?;
+    access::require(&s.db, &user, &d.inbox_id, Role::Viewer).await?;
+    Ok(Json(d))
+}
+
+pub async fn save_draft(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>, Json(d): Json<DraftInput>) -> ApiResult<Json<DraftInfo>> {
+    let current = load_draft(&s.db, &id).await?;
+    let (inbox, _) = access::require(&s.db, &user, &current.inbox_id, Role::Agent).await?;
+    if current.editor.id != user.id.to_string() {
+        return Err(AppError::Conflict(format!("{} is editing this draft", current.editor.name)));
+    }
+    let from = check_from(&s.db, &inbox, &d.from_address).await?;
+    sqlx::query(
+        "UPDATE drafts SET from_address = $2, to_field = $3, cc_field = $4, bcc_field = $5, subject = $6, body = $7,
+         signature_id = $8, stalwart_synced = false, updated_at = now() WHERE id = $1",
+    )
+    .bind(Uuid::parse_str(&id).unwrap_or_default())
+    .bind(&from)
+    .bind(&d.to)
+    .bind(&d.cc)
+    .bind(&d.bcc)
+    .bind(&d.subject)
+    .bind(&d.body)
+    .bind(parse_sig(&d.signature_id))
+    .execute(&s.db)
+    .await?;
+    s.hub
+        .to_inbox(inbox.id, ServerMsg::DraftChanged { inbox_id: inbox.id.to_string(), thread_id: current.thread_id.clone(), draft_id: id.clone() })
+        .await;
+    Ok(Json(load_draft(&s.db, &id).await?))
+}
+
+pub async fn take_over(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<DraftInfo>> {
+    let current = load_draft(&s.db, &id).await?;
+    let (inbox, _) = access::require(&s.db, &user, &current.inbox_id, Role::Agent).await?;
+    sqlx::query("UPDATE drafts SET editor_id = $2, updated_at = now() WHERE id = $1")
+        .bind(Uuid::parse_str(&id).unwrap_or_default())
+        .bind(user.id)
+        .execute(&s.db)
+        .await?;
+    let me = access::person(user.id, &user.name, &user.email);
+    s.hub.to_inbox(inbox.id, ServerMsg::DraftTakenOver { draft_id: id.clone(), by: me }).await;
+    audit(&s.db, Some(user.id), Some(inbox.id), "draft.taken_over", current.thread_id.as_deref(), Some(&current.editor.name), "web").await?;
+    Ok(Json(load_draft(&s.db, &id).await?))
+}
+
+pub async fn delete_draft(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<ActionResult>> {
+    let current = load_draft(&s.db, &id).await?;
+    let (inbox, _) = access::require(&s.db, &user, &current.inbox_id, Role::Agent).await?;
+    remove_draft(&s, &inbox, Uuid::parse_str(&id).unwrap_or_default()).await?;
+    s.hub
+        .to_inbox(inbox.id, ServerMsg::DraftChanged { inbox_id: inbox.id.to_string(), thread_id: current.thread_id.clone(), draft_id: id })
+        .await;
+    Ok(Json(ActionResult { undo_token: None, message: "Draft discarded".into() }))
+}
+
+async fn remove_draft(s: &AppState, inbox: &InboxRow, id: Uuid) -> ApiResult<()> {
+    let mirror: Option<(Option<String>,)> = sqlx::query_as("DELETE FROM drafts WHERE id = $1 RETURNING stalwart_email_id")
+        .bind(id)
+        .fetch_optional(&s.db)
+        .await?;
+    if let Some((Some(eid),)) = mirror {
+        if let Ok(account) = inbox.account() {
+            let _ = s.st.jmap(vec![json!(["Email/set", {"accountId": account, "destroy": [eid]}, "0"])]).await;
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Building the message
+// ---------------------------------------------------------------------------
+
+struct Built {
+    email: Value,
+}
+
+async fn build_email(s: &AppState, user: &CurrentUser, inbox: &InboxRow, d: &DraftInput, drafts_box: &str, for_send: bool) -> ApiResult<Built> {
+    let from = check_from(&s.db, inbox, &d.from_address).await?;
+    let to = recipients::parse_list(&d.to);
+    let cc = recipients::parse_list(&d.cc);
+    let bcc = recipients::parse_list(&d.bcc);
+    if for_send && to.is_empty() && cc.is_empty() && bcc.is_empty() {
+        return Err(AppError::BadRequest("Add at least one recipient".into()));
+    }
+    let sig_text = match parse_sig(&d.signature_id) {
+        Some(id) => {
+            let row: Option<(String,)> = sqlx::query_as("SELECT body_html FROM signatures WHERE id = $1 AND inbox_id = $2")
+                .bind(id)
+                .bind(inbox.id)
+                .fetch_optional(&s.db)
+                .await?;
+            row.map(|(b,)| {
+                signature::render(&b, &signature::SignatureContext { name: &user.name, email: &user.email, inbox: &inbox.display_name })
+            })
+        }
+        None => None,
+    };
+    let text = signature::append_text(&d.body, sig_text.as_deref());
+    let html = display::text_to_html(&text);
+
+    let mut in_reply_to: Option<Vec<String>> = None;
+    let mut references: Option<Vec<String>> = None;
+    if let Some(parent) = &d.in_reply_to {
+        let r = s
+            .st
+            .jmap(vec![json!(["Email/get", {"accountId": inbox.account()?, "ids": [parent], "properties": ["messageId", "references"]}, "0"])])
+            .await?;
+        if let Some(p) = list(r.get("0")?).into_iter().next() {
+            let mids: Vec<String> = p["messageId"].as_array().map(|a| a.iter().map(s_).collect()).unwrap_or_default();
+            let mut refs: Vec<String> = p["references"].as_array().map(|a| a.iter().map(s_).collect()).unwrap_or_default();
+            refs.extend(mids.iter().cloned());
+            if !mids.is_empty() {
+                in_reply_to = Some(mids);
+                references = Some(refs);
+            }
+        }
+    }
+    let addrs = |v: Vec<Address>| -> Value {
+        Value::Array(v.into_iter().map(|a| json!({"name": a.name, "email": a.email})).collect())
+    };
+    let mut email = json!({
+        "mailboxIds": {drafts_box: true},
+        "keywords": {"$draft": true, "$seen": true},
+        "from": [{"name": inbox.display_name, "email": from}],
+        "subject": d.subject,
+        "bodyValues": {"t": {"value": text}, "h": {"value": html}},
+        "textBody": [{"partId": "t", "type": "text/plain"}],
+        "htmlBody": [{"partId": "h", "type": "text/html"}],
+    });
+    // Stalwart rejects null address fields; only send the ones in use.
+    for (key, list) in [("to", to), ("cc", cc), ("bcc", bcc)] {
+        if !list.is_empty() {
+            email[key] = addrs(list);
+        }
+    }
+    if let Some(v) = in_reply_to {
+        email["inReplyTo"] = json!(v);
+    }
+    if let Some(v) = references {
+        email["references"] = json!(v);
+    }
+    if for_send && s.cfg.sent_by_header {
+        email["header:X-Sent-By:asText"] = json!(user.name);
+    }
+    Ok(Built { email })
+}
+
+fn s_(v: &Value) -> String {
+    s(v)
+}
+
+// ---------------------------------------------------------------------------
+// Send with a 6 second hold
+// ---------------------------------------------------------------------------
+
+pub async fn send(State(s): State<AppState>, user: CurrentUser, Json(req): Json<SendRequest>) -> ApiResult<Json<SendAccepted>> {
+    let d = &req.draft;
+    let (inbox, _) = access::require(&s.db, &user, &d.inbox_id, Role::Agent).await?;
+    let account = inbox.account()?.to_string();
+    let boxes = access::boxes(&s.db, inbox.id).await?;
+
+    // "Péter sent a reply 20 seconds ago — review before sending?"
+    if let (Some(thread), Some(seen), false) = (&d.thread_id, &req.seen_latest, req.force) {
+        let newer: Option<(String, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT m.email_id, m.received_at FROM mail_index m, mail_index seen
+             WHERE m.inbox_id = $1 AND m.thread_id = $2 AND seen.inbox_id = $1 AND seen.email_id = $3
+               AND m.is_sent AND NOT m.is_draft AND m.received_at > seen.received_at
+             ORDER BY m.received_at DESC LIMIT 1",
+        )
+        .bind(inbox.id)
+        .bind(thread)
+        .bind(seen)
+        .fetch_optional(&s.db)
+        .await?;
+        if let Some((eid, at)) = newer {
+            let by: Option<(Uuid, String, String)> = sqlx::query_as(
+                "SELECT u.id, u.name, u.email FROM audit_log a JOIN users u ON u.id = a.principal_id
+                 WHERE a.inbox_id = $1 AND a.email_id = $2 AND a.action = 'message.sent' LIMIT 1",
+            )
+            .bind(inbox.id)
+            .bind(&eid)
+            .fetch_optional(&s.db)
+            .await?;
+            if let Some((uid, name, email)) = by.filter(|b| b.0 != user.id) {
+                let secs = (Utc::now() - at).num_seconds().max(1);
+                let ago = if secs < 90 { format!("{secs} seconds ago") } else { format!("{} minutes ago", secs / 60) };
+                let conflict = SendConflict {
+                    message: format!("{name} sent a reply {ago} — review before sending?"),
+                    by: access::person(uid, &name, &email),
+                    at: at.timestamp_millis(),
+                };
+                return Err(AppError::ConflictJson(serde_json::to_value(conflict).unwrap_or_default()));
+            }
+        }
+    }
+
+    let built = build_email(&s, &user, &inbox, d, &boxes.drafts, true).await?;
+    let r = s
+        .st
+        .jmap(vec![json!(["Email/set", {"accountId": account, "create": {"m": built.email}}, "0"])])
+        .await?;
+    let created = &r.set_ok("0")?["created"]["m"];
+    let email_id = s_(&created["id"]);
+    let thread_id = created["threadId"].as_str().map(str::to_string).or_else(|| d.thread_id.clone());
+
+    let pending = Uuid::new_v4();
+    let send_at = Utc::now() + chrono::Duration::seconds(HOLD_SECONDS);
+    sqlx::query(
+        "INSERT INTO pending_sends (id, inbox_id, principal_id, draft_email_id, thread_id, payload, send_at, archive_after)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(pending)
+    .bind(inbox.id)
+    .bind(user.id)
+    .bind(&email_id)
+    .bind(&thread_id)
+    .bind(sqlx::types::Json(d))
+    .bind(send_at)
+    .bind(req.archive)
+    .execute(&s.db)
+    .await?;
+
+    if let Some(did) = req.draft_id.as_deref().and_then(|x| Uuid::parse_str(x).ok()) {
+        remove_draft(&s, &inbox, did).await?;
+        s.hub
+            .to_inbox(inbox.id, ServerMsg::DraftChanged { inbox_id: inbox.id.to_string(), thread_id: d.thread_id.clone(), draft_id: did.to_string() })
+            .await;
+    }
+    Ok(Json(SendAccepted { pending_id: pending.to_string(), send_at: send_at.timestamp_millis() }))
+}
+
+pub async fn undo_send(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<UndoSendResult>> {
+    let pid = Uuid::parse_str(&id).map_err(|_| AppError::NotFound("Unknown message".into()))?;
+    let row: Option<(Uuid, String, sqlx::types::Json<DraftInput>)> = sqlx::query_as(
+        "UPDATE pending_sends SET status = 'canceled' WHERE id = $1 AND principal_id = $2 AND status = 'pending'
+         RETURNING inbox_id, draft_email_id, payload",
+    )
+    .bind(pid)
+    .bind(user.id)
+    .fetch_optional(&s.db)
+    .await?;
+    let (inbox_id, email_id, payload) = row.ok_or_else(|| AppError::Conflict("The message has already been sent".into()))?;
+    let inbox = access::inbox(&s.db, &inbox_id.to_string()).await?;
+    let _ = s
+        .st
+        .jmap(vec![json!(["Email/set", {"accountId": inbox.account()?, "destroy": [email_id]}, "0"])])
+        .await;
+    // Reopen as a shared draft for the sender.
+    let d = payload.0;
+    let did = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO drafts (id, inbox_id, thread_id, in_reply_to, editor_id, created_by, from_address, to_field, cc_field, bcc_field, subject, body, signature_id)
+         VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11,$12)",
+    )
+    .bind(did)
+    .bind(inbox.id)
+    .bind(&d.thread_id)
+    .bind(&d.in_reply_to)
+    .bind(user.id)
+    .bind(&d.from_address)
+    .bind(&d.to)
+    .bind(&d.cc)
+    .bind(&d.bcc)
+    .bind(&d.subject)
+    .bind(&d.body)
+    .bind(parse_sig(&d.signature_id))
+    .execute(&s.db)
+    .await?;
+    audit(&s.db, Some(user.id), Some(inbox.id), "message.send_undone", d.thread_id.as_deref(), None, "web").await?;
+    s.hub
+        .to_inbox(inbox.id, ServerMsg::DraftChanged { inbox_id: inbox.id.to_string(), thread_id: d.thread_id.clone(), draft_id: did.to_string() })
+        .await;
+    Ok(Json(UndoSendResult { draft: load_draft(&s.db, &did.to_string()).await? }))
+}
+
+/// Hands due messages to Stalwart and mirrors drafts.
+pub fn spawn_sender(state: AppState) {
+    let s = state.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if let Err(e) = send_due(&s).await {
+                tracing::warn!(error = %e, "send pass failed");
+            }
+        }
+    });
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            if let Err(e) = mirror_drafts(&state).await {
+                tracing::warn!(error = %e, "draft mirror failed");
+            }
+        }
+    });
+}
+
+async fn send_due(s: &AppState) -> ApiResult<()> {
+    let due: Vec<(Uuid, Uuid, Uuid, String, Option<String>, bool, sqlx::types::Json<DraftInput>)> = sqlx::query_as(
+        "UPDATE pending_sends SET status = 'sending' WHERE id IN (
+            SELECT id FROM pending_sends WHERE status = 'pending' AND send_at <= now() ORDER BY send_at FOR UPDATE SKIP LOCKED LIMIT 10)
+         RETURNING id, inbox_id, principal_id, draft_email_id, thread_id, archive_after, payload",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    for (id, inbox_id, principal, email_id, thread_id, archive, payload) in due {
+        let result = deliver(s, inbox_id, principal, &email_id, thread_id.as_deref(), archive, &payload.0).await;
+        let (status, err) = match &result {
+            Ok(()) => ("sent", None),
+            Err(e) => ("failed", Some(e.to_string())),
+        };
+        sqlx::query("UPDATE pending_sends SET status = $2, error = $3 WHERE id = $1")
+            .bind(id)
+            .bind(status)
+            .bind(&err)
+            .execute(&s.db)
+            .await?;
+        if let Some(e) = err {
+            tracing::warn!(pending = %id, error = %e, "send failed");
+        }
+        s.hub.to_user(principal, ServerMsg::SendStatus { pending_id: id.to_string(), status: status.into() }).await;
+    }
+    Ok(())
+}
+
+async fn identity_for(s: &AppState, account: &str, inbox: &InboxRow, from: &str) -> ApiResult<String> {
+    let r = s.st.jmap(vec![json!(["Identity/get", {"accountId": account}, "0"])]).await?;
+    if let Some(i) = list(r.get("0")?).into_iter().find(|i| i["email"].as_str().is_some_and(|e| e.eq_ignore_ascii_case(from))) {
+        return Ok(s_(&i["id"]));
+    }
+    let r = s
+        .st
+        .jmap(vec![json!(["Identity/set", {"accountId": account, "create": {"i": {"name": inbox.display_name, "email": from}}}, "0"])])
+        .await?;
+    Ok(s_(&r.set_ok("0")?["created"]["i"]["id"]))
+}
+
+async fn deliver(s: &AppState, inbox_id: Uuid, principal: Uuid, email_id: &str, thread_id: Option<&str>, archive: bool, d: &DraftInput) -> ApiResult<()> {
+    let inbox = access::inbox(&s.db, &inbox_id.to_string()).await?;
+    let account = inbox.account()?.to_string();
+    let boxes = access::boxes(&s.db, inbox.id).await?;
+    let from = if d.from_address.is_empty() { inbox.address.clone() } else { d.from_address.clone() };
+    let identity = identity_for(s, &account, &inbox, &from).await?;
+    let r = s
+        .st
+        .jmap(vec![json!(["EmailSubmission/set", {
+            "accountId": account,
+            "create": {"s": {"identityId": identity, "emailId": email_id}},
+            "onSuccessUpdateEmail": {"#s": {
+                format!("mailboxIds/{}", boxes.drafts): null,
+                format!("mailboxIds/{}", boxes.sent): true,
+                "keywords/$draft": null
+            }}
+        }, "0"])])
+        .await?;
+    r.set_ok("0")?;
+    audit_sent(&s.db, principal, inbox.id, email_id, thread_id).await?;
+
+    if archive {
+        if let Some(t) = thread_id {
+            let rows: Vec<(String, Vec<String>)> = sqlx::query_as(
+                "SELECT email_id, mailbox_ids FROM mail_index WHERE inbox_id = $1 AND thread_id = $2 AND in_inbox",
+            )
+            .bind(inbox.id)
+            .bind(t)
+            .fetch_all(&s.db)
+            .await?;
+            let mut upd = serde_json::Map::new();
+            for (eid, mb) in rows {
+                let mut next: Vec<String> = mb.into_iter().filter(|m| *m != boxes.inbox).collect();
+                if next.is_empty() {
+                    next.push(boxes.archive.clone());
+                }
+                let m: serde_json::Map<String, Value> = next.into_iter().map(|x| (x, Value::Bool(true))).collect();
+                upd.insert(eid, json!({"mailboxIds": Value::Object(m)}));
+            }
+            if !upd.is_empty() {
+                let r = s.st.jmap(vec![json!(["Email/set", {"accountId": account, "update": upd}, "0"])]).await?;
+                r.set_ok("0")?;
+                audit(&s.db, Some(principal), Some(inbox.id), "thread.archived", Some(t), Some("send and archive"), "web").await?;
+            }
+        }
+    }
+    crate::mailindex::sync_inbox(s, &inbox).await?;
+    Ok(())
+}
+
+async fn audit_sent(db: &PgPool, principal: Uuid, inbox: Uuid, email_id: &str, thread_id: Option<&str>) -> ApiResult<()> {
+    sqlx::query(
+        "INSERT INTO audit_log (principal_id, inbox_id, action, email_id, thread_id, via) VALUES ($1, $2, 'message.sent', $3, $4, 'web')",
+    )
+    .bind(principal)
+    .bind(inbox)
+    .bind(email_id)
+    .bind(thread_id)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn mirror_drafts(s: &AppState) -> ApiResult<()> {
+    let due: Vec<(Uuid, Uuid, Uuid, Option<String>)> = sqlx::query_as(
+        "SELECT id, inbox_id, editor_id, stalwart_email_id FROM drafts
+         WHERE NOT stalwart_synced AND updated_at < now() - interval '1 second' LIMIT 20",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    for (id, inbox_id, editor, old) in due {
+        if let Err(e) = mirror_one(s, id, inbox_id, editor, old).await {
+            tracing::warn!(draft = %id, error = %e, "draft mirror failed");
+        }
+    }
+    Ok(())
+}
+
+async fn mirror_one(s: &AppState, id: Uuid, inbox_id: Uuid, editor: Uuid, old: Option<String>) -> ApiResult<()> {
+    {
+        let d = load_draft(&s.db, &id.to_string()).await?;
+        let inbox = access::inbox(&s.db, &inbox_id.to_string()).await?;
+        let Ok(account) = inbox.account().map(str::to_string) else { return Ok(()) };
+        let Ok(boxes) = access::boxes(&s.db, inbox.id).await else { return Ok(()) };
+        let user: Option<(String, String)> = sqlx::query_as("SELECT name, email FROM users WHERE id = $1")
+            .bind(editor)
+            .fetch_optional(&s.db)
+            .await?;
+        let Some((name, email)) = user else { return Ok(()) };
+        let cu = CurrentUser { id: editor, email, name, is_admin: false };
+        let input = DraftInput {
+            inbox_id: d.inbox_id.clone(),
+            thread_id: d.thread_id.clone(),
+            in_reply_to: d.in_reply_to.clone(),
+            from_address: d.from_address.clone(),
+            to: d.to.clone(),
+            cc: d.cc.clone(),
+            bcc: d.bcc.clone(),
+            subject: d.subject.clone(),
+            body: d.body.clone(),
+            signature_id: d.signature_id.clone(),
+        };
+        let built = build_email(s, &cu, &inbox, &input, &boxes.drafts, false).await?;
+        let mut calls = vec![json!(["Email/set", {"accountId": account, "create": {"m": built.email}}, "0"])];
+        if let Some(old) = &old {
+            calls.push(json!(["Email/set", {"accountId": account, "destroy": [old]}, "1"]));
+        }
+        let r = s.st.jmap(calls).await?;
+        let new_id = s_(&r.set_ok("0")?["created"]["m"]["id"]);
+        // Only mark synced if nobody saved again meanwhile.
+        sqlx::query("UPDATE drafts SET stalwart_email_id = $2, stalwart_synced = (updated_at < now() - interval '1 second') WHERE id = $1")
+            .bind(id)
+            .bind(new_id)
+            .execute(&s.db)
+            .await?;
+    }
+    Ok(())
+}

@@ -1,0 +1,227 @@
+//! App-wide client state, shared through context. All handles are Copy.
+
+use crate::api;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use poposta_api_types::*;
+use std::collections::HashMap;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Undo {
+    Action(String),
+    Send(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Toast {
+    pub id: u64,
+    pub text: String,
+    pub undo: Option<Undo>,
+}
+
+/// Keyboard commands dispatched to whichever page is showing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cmd {
+    Next,
+    Prev,
+    Open,
+    Back,
+    Archive,
+    ReplyAll,
+    ReplySender,
+    Forward,
+    MarkRead,
+    MarkUnread,
+    Star,
+    Trash,
+    Select,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Dialog {
+    Switcher,
+    NewLabel(String),
+    Settings(String),
+    Shortcuts,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ComposeInit {
+    pub inbox_id: String,
+    pub thread_id: Option<String>,
+    pub in_reply_to: Option<String>,
+    pub from: String,
+    pub to: String,
+    pub cc: String,
+    pub bcc: String,
+    pub subject: String,
+    pub body: String,
+    pub signature_id: Option<String>,
+    pub draft_id: Option<String>,
+    pub seen_latest: Option<String>,
+    pub read_only_editor: Option<Person>,
+}
+
+impl ComposeInit {
+    pub fn from_draft(d: &DraftInfo) -> Self {
+        ComposeInit {
+            inbox_id: d.inbox_id.clone(),
+            thread_id: d.thread_id.clone(),
+            in_reply_to: d.in_reply_to.clone(),
+            from: d.from_address.clone(),
+            to: d.to.clone(),
+            cc: d.cc.clone(),
+            bcc: d.bcc.clone(),
+            subject: d.subject.clone(),
+            body: d.body.clone(),
+            signature_id: d.signature_id.clone(),
+            draft_id: Some(d.id.clone()),
+            seen_latest: None,
+            read_only_editor: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Ctx {
+    pub me: RwSignal<Option<Me>>,
+    pub me_version: RwSignal<u64>,
+    pub mail_version: RwSignal<u64>,
+    /// (inbox id, changed thread ids, new thread ids) of the latest change.
+    pub last_change: RwSignal<Option<(String, Vec<String>, Vec<String>)>>,
+    /// "inbox|thread" -> who is active there (others only).
+    pub presence: RwSignal<HashMap<String, Vec<PresenceEntry>>>,
+    pub my_presence: RwSignal<Option<(String, Option<String>, Option<Activity>)>>,
+    pub toasts: RwSignal<Vec<Toast>>,
+    pub toast_seq: RwSignal<u64>,
+    pub compose: RwSignal<Option<ComposeInit>>,
+    pub command: RwSignal<(u64, Option<Cmd>)>,
+    pub taken_over: RwSignal<Option<(String, Person)>>,
+    pub dialog: RwSignal<Option<Dialog>>,
+    pub online: RwSignal<bool>,
+    pub sync_token: RwSignal<Option<String>>,
+    /// The list the user came from (for Back) and its thread order (for prev/next).
+    pub last_list: RwSignal<Option<String>>,
+    pub thread_order: RwSignal<Vec<(String, String)>>,
+}
+
+impl Ctx {
+    pub fn new() -> Self {
+        Ctx {
+            me: RwSignal::new(None),
+            me_version: RwSignal::new(0),
+            mail_version: RwSignal::new(0),
+            last_change: RwSignal::new(None),
+            presence: RwSignal::new(HashMap::new()),
+            my_presence: RwSignal::new(None),
+            toasts: RwSignal::new(vec![]),
+            toast_seq: RwSignal::new(0),
+            compose: RwSignal::new(None),
+            command: RwSignal::new((0, None)),
+            taken_over: RwSignal::new(None),
+            dialog: RwSignal::new(None),
+            online: RwSignal::new(false),
+            sync_token: RwSignal::new(None),
+            last_list: RwSignal::new(None),
+            thread_order: RwSignal::new(vec![]),
+        }
+    }
+
+    pub fn toast(&self, text: impl Into<String>, undo: Option<Undo>) {
+        let id = self.toast_seq.get_untracked() + 1;
+        self.toast_seq.set(id);
+        self.toasts.update(|t| {
+            t.retain(|x| x.undo.is_some() && x.id + 3 > id);
+            t.push(Toast { id, text: text.into(), undo: undo.clone() });
+        });
+        let toasts = self.toasts;
+        let ms = if undo.is_some() { 6_000 } else { 3_500 };
+        crate::util::after(ms, move || toasts.update(|t| t.retain(|x| x.id != id)));
+    }
+
+    pub fn error(&self, e: &api::ApiErr) {
+        self.toast(e.message.clone(), None);
+    }
+
+    pub fn dispatch(&self, cmd: Cmd) {
+        self.command.update(|c| *c = (c.0 + 1, Some(cmd)));
+    }
+
+    pub fn refresh_me(&self) {
+        self.me_version.update(|v| *v += 1);
+    }
+
+    pub fn bump_mail(&self) {
+        self.mail_version.update(|v| *v += 1);
+    }
+
+    pub fn inbox(&self, id_or_slug: &str) -> Option<InboxInfo> {
+        self.me.with(|m| {
+            m.as_ref()
+                .and_then(|m| m.inboxes.iter().find(|i| i.id == id_or_slug || i.slug == id_or_slug).cloned())
+        })
+    }
+
+    pub fn me_id(&self) -> String {
+        self.me.with_untracked(|m| m.as_ref().map(|m| m.user.id.clone()).unwrap_or_default())
+    }
+
+    pub fn active_on(&self, inbox_id: &str, thread_id: &str) -> Option<Vec<PresenceEntry>> {
+        let key = format!("{inbox_id}|{thread_id}");
+        self.presence.with(|p| p.get(&key).cloned())
+    }
+
+    /// Applies an action to threads and shows an Undo toast.
+    pub fn act(&self, inbox_id: String, thread_ids: Vec<String>, action: ThreadAction) {
+        let ctx = *self;
+        spawn_local(async move {
+            let req = ActionRequest { inbox_id, thread_ids, action };
+            match api::post::<_, ActionResult>("/threads/actions", &req).await {
+                Ok(r) => {
+                    ctx.toast(r.message, r.undo_token.map(Undo::Action));
+                    ctx.bump_mail();
+                    ctx.refresh_me();
+                }
+                Err(e) => ctx.error(&e),
+            }
+        });
+    }
+
+    pub fn run_undo(&self, undo: Undo, toast_id: u64) {
+        let ctx = *self;
+        self.toasts.update(|t| t.retain(|x| x.id != toast_id));
+        spawn_local(async move {
+            match undo {
+                Undo::Action(token) => match api::post::<_, ActionResult>(&format!("/undo/{token}"), &()).await {
+                    Ok(r) => {
+                        ctx.toast(r.message, None);
+                        ctx.bump_mail();
+                        ctx.refresh_me();
+                    }
+                    Err(e) => ctx.error(&e),
+                },
+                Undo::Send(id) => match api::delete::<UndoSendResult>(&format!("/messages/{id}")).await {
+                    Ok(r) => {
+                        ctx.toast("Sending undone", None);
+                        if r.draft.thread_id.is_none() {
+                            ctx.compose.set(Some(ComposeInit::from_draft(&r.draft)));
+                        }
+                        ctx.bump_mail();
+                    }
+                    Err(e) => ctx.error(&e),
+                },
+            }
+        });
+    }
+}
+
+pub fn ctx() -> Ctx {
+    expect_context::<Ctx>()
+}
+
+pub const LABEL_PALETTE: [(&str, &str); 4] = [("#dcefeb", "#245c50"), ("#eae3f7", "#604a89"), ("#fae9d8", "#85552d"), ("#e4edf7", "#3d5e83")];
+
+pub fn label_style(color: i32) -> String {
+    let (bg, fg) = LABEL_PALETTE[(color.rem_euclid(4)) as usize];
+    format!("--tag-bg:{bg};--tag-fg:{fg}")
+}

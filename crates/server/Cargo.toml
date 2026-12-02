@@ -1,0 +1,40 @@
+[package]
+name = "poposta-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "poposta-server"
+path = "src/main.rs"
+
+[dependencies]
+poposta-api-types = { workspace = true }
+poposta-core = { workspace = true }
+poposta-stalwart = { workspace = true }
+poposta-web = { workspace = true, features = ["ssr"] }
+
+axum = { workspace = true }
+axum-extra = { version = "0.10", features = ["cookie"] }
+tokio = { workspace = true }
+tower-http = { version = "0.6", features = ["fs", "trace"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "chrono", "json", "migrate", "macros"] }
+reqwest = { workspace = true }
+openidconnect = { version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
+ammonia = "4"
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+sha2 = "0.10"
+rand = "0.8"
+base64 = "0.22"
+url = "2"
+time = "0.3"
+leptos = { workspace = true, features = ["ssr"] }
+leptos_axum = { workspace = true }

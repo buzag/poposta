@@ -1,0 +1,39 @@
+[package]
+name = "poposta-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+poposta-api-types = { workspace = true }
+poposta-core = { workspace = true }
+leptos = { workspace = true }
+leptos_router = { workspace = true }
+leptos_meta = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+leptos_axum = { workspace = true, optional = true }
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+js-sys = { version = "0.3", optional = true }
+gloo-net = { version = "0.6", default-features = false, features = ["http", "json"], optional = true }
+gloo-timers = { version = "0.3", features = ["futures"], optional = true }
+console_error_panic_hook = { version = "0.1", optional = true }
+web-sys = { version = "0.3", optional = true, features = [
+    "Window", "Document", "Element", "HtmlElement", "HtmlInputElement", "HtmlTextAreaElement", "HtmlIFrameElement",
+    "HtmlSelectElement", "KeyboardEvent", "MouseEvent", "Event", "EventTarget", "WebSocket", "MessageEvent", "CloseEvent",
+    "Location", "History", "Storage", "ScrollToOptions", "ScrollBehavior", "DomRect", "BinaryType", "Navigator",
+    "HtmlDialogElement", "CssStyleDeclaration", "DomTokenList", "Node", "FocusOptions", "ScrollIntoViewOptions",
+    "ScrollLogicalPosition",
+] }
+
+[features]
+default = []
+hydrate = [
+    "leptos/hydrate", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:gloo-net", "dep:gloo-timers",
+    "dep:console_error_panic_hook", "dep:web-sys",
+]
+ssr = ["leptos/ssr", "leptos_meta/ssr", "leptos_router/ssr", "dep:leptos_axum"]

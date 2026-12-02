@@ -1,0 +1,8 @@
+[package]
+name = "poposta-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+poposta-api-types = { workspace = true }

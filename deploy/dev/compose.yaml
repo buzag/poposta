@@ -1,0 +1,66 @@
+# PoPosta dev stack. Runs on the dev VM (Flatcar + Docker), host networking.
+name: poposta
+services:
+  postgres:
+    image: postgres:17-alpine
+    network_mode: host
+    restart: unless-stopped
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "shared_buffers=128MB"]
+    environment:
+      POSTGRES_USER: poposta
+      POSTGRES_PASSWORD: poposta-dev
+      POSTGRES_DB: poposta
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./initdb:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "poposta", "-h", "127.0.0.1"]
+      interval: 5s
+      retries: 20
+
+  stalwart:
+    image: stalwartlabs/stalwart:latest
+    network_mode: host
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+    environment:
+      # Dev only: pinned admin for the management API (Stalwart warns about this outside recovery mode).
+      STALWART_RECOVERY_ADMIN: "admin:${STALWART_ADMIN_PASSWORD:-poposta-admin-dev}"
+    volumes:
+      - stalwart-etc:/etc/stalwart
+      - stalwart-data:/var/lib/stalwart
+
+  dex:
+    image: ghcr.io/dexidp/dex:latest
+    network_mode: host
+    restart: unless-stopped
+    command: ["dex", "serve", "/etc/dex/config.yaml"]
+    volumes:
+      - ./dex.yaml:/etc/dex/config.yaml:ro
+      - dex:/var/dex
+
+  # "The outside world" for dev: Stalwart relays every non-local recipient here
+  # instead of the internet. UI on :8025. "Release" in the UI delivers a message
+  # back into Stalwart, so you can play an external sender replying.
+  mailpit:
+    image: axllent/mailpit:latest
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      MP_SMTP_BIND_ADDR: 0.0.0.0:1025
+      MP_UI_BIND_ADDR: 0.0.0.0:8025
+      MP_MAX_MESSAGES: 5000
+      MP_SMTP_RELAY_HOST: 127.0.0.1
+      MP_SMTP_RELAY_PORT: 25
+      MP_SMTP_RELAY_ALLOWED_RECIPIENTS: "@studionorth\\.test$"
+      MP_DATABASE: /data/mailpit.db
+    volumes:
+      - mailpit:/data
+
+volumes:
+  dex:
+  mailpit:
+  pgdata:
+  stalwart-etc:
+  stalwart-data:

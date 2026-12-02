@@ -1,0 +1,563 @@
+//! Request and response types shared by the PoPosta backend, the web client and
+//! (later) the mobile core. Timestamps are Unix milliseconds; ids are strings.
+
+use serde::{Deserialize, Serialize};
+
+pub type Millis = i64;
+
+// ---------------------------------------------------------------------------
+// Roles and identity
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Viewer,
+    Agent,
+    Manager,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Viewer => "viewer",
+            Role::Agent => "agent",
+            Role::Manager => "manager",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Role> {
+        match s {
+            "viewer" => Some(Role::Viewer),
+            "agent" => Some(Role::Agent),
+            "manager" => Some(Role::Manager),
+            _ => None,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Role::Viewer => "Viewer",
+            Role::Agent => "Agent",
+            Role::Manager => "Manager",
+        }
+    }
+    /// Reply / send, labels, archive, delete, edit shared signatures.
+    pub fn can_send(self) -> bool {
+        self >= Role::Agent
+    }
+    pub fn can_organize(self) -> bool {
+        self >= Role::Agent
+    }
+    pub fn can_manage_members(self) -> bool {
+        self == Role::Manager
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub initials: String,
+    /// One of the avatar palette names: blue, lilac, peach, green, gold, rose.
+    pub color: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LabelInfo {
+    pub id: String,
+    pub name: String,
+    /// Index into the label palette.
+    pub color: i32,
+    /// Threads in the Inbox carrying this label that are unread for me.
+    pub unread: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FolderCounts {
+    pub inbox_unread: i64,
+    pub assigned_to_me: i64,
+    pub drafts: i64,
+    pub spam_unread: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InboxInfo {
+    pub id: String,
+    /// URL slug, e.g. "hello" for hello@studionorth.test.
+    pub slug: String,
+    pub address: String,
+    pub aliases: Vec<String>,
+    pub display_name: String,
+    pub mark: String,
+    pub role: Role,
+    pub counts: FolderCounts,
+    pub labels: Vec<LabelInfo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Me {
+    pub user: Person,
+    pub is_admin: bool,
+    pub inboxes: Vec<InboxInfo>,
+}
+
+// ---------------------------------------------------------------------------
+// Threads
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Folder {
+    Inbox,
+    Starred,
+    Assigned,
+    Sent,
+    Drafts,
+    All,
+    Spam,
+    Trash,
+}
+
+impl Folder {
+    pub fn parse(s: &str) -> Option<Folder> {
+        Some(match s {
+            "inbox" => Folder::Inbox,
+            "starred" => Folder::Starred,
+            "assigned" => Folder::Assigned,
+            "sent" => Folder::Sent,
+            "drafts" => Folder::Drafts,
+            "all" => Folder::All,
+            "spam" => Folder::Spam,
+            "trash" => Folder::Trash,
+            _ => return None,
+        })
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Folder::Inbox => "inbox",
+            Folder::Starred => "starred",
+            Folder::Assigned => "assigned",
+            Folder::Sent => "sent",
+            Folder::Drafts => "drafts",
+            Folder::All => "all",
+            Folder::Spam => "spam",
+            Folder::Trash => "trash",
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Folder::Inbox => "Inbox",
+            Folder::Starred => "Starred",
+            Folder::Assigned => "Assigned to me",
+            Folder::Sent => "Sent",
+            Folder::Drafts => "Drafts",
+            Folder::All => "All mail",
+            Folder::Spam => "Spam",
+            Folder::Trash => "Trash",
+        }
+    }
+    pub const RAIL: [Folder; 8] = [
+        Folder::Inbox,
+        Folder::Starred,
+        Folder::Assigned,
+        Folder::Sent,
+        Folder::Drafts,
+        Folder::All,
+        Folder::Spam,
+        Folder::Trash,
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Activity {
+    Viewing,
+    Replying,
+    Typing,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PresenceEntry {
+    pub person: Person,
+    pub activity: Activity,
+    /// Set for AI agents drafting on behalf of a person: "Claude (for Anna)".
+    pub on_behalf_of: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThreadSummary {
+    pub inbox_id: String,
+    pub inbox_slug: String,
+    pub thread_id: String,
+    pub subject: String,
+    pub snippet: String,
+    /// Display names of participants, oldest first, deduplicated.
+    pub senders: Vec<String>,
+    pub sender_initials: String,
+    pub sender_color: String,
+    pub message_count: i64,
+    pub latest_at: Millis,
+    pub labels: Vec<String>,
+    pub has_attachment: bool,
+    pub unread: bool,
+    pub starred: bool,
+    pub in_inbox: bool,
+    pub assignee: Option<Person>,
+    pub active: Vec<PresenceEntry>,
+    /// Shown on Sent rows: "To: maya@…".
+    pub sent_to: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThreadPage {
+    pub threads: Vec<ThreadSummary>,
+    pub next_cursor: Option<String>,
+    pub total: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Address {
+    pub name: Option<String>,
+    pub email: String,
+}
+
+impl Address {
+    pub fn display(&self) -> String {
+        match &self.name {
+            Some(n) if !n.is_empty() => n.clone(),
+            _ => self.email.clone(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub blob_id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size: i64,
+    pub url: String,
+    pub is_image: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: String,
+    pub from: Address,
+    pub to: Vec<Address>,
+    pub cc: Vec<Address>,
+    pub reply_to: Vec<Address>,
+    pub subject: String,
+    pub received_at: Millis,
+    pub preview: String,
+    /// Cleaned HTML, safe for a sandboxed iframe without scripts.
+    pub html: String,
+    pub text: String,
+    pub has_remote_images: bool,
+    pub attachments: Vec<Attachment>,
+    pub unread: bool,
+    pub is_sent: bool,
+    /// For mail sent from PoPosta: who pressed Send.
+    pub sent_by: Option<Person>,
+    pub is_draft: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DraftInfo {
+    pub id: String,
+    pub inbox_id: String,
+    pub thread_id: Option<String>,
+    pub editor: Person,
+    pub from_address: String,
+    pub to: String,
+    pub cc: String,
+    pub bcc: String,
+    pub subject: String,
+    pub body: String,
+    pub signature_id: Option<String>,
+    pub updated_at: Millis,
+    /// The email id this draft replies to.
+    pub in_reply_to: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ThreadDetail {
+    pub inbox_id: String,
+    pub inbox_slug: String,
+    pub thread_id: String,
+    pub subject: String,
+    pub labels: Vec<String>,
+    pub messages: Vec<Message>,
+    pub in_inbox: bool,
+    pub in_trash: bool,
+    pub in_spam: bool,
+    pub starred: bool,
+    pub unread: bool,
+    pub assignee: Option<Person>,
+    pub seen_by: Vec<Person>,
+    pub drafts: Vec<DraftInfo>,
+    pub active: Vec<PresenceEntry>,
+    /// Default recipients for reply-all and reply-to-sender, with own addresses removed.
+    pub reply_all: ReplyDefaults,
+    pub reply_sender: ReplyDefaults,
+}
+
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct ReplyDefaults {
+    pub from_address: String,
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub subject: String,
+    pub in_reply_to: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Actions, undo, send
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ThreadAction {
+    Read,
+    Unread,
+    Archive,
+    MoveToInbox,
+    Trash,
+    Untrash,
+    Spam,
+    NotSpam,
+    DeleteForever,
+    Star,
+    Unstar,
+    AddLabel { label_id: String },
+    RemoveLabel { label_id: String },
+    Assign { assignee_id: Option<String> },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActionRequest {
+    pub inbox_id: String,
+    pub thread_ids: Vec<String>,
+    #[serde(flatten)]
+    pub action: ThreadAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActionResult {
+    pub undo_token: Option<String>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MarkAllReadRequest {
+    pub inbox_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct DraftInput {
+    pub inbox_id: String,
+    pub thread_id: Option<String>,
+    pub in_reply_to: Option<String>,
+    pub from_address: String,
+    pub to: String,
+    pub cc: String,
+    pub bcc: String,
+    pub subject: String,
+    pub body: String,
+    pub signature_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SendRequest {
+    pub draft: DraftInput,
+    /// Existing shared draft being sent (deleted on send).
+    pub draft_id: Option<String>,
+    pub archive: bool,
+    /// Latest message id the sender saw; used to warn about colleagues' replies.
+    pub seen_latest: Option<String>,
+    /// Send even though a colleague replied meanwhile.
+    pub force: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SendAccepted {
+    pub pending_id: String,
+    pub send_at: Millis,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SendConflict {
+    pub message: String,
+    pub by: Person,
+    pub at: Millis,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UndoSendResult {
+    pub draft: DraftInfo,
+}
+
+// ---------------------------------------------------------------------------
+// Signatures
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Signature {
+    pub id: String,
+    pub inbox_id: String,
+    pub name: String,
+    pub body: String,
+    pub updated_by: Option<String>,
+    pub updated_at: Millis,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignatureList {
+    pub signatures: Vec<Signature>,
+    pub my_default: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignatureInput {
+    pub name: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SignatureChoice {
+    pub signature_id: Option<String>,
+}
+
+// ---------------------------------------------------------------------------
+// Labels
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LabelInput {
+    pub name: String,
+    pub color: i32,
+}
+
+// ---------------------------------------------------------------------------
+// Admin
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Member {
+    pub person: Option<Person>,
+    pub email: String,
+    pub role: Role,
+    /// True while the invite has not been accepted by a first login.
+    pub pending: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminInbox {
+    pub id: String,
+    pub slug: String,
+    pub address: String,
+    pub display_name: String,
+    pub domain: String,
+    pub aliases: Vec<String>,
+    pub autolabel_mode: String,
+    pub members: Vec<Member>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CreateInboxRequest {
+    pub local_part: String,
+    pub domain: String,
+    pub display_name: String,
+    pub signature_name: String,
+    pub signature_body: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InviteRequest {
+    pub emails: Vec<String>,
+    pub role: Role,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RoleChange {
+    pub email: String,
+    pub role: Option<Role>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AliasRequest {
+    pub address: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InboxSettingsRequest {
+    pub display_name: String,
+    /// "existing" (default) or "create".
+    pub autolabel_mode: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminOverview {
+    pub inboxes: Vec<AdminInbox>,
+    pub users: Vec<Person>,
+    pub domains: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub at: Millis,
+    pub actor: Option<String>,
+    pub inbox: Option<String>,
+    pub action: String,
+    pub thread_id: Option<String>,
+    pub detail: Option<String>,
+    pub via: String,
+}
+
+// ---------------------------------------------------------------------------
+// Sync and live events
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SyncResponse {
+    /// True when the token is too old; the client must do a fresh first load.
+    pub reset: bool,
+    pub token: String,
+    pub changed: Vec<ChangedThreads>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChangedThreads {
+    pub inbox_id: String,
+    pub thread_ids: Vec<String>,
+}
+
+/// Sent by clients over the WebSocket every 10 seconds (and on change).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMsg {
+    Presence {
+        inbox_id: String,
+        thread_id: Option<String>,
+        activity: Option<Activity>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMsg {
+    Hello { token: String },
+    ThreadsChanged { inbox_id: String, thread_ids: Vec<String>, new_threads: Vec<String> },
+    ReadChanged { inbox_id: String, thread_ids: Vec<String> },
+    Presence { inbox_id: String, thread_id: String, entries: Vec<PresenceEntry> },
+    DraftChanged { inbox_id: String, thread_id: Option<String>, draft_id: String },
+    DraftTakenOver { draft_id: String, by: Person },
+    SendStatus { pending_id: String, status: String },
+    MembershipChanged,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ApiError {
+    pub error: String,
+    pub message: String,
+}

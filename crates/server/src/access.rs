@@ -1,0 +1,199 @@
+//! Inbox lookup and the single permission check every path goes through.
+
+use crate::auth::CurrentUser;
+use crate::error::{ApiResult, AppError};
+use poposta_api_types::{Person, Role};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use std::sync::OnceLock;
+use uuid::Uuid;
+
+#[derive(sqlx::FromRow, Clone, Debug)]
+pub struct InboxRow {
+    pub id: Uuid,
+    pub slug: String,
+    pub address: String,
+    pub display_name: String,
+    pub domain: String,
+    pub stalwart_principal_id: String,
+    pub stalwart_account_id: Option<String>,
+    pub autolabel_mode: String,
+    pub label_cap: i32,
+}
+
+impl InboxRow {
+    pub fn account(&self) -> ApiResult<&str> {
+        self.stalwart_account_id
+            .as_deref()
+            .ok_or_else(|| AppError::Conflict("This inbox is still being provisioned".into()))
+    }
+    pub fn mark(&self) -> String {
+        poposta_core::display::initials(&self.display_name)
+    }
+}
+
+const INBOX_COLS: &str =
+    "id, slug, address, display_name, domain, stalwart_principal_id, stalwart_account_id, autolabel_mode, label_cap";
+
+pub async fn inbox(db: &PgPool, reference: &str) -> ApiResult<InboxRow> {
+    let row = if let Ok(id) = Uuid::parse_str(reference) {
+        sqlx::query_as::<_, InboxRow>(&format!("SELECT {INBOX_COLS} FROM inboxes WHERE id = $1"))
+            .bind(id)
+            .fetch_optional(db)
+            .await?
+    } else {
+        sqlx::query_as::<_, InboxRow>(&format!("SELECT {INBOX_COLS} FROM inboxes WHERE slug = $1 OR address = $1"))
+            .bind(reference.to_lowercase())
+            .fetch_optional(db)
+            .await?
+    };
+    row.ok_or_else(|| AppError::NotFound("Inbox not found".into()))
+}
+
+pub async fn all_inboxes(db: &PgPool) -> ApiResult<Vec<InboxRow>> {
+    Ok(sqlx::query_as::<_, InboxRow>(&format!("SELECT {INBOX_COLS} FROM inboxes ORDER BY display_name"))
+        .fetch_all(db)
+        .await?)
+}
+
+pub async fn role_in(db: &PgPool, user: Uuid, inbox: Uuid) -> ApiResult<Option<Role>> {
+    let r: Option<(String,)> = sqlx::query_as("SELECT role FROM memberships WHERE principal_id = $1 AND inbox_id = $2")
+        .bind(user)
+        .bind(inbox)
+        .fetch_optional(db)
+        .await?;
+    Ok(r.and_then(|(r,)| Role::parse(&r)))
+}
+
+/// Resolves the inbox and checks the user's role is at least `min`.
+pub async fn require(db: &PgPool, user: &CurrentUser, inbox_ref: &str, min: Role) -> ApiResult<(InboxRow, Role)> {
+    let inbox = inbox(db, inbox_ref).await?;
+    let role = role_in(db, user.id, inbox.id)
+        .await?
+        .ok_or_else(|| AppError::Forbidden("You are not a member of this inbox".into()))?;
+    if role < min {
+        return Err(AppError::Forbidden(format!("{} role required", min.label())));
+    }
+    Ok((inbox, role))
+}
+
+/// Inboxes the user belongs to, with roles.
+pub async fn my_inboxes(db: &PgPool, user: Uuid) -> ApiResult<Vec<(InboxRow, Role)>> {
+    let rows: Vec<(Uuid, String)> = sqlx::query_as("SELECT inbox_id, role FROM memberships WHERE principal_id = $1")
+        .bind(user)
+        .fetch_all(db)
+        .await?;
+    let mut out = Vec::new();
+    for inbox in all_inboxes(db).await? {
+        if let Some((_, r)) = rows.iter().find(|(id, _)| *id == inbox.id) {
+            if let Some(role) = Role::parse(r) {
+                out.push((inbox, role));
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub async fn aliases(db: &PgPool, inbox: Uuid) -> ApiResult<Vec<String>> {
+    let rows: Vec<(String,)> = sqlx::query_as("SELECT address FROM inbox_aliases WHERE inbox_id = $1 ORDER BY address")
+        .bind(inbox)
+        .fetch_all(db)
+        .await?;
+    Ok(rows.into_iter().map(|(a,)| a).collect())
+}
+
+/// The inbox address followed by its aliases.
+pub async fn own_addresses(db: &PgPool, inbox: &InboxRow) -> ApiResult<Vec<String>> {
+    let mut v = vec![inbox.address.clone()];
+    v.extend(aliases(db, inbox.id).await?);
+    Ok(v)
+}
+
+/// Mailbox ids of the special-use mailboxes in an inbox's Stalwart account.
+#[derive(Clone, Debug, Default)]
+pub struct Boxes {
+    pub inbox: String,
+    pub archive: String,
+    pub sent: String,
+    pub drafts: String,
+    pub trash: String,
+    pub junk: String,
+}
+
+impl Boxes {
+    pub fn is_system(&self, id: &str) -> bool {
+        [&self.inbox, &self.archive, &self.sent, &self.drafts, &self.trash, &self.junk].iter().any(|b| b.as_str() == id)
+    }
+}
+
+pub async fn boxes(db: &PgPool, inbox: Uuid) -> ApiResult<Boxes> {
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as("SELECT mailbox_id, role FROM mailboxes WHERE inbox_id = $1")
+        .bind(inbox)
+        .fetch_all(db)
+        .await?;
+    let mut b = Boxes::default();
+    for (id, role) in rows {
+        match role.as_deref() {
+            Some("inbox") => b.inbox = id,
+            Some("archive") => b.archive = id,
+            Some("sent") => b.sent = id,
+            Some("drafts") => b.drafts = id,
+            Some("trash") => b.trash = id,
+            Some("junk") => b.junk = id,
+            _ => {}
+        }
+    }
+    if b.inbox.is_empty() || b.archive.is_empty() || b.sent.is_empty() || b.drafts.is_empty() {
+        return Err(AppError::Conflict("This inbox is still being provisioned".into()));
+    }
+    Ok(b)
+}
+
+pub fn person(id: Uuid, name: &str, email: &str) -> Person {
+    Person {
+        id: id.to_string(),
+        name: name.to_string(),
+        email: email.to_string(),
+        initials: poposta_core::display::initials(if name.is_empty() { email } else { name }),
+        color: poposta_core::display::avatar_color(email).to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Signed URLs. Mail HTML is shown in a sandboxed iframe with an opaque origin,
+// so its image requests carry no session cookie; they carry a signature.
+// ---------------------------------------------------------------------------
+
+fn secret() -> &'static [u8; 32] {
+    static S: OnceLock<[u8; 32]> = OnceLock::new();
+    S.get_or_init(|| {
+        if let Ok(v) = std::env::var("POPOSTA_URL_SECRET") {
+            let d = Sha256::digest(v.as_bytes());
+            let mut out = [0u8; 32];
+            out.copy_from_slice(&d);
+            out
+        } else {
+            use rand::RngCore;
+            let mut out = [0u8; 32];
+            rand::thread_rng().fill_bytes(&mut out);
+            out
+        }
+    })
+}
+
+pub fn sign(data: &str, expires: i64) -> String {
+    let mut h = Sha256::new();
+    h.update(secret());
+    h.update(data.as_bytes());
+    h.update(expires.to_be_bytes());
+    h.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn verify(data: &str, expires: i64, sig: &str) -> bool {
+    expires > chrono::Utc::now().timestamp() && sign(data, expires) == sig
+}
+
+pub fn signed_query(data: &str) -> String {
+    let exp = chrono::Utc::now().timestamp() + 6 * 3600;
+    format!("exp={exp}&sig={}", sign(data, exp))
+}
