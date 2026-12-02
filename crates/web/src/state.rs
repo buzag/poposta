@@ -60,6 +60,9 @@ pub struct ComposeInit {
     pub draft_id: Option<String>,
     pub seen_latest: Option<String>,
     pub read_only_editor: Option<Person>,
+    pub attachments: Vec<OutgoingAttachment>,
+    /// Quoted original appended under the signature (replies and forwards).
+    pub quote: Option<String>,
 }
 
 impl ComposeInit {
@@ -78,6 +81,8 @@ impl ComposeInit {
             draft_id: Some(d.id.clone()),
             seen_latest: None,
             read_only_editor: None,
+            attachments: d.attachments.clone(),
+            quote: None,
         }
     }
 }
@@ -103,6 +108,10 @@ pub struct Ctx {
     /// The list the user came from (for Back) and its thread order (for prev/next).
     pub last_list: RwSignal<Option<String>>,
     pub thread_order: RwSignal<Vec<(String, String)>>,
+    /// "system" | "light" | "dark"
+    pub theme: RwSignal<String>,
+    /// "side" (rail) | "top" (horizontal tab bar)
+    pub nav_mode: RwSignal<String>,
 }
 
 impl Ctx {
@@ -124,6 +133,8 @@ impl Ctx {
             sync_token: RwSignal::new(None),
             last_list: RwSignal::new(None),
             thread_order: RwSignal::new(vec![]),
+            theme: RwSignal::new("system".into()),
+            nav_mode: RwSignal::new("side".into()),
         }
     }
 
@@ -160,6 +171,16 @@ impl Ctx {
             m.as_ref()
                 .and_then(|m| m.inboxes.iter().find(|i| i.id == id_or_slug || i.slug == id_or_slug).cloned())
         })
+    }
+
+    /// Theme / menu mode: saved in localStorage and mirrored on <html> as
+    /// data-theme / data-nav (an inline script applies them before paint).
+    pub fn set_pref(&self, key: &str, value: &str) {
+        match key {
+            "theme" => self.theme.set(value.to_string()),
+            _ => self.nav_mode.set(value.to_string()),
+        }
+        crate::util::set_pref(key, value);
     }
 
     pub fn me_id(&self) -> String {

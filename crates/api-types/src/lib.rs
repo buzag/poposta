@@ -89,6 +89,8 @@ pub struct InboxInfo {
     pub aliases: Vec<String>,
     pub display_name: String,
     pub mark: String,
+    /// Square mailbox icon as a data URL, if an admin set one.
+    pub icon: Option<String>,
     pub role: Role,
     pub counts: FolderCounts,
     pub labels: Vec<LabelInfo>,
@@ -278,6 +280,16 @@ pub struct DraftInfo {
     pub updated_at: Millis,
     /// The email id this draft replies to.
     pub in_reply_to: Option<String>,
+    pub attachments: Vec<OutgoingAttachment>,
+}
+
+/// A file uploaded for an outgoing message (a blob in the inbox's account).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OutgoingAttachment {
+    pub blob_id: String,
+    pub name: String,
+    pub mime_type: String,
+    pub size: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -363,8 +375,11 @@ pub struct DraftInput {
     pub cc: String,
     pub bcc: String,
     pub subject: String,
+    /// Rich-text body (HTML); sanitised on the server.
     pub body: String,
     pub signature_id: Option<String>,
+    #[serde(default)]
+    pub attachments: Vec<OutgoingAttachment>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -461,6 +476,38 @@ pub struct AdminInbox {
     pub aliases: Vec<String>,
     pub autolabel_mode: String,
     pub members: Vec<Member>,
+    pub icon: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct IconRequest {
+    /// PNG/JPEG/WebP data URL (the client crops and resizes it), or None to remove.
+    pub data_url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DomainInfo {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub sub_addressing: bool,
+    /// DNS records to publish (zone-file lines from Stalwart).
+    pub dns_zone: String,
+    /// Mailboxes and aliases using this domain.
+    pub addresses: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DomainRequest {
+    pub name: String,
+}
+
+/// Invite a person to one or more mailboxes at once.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AdminInviteRequest {
+    pub email: String,
+    pub inbox_ids: Vec<String>,
+    pub role: Role,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -596,4 +643,7 @@ pub struct SystemInfo {
     pub inboxes: i64,
     pub messages: i64,
     pub pending_invites: i64,
+    pub oidc_client_id: String,
+    pub oidc_redirect_uri: String,
+    pub oidc_scopes: String,
 }

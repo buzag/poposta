@@ -37,6 +37,25 @@ pub fn icon(name: &str) -> String {
         "users" => r#"<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.5 3.3-5.5 6.5-5.5s5.7 2 6.5 5.5M16 4.5a3.5 3.5 0 0 1 0 7M18 14.8c1.8.7 3 2.5 3.5 5.2"/>"#,
         "server" => r#"<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01"/>"#,
         "list" => r#"<path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/>"#,
+        "bold" => r#"<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z"/>"#,
+        "italic" => r#"<path d="M10 5h8M6 19h8M14 5l-4 14"/>"#,
+        "underline" => r#"<path d="M7 4v7a5 5 0 0 0 10 0V4M5 20h14"/>"#,
+        "strike" => r#"<path d="M5 12h14M16 7a4 3 0 0 0-8 0c0 4 8 3 8 7a4 3 0 0 1-8 0"/>"#,
+        "ul" => r#"<path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/>"#,
+        "ol" => r#"<path d="M10 6h10M10 12h10M10 18h10M4 5l1.5-1V9M3.5 14.5a1.5 1.5 0 1 1 2.5 1L3.5 19H6"/>"#,
+        "quote" => r#"<path d="M5 17c0-4 1-8 5-10M14 17c0-4 1-8 5-10M5 17h4v-4H5zM14 17h4v-4h-4z"/>"#,
+        "link" => r#"<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>"#,
+        "clear" => r#"<path d="M6 5h12M12 5l-3 14M4 20l16-16"/>"#,
+        "expand" => r#"<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>"#,
+        "shrink" => r#"<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>"#,
+        "sun" => r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>"#,
+        "moon" => r#"<path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/>"#,
+        "monitor" => r#"<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>"#,
+        "sidebar" => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>"#,
+        "tabs" => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 4v5"/>"#,
+        "globe" => r#"<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/>"#,
+        "help" => r#"<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.7M12 17h.01"/>"#,
+        "image" => r#"<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>"#,
         "eye" => r#"<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>"#,
         _ => r#"<circle cx="12" cy="12" r="2"/>"#,
     };
@@ -263,4 +282,39 @@ pub fn presence_text(entries: &[poposta_api_types::PresenceEntry]) -> Option<Str
         n => format!("{}, {} and {} others", replying[0], replying[1], n - 2),
     };
     Some(format!("{names} {} replying", if replying.len() == 1 { "is" } else { "are" }))
+}
+
+/// Saves a UI preference and applies it to <html data-…> right away.
+pub fn set_pref(key: &str, value: &str) {
+    #[cfg(feature = "hydrate")]
+    {
+        if let Some(w) = web_sys::window() {
+            if let Ok(Some(st)) = w.local_storage() {
+                let _ = st.set_item(&format!("poposta-{key}"), value);
+            }
+            if let Some(el) = w.document().and_then(|d| d.document_element()) {
+                let attr = if key == "theme" { "data-theme" } else { "data-nav" };
+                let _ = el.set_attribute(attr, value);
+            }
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = (key, value);
+}
+
+pub fn get_pref(key: &str) -> Option<String> {
+    #[cfg(feature = "hydrate")]
+    {
+        web_sys::window()?.local_storage().ok()??.get_item(&format!("poposta-{key}")).ok()?
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = key;
+        None
+    }
+}
+
+/// Plain text (signature templates) to simple HTML.
+pub fn text_html(text: &str) -> String {
+    poposta_core::display::escape_html(text).replace('\n', "<br>")
 }

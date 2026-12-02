@@ -94,6 +94,7 @@ pub async fn me(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<
             aliases: access::aliases(&s.db, inbox.id).await?,
             display_name: inbox.display_name.clone(),
             mark: inbox.mark(),
+            icon: inbox.icon.clone(),
             role,
             counts: folder_counts(&s.db, user.id, inbox.id).await?,
             labels: labels_for(&s.db, user.id, inbox.id).await?,

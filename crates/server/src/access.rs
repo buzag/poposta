@@ -19,6 +19,7 @@ pub struct InboxRow {
     pub stalwart_account_id: Option<String>,
     pub autolabel_mode: String,
     pub label_cap: i32,
+    pub icon: Option<String>,
 }
 
 impl InboxRow {
@@ -33,7 +34,7 @@ impl InboxRow {
 }
 
 const INBOX_COLS: &str =
-    "id, slug, address, display_name, domain, stalwart_principal_id, stalwart_account_id, autolabel_mode, label_cap";
+    "id, slug, address, display_name, domain, stalwart_principal_id, stalwart_account_id, autolabel_mode, label_cap, icon";
 
 pub async fn inbox(db: &PgPool, reference: &str) -> ApiResult<InboxRow> {
     let row = if let Ok(id) = Uuid::parse_str(reference) {

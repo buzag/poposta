@@ -1,0 +1,79 @@
+//! Small shared UI pieces.
+
+use leptos::prelude::*;
+
+/// A mailbox's icon (admin-uploaded image) or its initials.
+#[component]
+pub fn MailboxMark(#[prop(into)] mark: String, #[prop(into)] icon: Option<String>, #[prop(optional)] big: bool) -> impl IntoView {
+    let class = if big { "workspace-mark big" } else { "workspace-mark" };
+    match icon {
+        Some(src) => view! { <img class=format!("{class} img") src=src alt=""/> }.into_any(),
+        None => view! { <span class=class>{mark}</span> }.into_any(),
+    }
+}
+
+/// Reads the first image from a file input, crops it to a centred square and
+/// scales it to 128×128, returning a PNG data URL. Ok(None) if nothing picked.
+pub async fn crop_icon_from_input(ev: &leptos::ev::Event) -> Result<Option<String>, String> {
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::JsCast;
+        let input = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+            .ok_or("No file input")?;
+        let Some(file) = input.files().and_then(|f| f.get(0)) else { return Ok(None) };
+        input.set_value("");
+        if !file.type_().starts_with("image/") {
+            return Err("Pick an image file".into());
+        }
+        let url = web_sys::Url::create_object_url_with_blob(&file).map_err(|_| "Cannot read the file")?;
+        let img = web_sys::HtmlImageElement::new().map_err(|_| "Cannot read the image")?;
+        let loaded = js_sys::Promise::new(&mut |resolve, reject| {
+            img.set_onload(Some(&resolve));
+            img.set_onerror(Some(&reject));
+        });
+        img.set_src(&url);
+        let res = wasm_bindgen_futures::JsFuture::from(loaded).await;
+        let _ = web_sys::Url::revoke_object_url(&url);
+        res.map_err(|_| "That image could not be opened")?;
+        let (w, h) = (img.natural_width() as f64, img.natural_height() as f64);
+        let side = w.min(h);
+        let doc = web_sys::window().and_then(|w| w.document()).ok_or("No document")?;
+        let canvas = doc
+            .create_element("canvas")
+            .ok()
+            .and_then(|c| c.dyn_into::<web_sys::HtmlCanvasElement>().ok())
+            .ok_or("No canvas")?;
+        canvas.set_width(128);
+        canvas.set_height(128);
+        let g = canvas
+            .get_context("2d")
+            .ok()
+            .flatten()
+            .and_then(|c| c.dyn_into::<web_sys::CanvasRenderingContext2d>().ok())
+            .ok_or("No 2D context")?;
+        g.set_image_smoothing_enabled(true);
+        g.draw_image_with_html_image_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+            &img, (w - side) / 2.0, (h - side) / 2.0, side, side, 0.0, 0.0, 128.0, 128.0,
+        )
+        .map_err(|_| "Could not resize the image")?;
+        canvas.to_data_url_with_type("image/png").map(Some).map_err(|_| "Could not encode the image".into())
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = ev;
+        Ok(None)
+    }
+}
+
+pub fn copy_text(text: &str) {
+    #[cfg(feature = "hydrate")]
+    {
+        if let Some(w) = web_sys::window() {
+            let _ = w.navigator().clipboard().write_text(text);
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = text;
+}

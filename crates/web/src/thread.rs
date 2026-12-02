@@ -11,7 +11,7 @@ use poposta_api_types::*;
 
 fn frame_doc(html: &str) -> String {
     format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src 'self'"><base target="_blank"><style>html,body{{margin:0;padding:0;background:transparent}}body{{font:14px/1.55 Inter,-apple-system,"Segoe UI",sans-serif;color:#24242a;overflow-wrap:anywhere}}img{{max-width:100%;height:auto}}a{{color:#5746a3}}blockquote{{margin:0 0 0 .8ex;border-left:2px solid #ddd;padding-left:1ex;color:#555}}table{{max-width:100%}}</style></head><body>{html}</body></html>"#
+        r#"<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src 'self'"><base target="_blank"><style>html,body{{margin:0;padding:0;background:transparent}}body{{font:14px/1.55 Inter,-apple-system,"Segoe UI",sans-serif;color:#24242a;overflow-wrap:anywhere;padding:12px 14px}}img{{max-width:100%;height:auto}}a{{color:#5746a3}}blockquote{{margin:0 0 0 .8ex;border-left:2px solid #ddd;padding-left:1ex;color:#555}}table{{max-width:100%}}</style></head><body>{html}</body></html>"#
     )
 }
 
@@ -174,9 +174,17 @@ pub fn ThreadPage() -> impl IntoView {
             cc: r.cc.join(", "),
             subject: r.subject.clone(),
             seen_latest: d.messages.last().map(|m| m.id.clone()),
+            quote: d.messages.last().map(|m| {
+                format!(
+                    "<div class=\"quote\">On {}, {} wrote:<blockquote>{}</blockquote></div>",
+                    poposta_core::display::escape_html(&util::full_time(m.received_at)),
+                    poposta_core::display::escape_html(&format!("{} <{}>", m.from.display(), m.from.email)),
+                    util::text_html(m.text.trim())
+                )
+            }),
             ..Default::default()
         }));
-        util::after(50, || util::focus("compose-body"));
+        util::after(80, || util::focus("compose-body"));
     };
     let forward = move || {
         let Some(d) = detail.get_untracked() else { return };
@@ -185,9 +193,11 @@ pub fn ThreadPage() -> impl IntoView {
         }
         let Some(m) = d.messages.last().cloned() else { return };
         let to: Vec<String> = m.to.iter().map(|a| a.email.clone()).collect();
-        let body = format!(
-            "\n\n---------- Forwarded message ---------\nFrom: {} <{}>\nDate: {}\nSubject: {}\nTo: {}\n\n{}",
-            m.from.display(), m.from.email, util::full_time(m.received_at), m.subject, to.join(", "), m.text
+        let e = poposta_core::display::escape_html;
+        let quote = format!(
+            "<div class=\"quote\">---------- Forwarded message ---------<br>From: {} &lt;{}&gt;<br>Date: {}<br>Subject: {}<br>To: {}<br><br>{}</div>",
+            e(&m.from.display()), e(&m.from.email), e(&util::full_time(m.received_at)), e(&m.subject), e(&to.join(", ")),
+            util::text_html(m.text.trim())
         );
         composer.set(Some(ComposeInit {
             inbox_id: d.inbox_id.clone(),
@@ -195,7 +205,7 @@ pub fn ThreadPage() -> impl IntoView {
             in_reply_to: Some(m.id.clone()),
             from: d.reply_all.from_address.clone(),
             subject: poposta_core::display::forward_subject(&m.subject),
-            body,
+            quote: Some(quote),
             seen_latest: Some(m.id.clone()),
             ..Default::default()
         }));
@@ -472,7 +482,10 @@ pub fn ThreadPage() -> impl IntoView {
                                             }>"Take over"</button>
                                         })}
                                     </div>
-                                    <p class="thread-text">{if dr.body.trim().is_empty() { "…".to_string() } else { dr.body.clone() }}</p>
+                                    <div class="draft-body" inner_html=if dr.body.trim().is_empty() { "…".to_string() } else { dr.body.clone() }></div>
+                                    {(!dr.attachments.is_empty()).then(|| view! {
+                                        <small class="muted">{format!("📎 {}", dr.attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>().join(", "))}</small>
+                                    })}
                                 </div>
                             }
                         }).collect_view()}

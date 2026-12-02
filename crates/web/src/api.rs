@@ -83,6 +83,16 @@ mod imp {
     pub async fn delete<T: DeserializeOwned>(path: &str) -> ApiResult<T> {
         finish(Request::delete(&format!("{BASE}{path}")).send().await).await
     }
+    /// Uploads a file as the raw request body (name in X-Filename).
+    pub async fn upload_file<T: DeserializeOwned>(path: &str, file: web_sys::File) -> ApiResult<T> {
+        let mime = if file.type_().is_empty() { "application/octet-stream".to_string() } else { file.type_() };
+        let req = Request::post(&format!("{BASE}{path}"))
+            .header("content-type", &mime)
+            .header("x-filename", &enc(&file.name()))
+            .body(wasm_bindgen::JsValue::from(file))
+            .map_err(|e| ApiErr { status: 0, message: e.to_string(), body: None })?;
+        finish(req.send().await).await
+    }
 }
 
 #[cfg(not(feature = "hydrate"))]
@@ -103,3 +113,5 @@ mod imp {
 }
 
 pub use imp::{delete, get, post, put};
+#[cfg(feature = "hydrate")]
+pub use imp::upload_file;

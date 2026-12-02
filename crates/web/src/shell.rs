@@ -6,6 +6,7 @@ use crate::dialogs::Dialogs;
 use crate::state::{ctx, label_style, ComposeInit, Dialog};
 #[cfg(feature = "hydrate")]
 use crate::state::Cmd;
+use crate::ui::MailboxMark;
 use crate::util::{self, icon};
 use leptos::prelude::*;
 use leptos_meta::Title;
@@ -27,6 +28,16 @@ pub fn MailShell() -> impl IntoView {
     });
 
     install_shortcuts(slug);
+    // Pick up saved theme / menu mode (the <html> attributes are already set
+    // by the inline script in the page head).
+    Effect::new(move |_| {
+        if let Some(t) = util::get_pref("theme") {
+            ctx.theme.set(t);
+        }
+        if let Some(n) = util::get_pref("nav") {
+            ctx.nav_mode.set(n);
+        }
+    });
 
     let title = move || {
         let me = ctx.me.get();
@@ -48,6 +59,7 @@ pub fn MailShell() -> impl IntoView {
             <Sidebar slug current/>
             <main>
                 <Topbar slug current menu_open/>
+                <TabBar slug current/>
                 <Outlet/>
             </main>
         </div>
@@ -57,12 +69,10 @@ pub fn MailShell() -> impl IntoView {
     }
 }
 
+/// Compose in the current mailbox (or the first one you can send from).
 #[component]
-fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoView {
+fn ComposeButton(current: Memo<Option<InboxInfo>>, #[prop(optional)] compact: bool) -> impl IntoView {
     let ctx = ctx();
-    let pathname = use_location().pathname;
-    let path = move || pathname.get();
-
     let compose = move |_| {
         let me = ctx.me.get_untracked();
         let Some(me) = me else { return };
@@ -76,7 +86,18 @@ fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoVie
             None => ctx.toast("You can read these inboxes but not send from them", None),
         }
     };
+    view! {
+        <button class=if compact { "primary compose compact" } else { "primary compose" } on:click=compose>
+            <i inner_html=icon("pen")></i>"Compose"
+        </button>
+    }
+}
 
+/// Inbox, Starred, … with personal counts. Shared by the rail and the tab bar.
+#[component]
+fn FolderLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoView {
+    let ctx = ctx();
+    let pathname = use_location().pathname;
     let folder_count = move |f: Folder| -> i64 {
         let counts = |i: &InboxInfo| match f {
             Folder::Inbox => i.counts.inbox_unread,
@@ -90,40 +111,66 @@ fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoVie
             None => ctx.me.with(|m| m.as_ref().map(|m| m.inboxes.iter().map(counts).sum()).unwrap_or(0)),
         }
     };
+    Folder::RAIL
+        .into_iter()
+        .map(|f| {
+            let href = move || format!("/i/{}/{}", slug.get(), f.as_str());
+            let active = move || {
+                let p = pathname.get();
+                p == href() || (f == Folder::Inbox && p == format!("/i/{}", slug.get()))
+            };
+            let glyph = match f {
+                Folder::Inbox => "inbox",
+                Folder::Starred => "star",
+                Folder::Assigned => "assign",
+                Folder::Sent => "send",
+                Folder::Drafts => "draft",
+                Folder::All => "archive",
+                Folder::Spam => "spam",
+                Folder::Trash => "trash",
+            };
+            view! {
+                <A href=href attr:class=move || if active() { "nav-button active" } else { "nav-button" }>
+                    <i inner_html=icon(glyph)></i>
+                    <span>{f.label()}</span>
+                    {move || {
+                        let n = folder_count(f);
+                        (n > 0).then(|| view! { <span class="count">{n}</span> })
+                    }}
+                </A>
+            }
+        })
+        .collect_view()
+}
 
+#[component]
+fn LabelLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoView {
+    let pathname = use_location().pathname;
+    view! {
+        <For each=move || current.get().map(|c| c.labels).unwrap_or_default() key=|l| (l.id.clone(), l.name.clone(), l.unread, l.color) let:label>
+            {
+                let href = format!("/i/{}/label/{}", slug.get_untracked(), label.id);
+                let href2 = href.clone();
+                view! {
+                    <A href=href attr:class=move || if pathname.get() == href2 { "nav-button active" } else { "nav-button" } attr:style=label_style(label.color)>
+                        <i class="label-icon" inner_html=icon("tag")></i>
+                        <span class="label-name">{label.name.clone()}</span>
+                        {(label.unread > 0).then(|| view! { <span class="count">{label.unread}</span> })}
+                    </A>
+                }
+            }
+        </For>
+    }
+}
+
+#[component]
+fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoView {
+    let ctx = ctx();
     view! {
         <aside class="sidebar" aria-label="Mailboxes">
             <div class="brand"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span></div>
-            <button class="primary compose" on:click=compose><i inner_html=icon("pen")></i>"Compose"</button>
-            <nav>
-                {Folder::RAIL.into_iter().map(|f| {
-                    let href = move || format!("/i/{}/{}", slug.get(), f.as_str());
-                    let active = move || {
-                        let p = path();
-                        p == href() || (f == Folder::Inbox && p == format!("/i/{}", slug.get()))
-                    };
-                    let glyph = match f {
-                        Folder::Inbox => "inbox",
-                        Folder::Starred => "star",
-                        Folder::Assigned => "assign",
-                        Folder::Sent => "send",
-                        Folder::Drafts => "draft",
-                        Folder::All => "archive",
-                        Folder::Spam => "spam",
-                        Folder::Trash => "trash",
-                    };
-                    view! {
-                        <A href=href attr:class=move || if active() { "nav-button active" } else { "nav-button" }>
-                            <i inner_html=icon(glyph)></i>
-                            <span>{f.label()}</span>
-                            {move || {
-                                let n = folder_count(f);
-                                (n > 0).then(|| view! { <span class="count">{n}</span> })
-                            }}
-                        </A>
-                    }
-                }).collect_view()}
-            </nav>
+            <ComposeButton current/>
+            <nav><FolderLinks slug current/></nav>
             <Show when=move || current.get().is_some()>
                 <div class="label-heading">
                     <span class="section-label">"LABELS"</span>
@@ -134,23 +181,26 @@ fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoVie
                         </button>
                     </Show>
                 </div>
-                <nav id="labels">
-                    <For each=move || current.get().map(|c| c.labels).unwrap_or_default() key=|l| (l.id.clone(), l.name.clone(), l.unread, l.color) let:label>
-                        {
-                            let href = format!("/i/{}/label/{}", slug.get_untracked(), label.id);
-                            let href2 = href.clone();
-                            view! {
-                                <A href=href attr:class=move || if path() == href2 { "nav-button active" } else { "nav-button" } attr:style=label_style(label.color)>
-                                    <i class="label-icon" inner_html=icon("tag")></i>
-                                    <span class="label-name">{label.name.clone()}</span>
-                                    {(label.unread > 0).then(|| view! { <span class="count">{label.unread}</span> })}
-                                </A>
-                            }
-                        }
-                    </For>
-                </nav>
+                <nav id="labels"><LabelLinks slug current/></nav>
             </Show>
         </aside>
+    }
+}
+
+/// The same menu as a horizontal, scrollable tab bar (menu mode "top").
+#[component]
+fn TabBar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoView {
+    view! {
+        <nav class="tabbar" aria-label="Folders and labels">
+            <ComposeButton current compact=true/>
+            <div class="tabs-scroll">
+                <FolderLinks slug current/>
+                <Show when=move || current.get().map(|c| !c.labels.is_empty()).unwrap_or(false)>
+                    <span class="tab-sep"></span>
+                    <LabelLinks slug current/>
+                </Show>
+            </div>
+        </nav>
     }
 }
 
@@ -205,6 +255,7 @@ fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSig
     };
     view! {
         <header class="topbar">
+            <div class="brand top-brand"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span></div>
             <button class="icon mobile-menu" aria-label="Menu" on:click=move |_| menu_open.update(|m| *m = !*m)><i inner_html=icon("menu")></i></button>
             <form class="search" role="search" on:submit=submit>
                 <i inner_html=icon("search")></i>
@@ -253,7 +304,10 @@ fn AccountMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
         <div class="account">
             <button class="account-button" aria-haspopup="menu" aria-expanded=move || open.get().to_string()
                 on:click=move |_| open.update(|o| *o = !*o) title="Switch mailbox and account">
-                <span class="workspace-mark">{move || current.get().map(|c| c.mark).unwrap_or_else(|| "All".into())}</span>
+                {move || match current.get() {
+                    Some(c) => view! { <MailboxMark mark=c.mark icon=c.icon/> }.into_any(),
+                    None => view! { <span class="workspace-mark">"All"</span> }.into_any(),
+                }}
                 <span class="account-copy">
                     <b>{move || current.get().map(|c| c.display_name).unwrap_or_else(|| "All inboxes".into())}</b>
                     <small>{move || ctx.me.with(|m| m.as_ref().map(|m| m.user.name.clone()).unwrap_or_default())}</small>
@@ -273,20 +327,18 @@ fn AccountMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
                                 (n > 0).then(|| n.to_string())
                             }}</span>
                         </A>
-                        <a class="icon" href="/i/all/inbox" target="_blank" rel="external noopener" title="Open in new window" aria-label="Open all inboxes in a new window">
-                            <i inner_html=icon("external")></i>
-                        </a>
                     </div>
                     {move || ctx.me.get().map(|m| {
                         let admin = m.is_admin;
                         m.inboxes.into_iter().map(|i| {
                             let s1 = i.slug.clone();
                             let s2 = i.slug.clone();
+                            let icon_src = i.icon.clone();
                             let can_manage = admin || i.role == Role::Manager;
                             view! {
                                 <div class="menu-row" class:current=move || slug.get() == s1>
                                     <A href=format!("/i/{}/inbox", i.slug) attr:class="menu-main" on:click=move |_| open.set(false)>
-                                        <span class="workspace-mark">{i.mark.clone()}</span>
+                                        <MailboxMark mark=i.mark.clone() icon=icon_src/>
                                         <span class="menu-copy"><b>{i.display_name.clone()}</b><small>{format!("{} · {}", i.address, i.role.label())}</small></span>
                                         <span class="mailbox-current">{(i.counts.inbox_unread > 0).then(|| i.counts.inbox_unread.to_string())}</span>
                                     </A>
@@ -294,9 +346,6 @@ fn AccountMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
                                         let s = s2.clone();
                                         view! { <A href=format!("/admin/mailboxes/{s}") attr:class="menu-link" on:click=move |_| open.set(false)>"Manage"</A> }
                                     })}
-                                    <a class="icon" href=format!("/i/{s2}/inbox") target="_blank" rel="external noopener" title="Open in new window" aria-label="Open in new window">
-                                        <i inner_html=icon("external")></i>
-                                    </a>
                                 </div>
                             }
                         }).collect_view()
@@ -321,6 +370,26 @@ fn AccountMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
                     <button class="menu-item" on:click=move |_| { open.set(false); ctx.dialog.set(Some(Dialog::Settings(current.get_untracked().map(|c| c.id)))); }>
                         <i inner_html=icon("settings")></i>"Settings"
                     </button>
+                    <div class="menu-prefs">
+                        <span>"Theme"</span>
+                        <div class="segmented" role="group" aria-label="Theme">
+                            {[("system", "monitor", "System"), ("light", "sun", "Light"), ("dark", "moon", "Dark")].into_iter().map(|(v, g, l)| view! {
+                                <button class:on=move || ctx.theme.get() == v title=l on:click=move |_| ctx.set_pref("theme", v)>
+                                    <i inner_html=icon(g)></i><span>{l}</span>
+                                </button>
+                            }).collect_view()}
+                        </div>
+                    </div>
+                    <div class="menu-prefs">
+                        <span>"Menu"</span>
+                        <div class="segmented" role="group" aria-label="Menu layout">
+                            {[("side", "sidebar", "Side"), ("top", "tabs", "Top tabs")].into_iter().map(|(v, g, l)| view! {
+                                <button class:on=move || ctx.nav_mode.get() == v title=l on:click=move |_| ctx.set_pref("nav", v)>
+                                    <i inner_html=icon(g)></i><span>{l}</span>
+                                </button>
+                            }).collect_view()}
+                        </div>
+                    </div>
                     <button class="menu-item" on:click=move |_| { open.set(false); ctx.dialog.set(Some(Dialog::Shortcuts)); }>
                         <i inner_html=icon("keyboard")></i>"Keyboard shortcuts"<kbd>"?"</kbd>
                     </button>
@@ -337,10 +406,6 @@ fn ComposeModal() -> impl IntoView {
     view! {
         {move || ctx.compose.get().map(|init| view! {
             <div class="compose-window" role="dialog" aria-label="New message">
-                <header class="dialog-head">
-                    <h2>{if init.draft_id.is_some() { "Draft" } else { "New message" }}</h2>
-                    <button class="icon" aria-label="Close" on:click=move |_| ctx.compose.set(None)><i inner_html=icon("close")></i></button>
-                </header>
                 <Composer init=init.clone() on_close=Callback::new(move |_| ctx.compose.set(None))/>
             </div>
         })}

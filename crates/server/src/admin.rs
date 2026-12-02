@@ -93,6 +93,7 @@ async fn admin_inbox(db: &PgPool, i: &InboxRow) -> ApiResult<AdminInbox> {
         aliases: access::aliases(db, i.id).await?,
         autolabel_mode: i.autolabel_mode.clone(),
         members: members_of(db, i.id).await?,
+        icon: i.icon.clone(),
     })
 }
 
@@ -253,46 +254,148 @@ async fn st_delete(st: &Stalwart, principal: &str) {
     }
 }
 
+/// Adds an existing user as a member, or records an invite that becomes a
+/// membership on that person's first sign-in.
+async fn invite_one(s: &AppState, by: &CurrentUser, inbox: &InboxRow, raw: &str, role: Role) -> ApiResult<()> {
+    let email = raw.trim().to_lowercase();
+    if email.is_empty() {
+        return Ok(());
+    }
+    if !recipients::valid(&email) {
+        return Err(AppError::BadRequest(format!("{email} is not a valid address")));
+    }
+    let existing: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1").bind(&email).fetch_optional(&s.db).await?;
+    match existing {
+        Some((uid,)) => {
+            sqlx::query(
+                "INSERT INTO memberships (principal_id, inbox_id, role) VALUES ($1, $2, $3)
+                 ON CONFLICT (principal_id, inbox_id) DO UPDATE SET role = $3",
+            )
+            .bind(uid)
+            .bind(inbox.id)
+            .bind(role.as_str())
+            .execute(&s.db)
+            .await?;
+            s.hub.to_user(uid, ServerMsg::MembershipChanged).await;
+        }
+        None => {
+            sqlx::query(
+                "INSERT INTO invites (email, inbox_id, role, invited_by, expires_at) VALUES ($1, $2, $3, $4, now() + interval '30 days')
+                 ON CONFLICT (email, inbox_id) DO UPDATE SET role = $3, expires_at = now() + interval '30 days'",
+            )
+            .bind(&email)
+            .bind(inbox.id)
+            .bind(role.as_str())
+            .bind(by.id)
+            .execute(&s.db)
+            .await?;
+        }
+    }
+    audit(&s.db, Some(by.id), Some(inbox.id), "member.invited", None, Some(&format!("{email} as {}", role.as_str())), "web").await
+}
+
 pub async fn invite(State(s): State<AppState>, user: CurrentUser, Path(inbox_ref): Path<String>, Json(req): Json<InviteRequest>) -> ApiResult<Json<AdminInbox>> {
     let inbox = require_manager(&s, &user, &inbox_ref).await?;
     for raw in &req.emails {
-        let email = raw.trim().to_lowercase();
-        if email.is_empty() {
-            continue;
-        }
-        if !recipients::valid(&email) {
-            return Err(AppError::BadRequest(format!("{email} is not a valid address")));
-        }
-        let existing: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1").bind(&email).fetch_optional(&s.db).await?;
-        match existing {
-            Some((uid,)) => {
-                sqlx::query(
-                    "INSERT INTO memberships (principal_id, inbox_id, role) VALUES ($1, $2, $3)
-                     ON CONFLICT (principal_id, inbox_id) DO UPDATE SET role = $3",
-                )
-                .bind(uid)
-                .bind(inbox.id)
-                .bind(req.role.as_str())
-                .execute(&s.db)
-                .await?;
-                s.hub.to_user(uid, ServerMsg::MembershipChanged).await;
-            }
-            None => {
-                sqlx::query(
-                    "INSERT INTO invites (email, inbox_id, role, invited_by, expires_at) VALUES ($1, $2, $3, $4, now() + interval '30 days')
-                     ON CONFLICT (email, inbox_id) DO UPDATE SET role = $3, expires_at = now() + interval '30 days'",
-                )
-                .bind(&email)
-                .bind(inbox.id)
-                .bind(req.role.as_str())
-                .bind(user.id)
-                .execute(&s.db)
-                .await?;
-            }
-        }
-        audit(&s.db, Some(user.id), Some(inbox.id), "member.invited", None, Some(&format!("{email} as {}", req.role.as_str())), "web").await?;
+        invite_one(&s, &user, &inbox, raw, req.role).await?;
     }
     Ok(Json(admin_inbox(&s.db, &inbox).await?))
+}
+
+/// Admin "Invite person": one email, any number of mailboxes.
+pub async fn admin_invite(State(s): State<AppState>, user: CurrentUser, Json(req): Json<AdminInviteRequest>) -> ApiResult<Json<ActionResult>> {
+    require_admin(&user)?;
+    if req.inbox_ids.is_empty() {
+        return Err(AppError::BadRequest("Pick at least one mailbox".into()));
+    }
+    for id in &req.inbox_ids {
+        let inbox = access::inbox(&s.db, id).await?;
+        invite_one(&s, &user, &inbox, &req.email, req.role).await?;
+    }
+    Ok(Json(ActionResult {
+        undo_token: None,
+        message: format!("{} added to {} mailbox{}", req.email.trim(), req.inbox_ids.len(), if req.inbox_ids.len() == 1 { "" } else { "es" }),
+    }))
+}
+
+/// Mailbox icon: a small square image the browser already cropped/resized.
+pub async fn set_icon(State(s): State<AppState>, user: CurrentUser, Path(inbox_ref): Path<String>, Json(req): Json<IconRequest>) -> ApiResult<Json<AdminInbox>> {
+    require_admin(&user)?;
+    let inbox = access::inbox(&s.db, &inbox_ref).await?;
+    if let Some(url) = &req.data_url {
+        let ok_type = ["data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,"].iter().any(|p| url.starts_with(p));
+        if !ok_type || url.len() > 300_000 {
+            return Err(AppError::BadRequest("Use a PNG, JPEG or WebP image".into()));
+        }
+    }
+    sqlx::query("UPDATE inboxes SET icon = $2 WHERE id = $1").bind(inbox.id).bind(&req.data_url).execute(&s.db).await?;
+    audit(&s.db, Some(user.id), Some(inbox.id), "inbox.icon_changed", None, None, "web").await?;
+    let inbox = access::inbox(&s.db, &inbox.id.to_string()).await?;
+    Ok(Json(admin_inbox(&s.db, &inbox).await?))
+}
+
+// ---------------------------------------------------------------------------
+// Domains (Stalwart x:Domain)
+// ---------------------------------------------------------------------------
+
+pub async fn domains(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<Vec<DomainInfo>>> {
+    require_admin(&user)?;
+    let mut addresses: Vec<String> = sqlx::query_as::<_, (String,)>("SELECT address FROM inboxes UNION SELECT address FROM inbox_aliases")
+        .fetch_all(&s.db)
+        .await?
+        .into_iter()
+        .map(|(a,)| a)
+        .collect();
+    addresses.sort();
+    Ok(Json(
+        s.st.domain_details()
+            .await?
+            .into_iter()
+            .map(|d| DomainInfo {
+                addresses: addresses.iter().filter(|a| a.ends_with(&format!("@{}", d.name))).cloned().collect(),
+                id: d.id,
+                name: d.name,
+                enabled: d.enabled,
+                sub_addressing: d.sub_addressing,
+                dns_zone: d.dns_zone,
+            })
+            .collect(),
+    ))
+}
+
+pub async fn add_domain(State(s): State<AppState>, user: CurrentUser, Json(req): Json<DomainRequest>) -> ApiResult<Json<ActionResult>> {
+    require_admin(&user)?;
+    let name = req.name.trim().trim_end_matches('.').to_lowercase();
+    let valid = name.contains('.')
+        && name.len() <= 253
+        && name.split('.').all(|l| !l.is_empty() && l.len() <= 63 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') && !l.starts_with('-'));
+    if !valid {
+        return Err(AppError::BadRequest("Enter a domain name such as example.com".into()));
+    }
+    if s.st.domains().await?.iter().any(|(_, n)| n.eq_ignore_ascii_case(&name)) {
+        return Err(AppError::Conflict("That domain already exists".into()));
+    }
+    s.st.create_domain(&name).await?;
+    audit(&s.db, Some(user.id), None, "domain.added", None, Some(&name), "web").await?;
+    Ok(Json(ActionResult { undo_token: None, message: format!("{name} added. Publish its DNS records next.") }))
+}
+
+pub async fn delete_domain(State(s): State<AppState>, user: CurrentUser, Path(name): Path<String>) -> ApiResult<Json<ActionResult>> {
+    require_admin(&user)?;
+    let name = name.to_lowercase();
+    let (used,): (i64,) = sqlx::query_as(
+        "SELECT count(*) FROM (SELECT address FROM inboxes UNION SELECT address FROM inbox_aliases) a WHERE address LIKE '%@' || $1",
+    )
+    .bind(&name)
+    .fetch_one(&s.db)
+    .await?;
+    if used > 0 {
+        return Err(AppError::Conflict("Remove the mailboxes and aliases on this domain first".into()));
+    }
+    let id = s.st.domain_id(&name).await?;
+    s.st.delete_domain(&id).await?;
+    audit(&s.db, Some(user.id), None, "domain.deleted", None, Some(&name), "web").await?;
+    Ok(Json(ActionResult { undo_token: None, message: format!("{name} removed") }))
 }
 
 pub async fn change_role(State(s): State<AppState>, user: CurrentUser, Path(inbox_ref): Path<String>, Json(req): Json<RoleChange>) -> ApiResult<Json<AdminInbox>> {
@@ -537,5 +640,8 @@ pub async fn system(State(s): State<AppState>, user: CurrentUser) -> ApiResult<J
         inboxes: count("SELECT count(*) FROM inboxes").await?,
         messages: count("SELECT count(*) FROM mail_index WHERE NOT is_draft").await?,
         pending_invites: count("SELECT count(*) FROM invites WHERE expires_at > now()").await?,
+        oidc_client_id: s.cfg.oidc_client_id.clone(),
+        oidc_redirect_uri: format!("{}/auth/callback", s.cfg.public_url),
+        oidc_scopes: "openid email profile offline_access".into(),
     }))
 }

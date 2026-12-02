@@ -15,7 +15,7 @@ use axum::extract::{Path, State};
 use axum::Json;
 use chrono::{DateTime, Utc};
 use poposta_api_types::*;
-use poposta_core::{display, recipients, signature};
+use poposta_core::{display, recipients};
 use poposta_stalwart::{list, s};
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -26,11 +26,11 @@ pub const HOLD_SECONDS: i64 = 6;
 
 type DraftRow = (
     Uuid, Uuid, Option<String>, Option<String>, Uuid, String, String, String, String, String, String, Option<Uuid>,
-    DateTime<Utc>, String, String,
+    DateTime<Utc>, String, String, sqlx::types::Json<Vec<OutgoingAttachment>>,
 );
 
 const DRAFT_SELECT: &str = "SELECT d.id, d.inbox_id, d.thread_id, d.in_reply_to, d.editor_id, d.from_address, d.to_field, d.cc_field,
-    d.bcc_field, d.subject, d.body, d.signature_id, d.updated_at, u.name, u.email FROM drafts d JOIN users u ON u.id = d.editor_id";
+    d.bcc_field, d.subject, d.body, d.signature_id, d.updated_at, u.name, u.email, d.attachments FROM drafts d JOIN users u ON u.id = d.editor_id";
 
 fn to_info(r: DraftRow) -> DraftInfo {
     DraftInfo {
@@ -47,6 +47,7 @@ fn to_info(r: DraftRow) -> DraftInfo {
         body: r.10,
         signature_id: r.11.map(|u| u.to_string()),
         updated_at: r.12.timestamp_millis(),
+        attachments: r.15 .0,
     }
 }
 
@@ -84,8 +85,8 @@ pub async fn create_draft(State(s): State<AppState>, user: CurrentUser, Json(d):
     let from = check_from(&s.db, &inbox, &d.from_address).await?;
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO drafts (id, inbox_id, thread_id, in_reply_to, editor_id, created_by, from_address, to_field, cc_field, bcc_field, subject, body, signature_id)
-         VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11,$12)",
+        "INSERT INTO drafts (id, inbox_id, thread_id, in_reply_to, editor_id, created_by, from_address, to_field, cc_field, bcc_field, subject, body, signature_id, attachments)
+         VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
     )
     .bind(id)
     .bind(inbox.id)
@@ -97,8 +98,9 @@ pub async fn create_draft(State(s): State<AppState>, user: CurrentUser, Json(d):
     .bind(&d.cc)
     .bind(&d.bcc)
     .bind(&d.subject)
-    .bind(&d.body)
+    .bind(crate::html::clean_compose(&d.body))
     .bind(parse_sig(&d.signature_id))
+    .bind(sqlx::types::Json(&d.attachments))
     .execute(&s.db)
     .await?;
     s.hub
@@ -122,7 +124,7 @@ pub async fn save_draft(State(s): State<AppState>, user: CurrentUser, Path(id): 
     let from = check_from(&s.db, &inbox, &d.from_address).await?;
     sqlx::query(
         "UPDATE drafts SET from_address = $2, to_field = $3, cc_field = $4, bcc_field = $5, subject = $6, body = $7,
-         signature_id = $8, stalwart_synced = false, updated_at = now() WHERE id = $1",
+         signature_id = $8, attachments = $9, stalwart_synced = false, updated_at = now() WHERE id = $1",
     )
     .bind(Uuid::parse_str(&id).unwrap_or_default())
     .bind(&from)
@@ -130,8 +132,9 @@ pub async fn save_draft(State(s): State<AppState>, user: CurrentUser, Path(id): 
     .bind(&d.cc)
     .bind(&d.bcc)
     .bind(&d.subject)
-    .bind(&d.body)
+    .bind(crate::html::clean_compose(&d.body))
     .bind(parse_sig(&d.signature_id))
+    .bind(sqlx::types::Json(&d.attachments))
     .execute(&s.db)
     .await?;
     s.hub
@@ -193,21 +196,13 @@ async fn build_email(s: &AppState, user: &CurrentUser, inbox: &InboxRow, d: &Dra
     if for_send && to.is_empty() && cc.is_empty() && bcc.is_empty() {
         return Err(AppError::BadRequest("Add at least one recipient".into()));
     }
-    let sig_text = match parse_sig(&d.signature_id) {
-        Some(id) => {
-            let row: Option<(String,)> = sqlx::query_as("SELECT body_html FROM signatures WHERE id = $1 AND inbox_id = $2")
-                .bind(id)
-                .bind(inbox.id)
-                .fetch_optional(&s.db)
-                .await?;
-            row.map(|(b,)| {
-                signature::render(&b, &signature::SignatureContext { name: &user.name, email: &user.email, inbox: &inbox.display_name })
-            })
-        }
-        None => None,
-    };
-    let text = signature::append_text(&d.body, sig_text.as_deref());
-    let html = display::text_to_html(&text);
+    // The body is rich text from the composer; the signature is already in
+    // it (copied in when the draft was started, editable by hand).
+    let clean = crate::html::clean_compose(&d.body);
+    let text = display::html_to_text(&clean);
+    let html = format!(
+        "<div style=\"font-family:Inter,Arial,sans-serif;font-size:14px;line-height:1.5\">{clean}</div>"
+    );
 
     let mut in_reply_to: Option<Vec<String>> = None;
     let mut references: Option<Vec<String>> = None;
@@ -238,6 +233,14 @@ async fn build_email(s: &AppState, user: &CurrentUser, inbox: &InboxRow, d: &Dra
         "textBody": [{"partId": "t", "type": "text/plain"}],
         "htmlBody": [{"partId": "h", "type": "text/html"}],
     });
+    if !d.attachments.is_empty() {
+        email["attachments"] = Value::Array(
+            d.attachments
+                .iter()
+                .map(|a| json!({"blobId": a.blob_id, "type": a.mime_type, "name": a.name, "disposition": "attachment"}))
+                .collect(),
+        );
+    }
     // Stalwart rejects null address fields; only send the ones in use.
     for (key, list) in [("to", to), ("cc", cc), ("bcc", bcc)] {
         if !list.is_empty() {
@@ -360,8 +363,8 @@ pub async fn undo_send(State(s): State<AppState>, user: CurrentUser, Path(id): P
     let d = payload.0;
     let did = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO drafts (id, inbox_id, thread_id, in_reply_to, editor_id, created_by, from_address, to_field, cc_field, bcc_field, subject, body, signature_id)
-         VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11,$12)",
+        "INSERT INTO drafts (id, inbox_id, thread_id, in_reply_to, editor_id, created_by, from_address, to_field, cc_field, bcc_field, subject, body, signature_id, attachments)
+         VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
     )
     .bind(did)
     .bind(inbox.id)
@@ -375,6 +378,7 @@ pub async fn undo_send(State(s): State<AppState>, user: CurrentUser, Path(id): P
     .bind(&d.subject)
     .bind(&d.body)
     .bind(parse_sig(&d.signature_id))
+    .bind(sqlx::types::Json(&d.attachments))
     .execute(&s.db)
     .await?;
     audit(&s.db, Some(user.id), Some(inbox.id), "message.send_undone", d.thread_id.as_deref(), None, "web").await?;
@@ -546,6 +550,7 @@ async fn mirror_one(s: &AppState, id: Uuid, inbox_id: Uuid, editor: Uuid, old: O
             subject: d.subject.clone(),
             body: d.body.clone(),
             signature_id: d.signature_id.clone(),
+            attachments: d.attachments.clone(),
         };
         let built = build_email(s, &cu, &inbox, &input, &boxes.drafts, false).await?;
         let mut calls = vec![json!(["Email/set", {"accountId": account, "create": {"m": built.email}}, "0"])];
@@ -562,4 +567,40 @@ async fn mirror_one(s: &AppState, id: Uuid, inbox_id: Uuid, editor: Uuid, old: O
             .await?;
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Attachments: uploaded straight into the inbox's Stalwart account as blobs
+// ---------------------------------------------------------------------------
+
+pub const MAX_UPLOAD: usize = 25 * 1024 * 1024;
+
+pub async fn upload(
+    State(s): State<AppState>,
+    user: CurrentUser,
+    Path(inbox_ref): Path<String>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> ApiResult<Json<OutgoingAttachment>> {
+    let (inbox, _) = access::require(&s.db, &user, &inbox_ref, Role::Agent).await?;
+    if body.is_empty() {
+        return Err(AppError::BadRequest("Empty file".into()));
+    }
+    if body.len() > MAX_UPLOAD {
+        return Err(AppError::BadRequest("Attachments can be up to 25 MB".into()));
+    }
+    let mime = headers
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty())
+        .unwrap_or("application/octet-stream")
+        .to_string();
+    let raw_name = headers.get("x-filename").and_then(|v| v.to_str().ok()).unwrap_or("attachment");
+    let name = url::form_urlencoded::parse(format!("n={raw_name}").as_bytes())
+        .next()
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_else(|| "attachment".into())
+        .replace(['/', '\\', '\r', '\n'], "_");
+    let (blob_id, size) = s.st.upload(inbox.account()?, &mime, body.to_vec()).await?;
+    Ok(Json(OutgoingAttachment { blob_id, name, mime_type: mime, size }))
 }

@@ -57,6 +57,25 @@ pub fn clean(html: &str, cids: HashMap<String, String>, show_images: bool) -> (S
     (out, remote.load(Ordering::Relaxed))
 }
 
+/// Sanitises HTML written in the PoPosta composer (rich text from the
+/// browser, possibly pasted from elsewhere) before it is stored or sent.
+pub fn clean_compose(html: &str) -> String {
+    let mut b = ammonia::Builder::default();
+    b.add_tags(["font", "span", "div", "u", "s", "strike", "hr"])
+        .add_generic_attributes(["style", "align", "dir"])
+        .add_tag_attributes("font", ["color", "face", "size"])
+        .url_schemes(HashSet::from(["http", "https", "mailto", "tel"]))
+        .set_tag_attribute_value("a", "target", "_blank")
+        .attribute_filter(|_, attribute, value| {
+            if attribute == "style" && (value.to_lowercase().contains("url(") || value.to_lowercase().contains("expression(")) {
+                None
+            } else {
+                Some(Cow::Borrowed(value))
+            }
+        });
+    b.clean(html).to_string()
+}
+
 #[derive(Deserialize)]
 pub struct ProxyQuery {
     url: String,
@@ -139,6 +158,14 @@ mod tests {
         assert!(!out.contains("t.example"));
         assert!(out.contains("/api/v1/attachments/x"));
         assert!(!out.contains("body{}"));
+    }
+
+    #[test]
+    fn compose_html_keeps_formatting_drops_scripts() {
+        let out = clean_compose(r#"<p><b>Hi</b> <a href="https://x.test" onclick="x()">link</a></p><script>alert(1)</script><ul><li>one</li></ul>"#);
+        assert!(out.contains("<b>Hi</b>"));
+        assert!(out.contains("<li>one</li>"));
+        assert!(!out.contains("script") && !out.contains("onclick"));
     }
 
     #[test]

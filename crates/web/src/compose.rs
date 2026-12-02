@@ -1,6 +1,13 @@
 //! The composer, used inline for replies and in the compose window.
-//! Autosaves to a shared draft every 2 seconds, reports typing presence,
-//! sends with a 6-second undo and warns when a colleague replied meanwhile.
+//!
+//! * Rich text (contenteditable + toolbar); the server sanitises the HTML.
+//! * The user's default signature is copied into a NEW message once, so it can
+//!   be edited by hand; someone taking over the draft gets no second copy.
+//! * From: only this mailbox's own address and its aliases.
+//! * Attachments upload straight into the mailbox's Stalwart account.
+//! * Autosaves to the shared draft every 2 seconds, reports typing presence,
+//!   sends with a 6-second undo, warns when a colleague replied meanwhile.
+//! * Focus mode: full screen, for new mail and replies alike.
 
 use crate::api;
 use crate::state::{ctx, ComposeInit, Undo};
@@ -10,11 +17,18 @@ use leptos::task::spawn_local;
 use poposta_api_types::*;
 use poposta_core::signature;
 
+const MAX_FILE: f64 = 25.0 * 1024.0 * 1024.0;
+
 #[component]
-pub fn Composer(init: ComposeInit, #[prop(optional)] inline: bool, on_close: Callback<()>) -> impl IntoView {
+pub fn Composer(
+    init: ComposeInit,
+    #[prop(optional)] inline: bool,
+    #[prop(optional)] start_full: bool,
+    on_close: Callback<()>,
+) -> impl IntoView {
     let ctx = ctx();
     let in_thread = init.thread_id.is_some();
-    let inbox_id = RwSignal::new(init.inbox_id.clone());
+    let inbox_id = init.inbox_id.clone();
     let from = RwSignal::new(init.from.clone());
     let to = RwSignal::new(init.to.clone());
     let cc = RwSignal::new(init.cc.clone());
@@ -22,31 +36,84 @@ pub fn Composer(init: ComposeInit, #[prop(optional)] inline: bool, on_close: Cal
     let show_cc = RwSignal::new(!init.cc.is_empty() || !init.bcc.is_empty());
     let subject = RwSignal::new(init.subject.clone());
     let body = RwSignal::new(init.body.clone());
-    let signature_id = RwSignal::new(init.signature_id.clone());
     let draft_id = RwSignal::new(init.draft_id.clone());
     let read_only = RwSignal::new(init.read_only_editor.clone());
-    let signatures = RwSignal::new(Vec::<Signature>::new());
+    let attachments = RwSignal::new(init.attachments.clone());
+    let uploading = RwSignal::new(0usize);
     let status = RwSignal::new(String::new());
     let conflict = RwSignal::new(None::<SendConflict>);
     let sending = RwSignal::new(false);
     let edit_gen = RwSignal::new(0u64);
+    let full = RwSignal::new(start_full);
+    let dragging = RwSignal::new(false);
+    let editor = NodeRef::<leptos::html::Div>::new();
+    let file_input = NodeRef::<leptos::html::Input>::new();
     let thread_id = init.thread_id.clone();
     let in_reply_to = init.in_reply_to.clone();
     let seen_latest = init.seen_latest.clone();
-    let sig_chosen = init.signature_id.is_some() || init.draft_id.is_some();
+    let is_new_draft = init.draft_id.is_none() && init.read_only_editor.is_none();
+    let quote = init.quote.clone().unwrap_or_default();
+    let initial_body = init.body.clone();
+    let title = if init.draft_id.is_some() {
+        "Draft"
+    } else if init.subject.starts_with("Fwd:") {
+        "Forward"
+    } else if in_thread {
+        "Reply"
+    } else {
+        "New message"
+    };
 
-    // Signatures for the selected inbox; default to my choice.
-    Effect::new(move |_| {
-        let id = inbox_id.get();
-        spawn_local(async move {
-            if let Ok(list) = api::get::<SignatureList>(&format!("/inboxes/{}/signatures", api::enc(&id))).await {
-                if !sig_chosen {
-                    signature_id.set(list.my_default.clone());
-                }
-                signatures.set(list.signatures);
+    // Fill the editor once it exists. A new message gets the default signature
+    // (and any quote) copied in; an existing draft shows exactly what was saved.
+    let filled = StoredValue::new(false);
+    let fill = move |html: String| {
+        if filled.get_value() {
+            return;
+        }
+        if let Some(el) = editor.get_untracked() {
+            el.set_inner_html(&html);
+            body.set(html);
+            filled.set_value(true);
+        }
+    };
+    {
+        let inbox_id = inbox_id.clone();
+        let quote = quote.clone();
+        let initial_body = initial_body.clone();
+        Effect::new(move |_| {
+            if editor.get().is_none() {
+                return;
             }
+            if !is_new_draft {
+                fill(initial_body.clone());
+                return;
+            }
+            let inbox_id = inbox_id.clone();
+            let quote = quote.clone();
+            let initial_body = initial_body.clone();
+            spawn_local(async move {
+                let sig = match api::get::<SignatureList>(&format!("/inboxes/{}/signatures", api::enc(&inbox_id))).await {
+                    Ok(list) => list.my_default.and_then(|d| list.signatures.into_iter().find(|s| s.id == d)),
+                    Err(_) => None,
+                };
+                let sig_html = match (sig, ctx.me.get_untracked(), ctx.inbox(&inbox_id)) {
+                    (Some(sig), Some(me), Some(inbox)) => {
+                        let text = signature::render(
+                            &sig.body,
+                            &signature::SignatureContext { name: &me.user.name, email: &me.user.email, inbox: &inbox.display_name },
+                        );
+                        format!("<div class=\"signature\">-- <br>{}</div>", util::text_html(&text))
+                    }
+                    _ => String::new(),
+                };
+                let start = if initial_body.is_empty() { "<div><br></div>".to_string() } else { initial_body };
+                let gap = if sig_html.is_empty() { "" } else { "<div><br></div>" };
+                let tail = if quote.is_empty() { String::new() } else { format!("<div><br></div>{quote}") };
+                fill(format!("{start}{gap}{sig_html}{tail}"));
+            });
         });
-    });
+    }
 
     // Someone else pressed "Take over" on this draft.
     Effect::new(move |_| {
@@ -61,8 +128,9 @@ pub fn Composer(init: ComposeInit, #[prop(optional)] inline: bool, on_close: Cal
     let input = {
         let thread_id = thread_id.clone();
         let in_reply_to = in_reply_to.clone();
+        let inbox_id = inbox_id.clone();
         move || DraftInput {
-            inbox_id: inbox_id.get_untracked(),
+            inbox_id: inbox_id.clone(),
             thread_id: thread_id.clone(),
             in_reply_to: in_reply_to.clone(),
             from_address: from.get_untracked(),
@@ -71,7 +139,8 @@ pub fn Composer(init: ComposeInit, #[prop(optional)] inline: bool, on_close: Cal
             bcc: bcc.get_untracked(),
             subject: subject.get_untracked(),
             body: body.get_untracked(),
-            signature_id: signature_id.get_untracked(),
+            signature_id: None,
+            attachments: attachments.get_untracked(),
         }
     };
 
@@ -107,15 +176,17 @@ pub fn Composer(init: ComposeInit, #[prop(optional)] inline: bool, on_close: Cal
     let changed = {
         let save = save.clone();
         let thread_id = thread_id.clone();
+        let inbox_id = inbox_id.clone();
         move || {
             let g = edit_gen.get_untracked() + 1;
             edit_gen.set(g);
             status.set(String::new());
             if let Some(t) = thread_id.clone() {
-                ctx.my_presence.set(Some((inbox_id.get_untracked(), Some(t.clone()), Some(Activity::Typing))));
+                let inbox_id = inbox_id.clone();
+                ctx.my_presence.set(Some((inbox_id.clone(), Some(t.clone()), Some(Activity::Typing))));
                 util::after(4000, move || {
                     if edit_gen.get_untracked() == g {
-                        ctx.my_presence.set(Some((inbox_id.get_untracked(), Some(t), Some(Activity::Replying))));
+                        ctx.my_presence.set(Some((inbox_id, Some(t), Some(Activity::Replying))));
                     }
                 });
             }
@@ -128,12 +199,29 @@ pub fn Composer(init: ComposeInit, #[prop(optional)] inline: bool, on_close: Cal
         }
     };
 
+    let sync_editor = {
+        let changed = changed.clone();
+        move || {
+            if let Some(el) = editor.get_untracked() {
+                body.set(el.inner_html());
+            }
+            changed();
+        }
+    };
+
     let send = {
         let input = input.clone();
         let seen_latest = seen_latest.clone();
         move |archive: bool, force: bool| {
             if read_only.get_untracked().is_some() || sending.get_untracked() {
                 return;
+            }
+            if uploading.get_untracked() > 0 {
+                ctx.toast("Wait for the attachments to finish uploading", None);
+                return;
+            }
+            if let Some(el) = editor.get_untracked() {
+                body.set(el.inner_html());
             }
             let req = SendRequest { draft: input(), draft_id: draft_id.get_untracked(), archive, seen_latest: seen_latest.clone(), force };
             sending.set(true);
@@ -170,29 +258,45 @@ pub fn Composer(init: ComposeInit, #[prop(optional)] inline: bool, on_close: Cal
         on_close.run(());
     };
 
-    // From options: in a thread, only that inbox; otherwise every inbox I can send from.
-    let from_options = {
-        let init_inbox = init.inbox_id.clone();
-        move || {
-            ctx.me.with(|m| {
-                m.as_ref()
-                    .map(|m| {
-                        crate::sendable(m)
-                            .into_iter()
-                            .filter(|(i, _)| !in_thread || i.id == init_inbox)
-                            .flat_map(|(i, addrs)| addrs.into_iter().map(move |a| (i.id.clone(), i.display_name.clone(), a)))
-                            .collect::<Vec<_>>()
-                    })
-                    .unwrap_or_default()
-            })
+    // Attachments: upload each file, then autosave the draft.
+    let add_files = {
+        let inbox_id = inbox_id.clone();
+        let changed = changed.clone();
+        move |files: Vec<FileHandle>| {
+            for f in files {
+                if f.size > MAX_FILE {
+                    ctx.toast(format!("{} is larger than 25 MB", f.name), None);
+                    continue;
+                }
+                uploading.update(|n| *n += 1);
+                let inbox_id = inbox_id.clone();
+                let changed = changed.clone();
+                spawn_local(async move {
+                    match upload(&inbox_id, f).await {
+                        Ok(a) => {
+                            attachments.update(|l| l.push(a));
+                            changed();
+                        }
+                        Err(e) => ctx.error(&e),
+                    }
+                    uploading.update(|n| *n = n.saturating_sub(1));
+                });
+            }
         }
     };
-    let sig_preview = move || {
-        let id = signature_id.get()?;
-        let sig = signatures.with(|s| s.iter().find(|x| x.id == id).cloned())?;
-        let me = ctx.me.get()?;
-        let inbox = ctx.inbox(&inbox_id.get())?;
-        Some(signature::render(&sig.body, &signature::SignatureContext { name: &me.user.name, email: &me.user.email, inbox: &inbox.display_name }))
+
+    // From: this mailbox's address and its aliases only.
+    let from_options = {
+        let inbox_id = inbox_id.clone();
+        move || {
+            ctx.inbox(&inbox_id)
+                .map(|i| {
+                    let mut v = vec![(i.display_name.clone(), i.address.clone())];
+                    v.extend(i.aliases.iter().map(|a| (i.display_name.clone(), a.clone())));
+                    v
+                })
+                .unwrap_or_default()
+        }
     };
 
     let keydown = {
@@ -201,24 +305,84 @@ pub fn Composer(init: ComposeInit, #[prop(optional)] inline: bool, on_close: Cal
             if (ev.meta_key() || ev.ctrl_key()) && ev.key() == "Enter" {
                 ev.prevent_default();
                 send(ev.shift_key(), false);
+            } else if ev.key() == "Escape" && full.get_untracked() {
+                ev.prevent_default();
+                ev.stop_propagation();
+                full.set(false);
             }
         }
     };
 
-    let c1 = changed.clone();
-    let c2 = changed.clone();
-    let c3 = changed.clone();
-    let c4 = changed.clone();
-    let c5 = changed.clone();
-    let c6 = changed.clone();
-    let c7 = changed.clone();
+    let tool = {
+        let sync_editor = sync_editor.clone();
+        move |cmd: &'static str, glyph: &'static str, label: &'static str| {
+            let sync_editor = sync_editor.clone();
+            view! {
+                <button type="button" class="tool" title=label aria-label=label
+                    on:mousedown=|ev| ev.prevent_default()
+                    on:click=move |_| {
+                        if cmd == "createLink" {
+                            if let Some(url) = prompt("Link address (https://…)") {
+                                let url = url.trim().to_string();
+                                if !url.is_empty() {
+                                    let url = if url.contains("://") || url.starts_with("mailto:") { url } else { format!("https://{url}") };
+                                    exec(cmd, Some(&url));
+                                }
+                            }
+                        } else if cmd == "blockquote" {
+                            exec("formatBlock", Some("blockquote"));
+                        } else {
+                            exec(cmd, None);
+                        }
+                        sync_editor();
+                    }>
+                    <i inner_html=icon(glyph)></i>
+                </button>
+            }
+        }
+    };
+
+    let c_to = changed.clone();
+    let c_cc = changed.clone();
+    let c_bcc = changed.clone();
+    let c_subj = changed.clone();
+    let c_from = changed.clone();
+    let c_rm = changed.clone();
+    let sync_input = sync_editor.clone();
     let send_btn = send.clone();
     let send_archive_btn = send.clone();
     let send_force = send.clone();
-    let discard_btn = discard.clone();
+    let add_from_picker = add_files.clone();
+    let add_from_drop = add_files.clone();
 
     view! {
-        <div class="reply-form" class:inline=inline on:keydown=keydown>
+        <Show when=move || full.get()>
+            <div class="compose-backdrop" on:click=move |_| full.set(false)></div>
+        </Show>
+        <div class="reply-form" class:inline=inline class:fullscreen=move || full.get() class:dragging=move || dragging.get()
+            on:keydown=keydown
+            on:dragover=move |ev: leptos::ev::DragEvent| { ev.prevent_default(); if read_only.get_untracked().is_none() { dragging.set(true); } }
+            on:dragleave=move |_| dragging.set(false)
+            on:drop=move |ev: leptos::ev::DragEvent| {
+                ev.prevent_default();
+                dragging.set(false);
+                if read_only.get_untracked().is_none() {
+                    add_from_drop(dropped_files(&ev));
+                }
+            }>
+            <div class="compose-head">
+                <b>{title}</b>
+                <span class="save-status">{move || if uploading.get() > 0 { format!("Uploading {}…", uploading.get()) } else { status.get() }}</span>
+                <button type="button" class="icon" title=move || if full.get() { "Exit full screen (Esc)" } else { "Full screen" }
+                    on:click=move |_| full.update(|f| *f = !*f)>
+                    <i inner_html=move || icon(if full.get() { "shrink" } else { "expand" })></i>
+                </button>
+                <Show when=move || !inline>
+                    <button type="button" class="icon" title="Close (the draft is kept)" on:click=move |_| on_close.run(())>
+                        <i inner_html=icon("close")></i>
+                    </button>
+                </Show>
+            </div>
             {move || read_only.get().map(|p| view! {
                 <div class="notice warn">{format!("{} is editing this draft. You can read it, or take it over from the conversation.", p.name)}</div>
             })}
@@ -233,37 +397,76 @@ pub fn Composer(init: ComposeInit, #[prop(optional)] inline: bool, on_close: Cal
                 }
             })}
             <label>"From"
-                <select prop:disabled=move || read_only.get().is_some() on:change=move |ev| {
-                    let v = event_target_value(&ev);
-                    if let Some((iid, addr)) = v.split_once('|') {
-                        inbox_id.set(iid.to_string());
-                        from.set(addr.to_string());
-                        c1();
-                    }
-                }>
-                    {move || from_options().into_iter().map(|(iid, name, addr)| {
+                <select prop:disabled=move || read_only.get().is_some() on:change=move |ev| { from.set(event_target_value(&ev)); c_from(); }>
+                    {move || from_options().into_iter().map(|(name, addr)| {
                         let selected = addr.eq_ignore_ascii_case(&from.get_untracked());
-                        view! { <option value=format!("{iid}|{addr}") selected=selected>{format!("{name} <{addr}>")}</option> }
+                        view! { <option value=addr.clone() selected=selected>{format!("{name} <{addr}>")}</option> }
                     }).collect_view()}
                 </select>
             </label>
             <label>"To"
                 <input id="compose-to" type="text" autocomplete="off" prop:value=move || to.get() prop:readonly=move || read_only.get().is_some()
-                    on:input=move |ev| { to.set(event_target_value(&ev)); c2(); }/>
+                    on:input=move |ev| { to.set(event_target_value(&ev)); c_to(); }/>
                 <Show when=move || !show_cc.get()>
                     <button type="button" class="link" on:click=move |_| show_cc.set(true)>"Cc/Bcc"</button>
                 </Show>
             </label>
             <Show when=move || show_cc.get()>
-                <label>"Cc"<input type="text" prop:value=move || cc.get() prop:readonly=move || read_only.get().is_some() on:input={ let c = c3.clone(); move |ev| { cc.set(event_target_value(&ev)); c(); } }/></label>
-                <label>"Bcc"<input type="text" prop:value=move || bcc.get() prop:readonly=move || read_only.get().is_some() on:input={ let c = c4.clone(); move |ev| { bcc.set(event_target_value(&ev)); c(); } }/></label>
+                <label>"Cc"<input type="text" prop:value=move || cc.get() prop:readonly=move || read_only.get().is_some() on:input={ let c = c_cc.clone(); move |ev| { cc.set(event_target_value(&ev)); c(); } }/></label>
+                <label>"Bcc"<input type="text" prop:value=move || bcc.get() prop:readonly=move || read_only.get().is_some() on:input={ let c = c_bcc.clone(); move |ev| { bcc.set(event_target_value(&ev)); c(); } }/></label>
             </Show>
             <Show when=move || !in_thread>
-                <label>"Subject"<input type="text" prop:value=move || subject.get() prop:readonly=move || read_only.get().is_some() on:input={ let c = c5.clone(); move |ev| { subject.set(event_target_value(&ev)); c(); } }/></label>
+                <label>"Subject"<input type="text" prop:value=move || subject.get() prop:readonly=move || read_only.get().is_some() on:input={ let c = c_subj.clone(); move |ev| { subject.set(event_target_value(&ev)); c(); } }/></label>
             </Show>
-            <textarea id="compose-body" placeholder="Write your message…" prop:value=move || body.get() prop:readonly=move || read_only.get().is_some()
-                on:input=move |ev| { body.set(event_target_value(&ev)); c6(); } aria-label="Message"></textarea>
-            {move || sig_preview().map(|s| view! { <pre class="sig-preview">{format!("-- \n{s}")}</pre> })}
+            <Show when=move || read_only.get().is_none()>
+                <div class="toolbar-rte" role="toolbar" aria-label="Formatting">
+                    {tool("bold", "bold", "Bold (Ctrl/Cmd+B)")}
+                    {tool("italic", "italic", "Italic (Ctrl/Cmd+I)")}
+                    {tool("underline", "underline", "Underline (Ctrl/Cmd+U)")}
+                    {tool("strikeThrough", "strike", "Strikethrough")}
+                    <span class="toolbar-separator"></span>
+                    {tool("insertUnorderedList", "ul", "Bulleted list")}
+                    {tool("insertOrderedList", "ol", "Numbered list")}
+                    {tool("blockquote", "quote", "Quote")}
+                    {tool("createLink", "link", "Insert link")}
+                    {tool("removeFormat", "clear", "Remove formatting")}
+                    <span class="toolbar-separator"></span>
+                    <button type="button" class="tool" title="Attach files" aria-label="Attach files"
+                        on:click=move |_| if let Some(i) = file_input.get_untracked() { i.click(); }>
+                        <i inner_html=icon("clip")></i>
+                    </button>
+                    <input type="file" multiple=true hidden=true node_ref=file_input
+                        on:change={ let add = add_from_picker.clone(); move |ev| { add(picked_files(&ev)); clear_input(&ev); } }/>
+                </div>
+            </Show>
+            <div class="rte" id="compose-body" node_ref=editor role="textbox" aria-multiline="true" aria-label="Message"
+                contenteditable=move || if read_only.get().is_some() { "false" } else { "true" }
+                on:input=move |_| sync_input()></div>
+            {move || {
+                let list = attachments.get();
+                (!list.is_empty()).then(|| view! {
+                    <div class="attach-list">
+                        {list.into_iter().map(|a| {
+                            let blob = a.blob_id.clone();
+                            let c_rm = c_rm.clone();
+                            view! {
+                                <span class="attach-chip" title=a.mime_type.clone()>
+                                    <i inner_html=icon("file")></i>
+                                    <span>{a.name.clone()}</span>
+                                    <small>{util::human_size(a.size)}</small>
+                                    <Show when=move || read_only.get().is_none()>
+                                        <button type="button" class="tag-x" aria-label="Remove attachment" on:click={
+                                            let blob = blob.clone();
+                                            let c_rm = c_rm.clone();
+                                            move |_| { attachments.update(|l| l.retain(|x| x.blob_id != blob)); c_rm(); }
+                                        }>"×"</button>
+                                    </Show>
+                                </span>
+                            }
+                        }).collect_view()}
+                    </div>
+                })
+            }}
             <div class="dialog-actions">
                 <button class="primary" title="Send (Ctrl/Cmd+Enter)" prop:disabled=move || read_only.get().is_some() || sending.get()
                     on:click=move |_| send_btn(false, false)><i inner_html=icon("send")></i>"Send"</button>
@@ -271,24 +474,110 @@ pub fn Composer(init: ComposeInit, #[prop(optional)] inline: bool, on_close: Cal
                     <button class="icon-text" title="Send and archive (Ctrl/Cmd+Shift+Enter)" prop:disabled=move || read_only.get().is_some() || sending.get()
                         on:click={ let s = send_archive_btn.clone(); move |_| s(true, false) }>"Send & archive"</button>
                 </Show>
-                <label class="sig-picker">"Signature"
-                    <select prop:disabled=move || read_only.get().is_some() on:change=move |ev| {
-                        let v = event_target_value(&ev);
-                        signature_id.set(if v.is_empty() { None } else { Some(v) });
-                        c7();
-                    }>
-                        <option value="" selected=move || signature_id.get().is_none()>"No signature"</option>
-                        {move || signatures.get().into_iter().map(|s| {
-                            let id = s.id.clone();
-                            view! { <option value=s.id.clone() selected=move || signature_id.get().as_deref() == Some(id.as_str())>{s.name.clone()}</option> }
-                        }).collect_view()}
-                    </select>
-                </label>
-                <span class="save-status">{move || status.get()}</span>
-                <button class="icon-text" on:click=move |_| if read_only.get_untracked().is_some() { on_close.run(()) } else { discard_btn() }>
+                <span class="drop-hint">"Drop files here to attach"</span>
+                <button class="icon-text push-right" on:click=move |_| if read_only.get_untracked().is_some() { on_close.run(()) } else { discard() }>
                     {move || if read_only.get().is_some() { "Close" } else { "Discard" }}
                 </button>
             </div>
         </div>
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Browser helpers (no-ops during server rendering)
+// ---------------------------------------------------------------------------
+
+/// A picked or dropped file.
+pub struct FileHandle {
+    pub name: String,
+    pub size: f64,
+    #[cfg(feature = "hydrate")]
+    file: web_sys::File,
+}
+
+fn exec(cmd: &str, value: Option<&str>) {
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::JsCast;
+        if let Some(doc) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.dyn_into::<web_sys::HtmlDocument>().ok()) {
+            let _ = doc.exec_command_with_show_ui_and_value(cmd, false, value.unwrap_or(""));
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = (cmd, value);
+}
+
+fn prompt(msg: &str) -> Option<String> {
+    #[cfg(feature = "hydrate")]
+    {
+        web_sys::window().and_then(|w| w.prompt_with_message(msg).ok()).flatten()
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = msg;
+        None
+    }
+}
+
+#[cfg(feature = "hydrate")]
+fn from_list(list: Option<web_sys::FileList>) -> Vec<FileHandle> {
+    let mut out = Vec::new();
+    if let Some(list) = list {
+        for i in 0..list.length() {
+            if let Some(f) = list.get(i) {
+                out.push(FileHandle { name: f.name(), size: f.size(), file: f });
+            }
+        }
+    }
+    out
+}
+
+fn picked_files(ev: &leptos::ev::Event) -> Vec<FileHandle> {
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::JsCast;
+        let input = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok());
+        from_list(input.and_then(|i| i.files()))
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = ev;
+        vec![]
+    }
+}
+
+fn clear_input(ev: &leptos::ev::Event) {
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::JsCast;
+        if let Some(i) = ev.target().and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok()) {
+            i.set_value("");
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = ev;
+}
+
+fn dropped_files(ev: &leptos::ev::DragEvent) -> Vec<FileHandle> {
+    #[cfg(feature = "hydrate")]
+    {
+        from_list(ev.data_transfer().and_then(|d| d.files()))
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = ev;
+        vec![]
+    }
+}
+
+async fn upload(inbox_id: &str, f: FileHandle) -> api::ApiResult<OutgoingAttachment> {
+    #[cfg(feature = "hydrate")]
+    {
+        api::upload_file(&format!("/inboxes/{}/upload", api::enc(inbox_id)), f.file).await
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = (inbox_id, f);
+        std::future::pending().await
     }
 }

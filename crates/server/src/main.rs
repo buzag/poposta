@@ -114,7 +114,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin/users", get(admin::users))
         .route("/admin/users/{id}", put(admin::update_user))
         .route("/admin/users/{id}/signout", post(admin::sign_out_user))
-        .route("/admin/system", get(admin::system));
+        .route("/admin/system", get(admin::system))
+        .route("/admin/invites", post(admin::admin_invite))
+        .route("/admin/inboxes/{inbox}/icon", put(admin::set_icon))
+        .route("/admin/domains", get(admin::domains).post(admin::add_domain))
+        .route("/admin/domains/{name}", delete(admin::delete_domain))
+        .route(
+            "/inboxes/{inbox}/upload",
+            post(send::upload).layer(axum::extract::DefaultBodyLimit::max(send::MAX_UPLOAD + 1024)),
+        );
 
     let app = Router::new()
         .nest("/api/v1", api)

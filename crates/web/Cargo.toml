@@ -27,7 +27,8 @@ web-sys = { version = "0.3", optional = true, features = [
     "HtmlSelectElement", "KeyboardEvent", "MouseEvent", "Event", "EventTarget", "WebSocket", "MessageEvent", "CloseEvent",
     "Location", "History", "Storage", "ScrollToOptions", "ScrollBehavior", "DomRect", "BinaryType", "Navigator",
     "HtmlDialogElement", "CssStyleDeclaration", "DomTokenList", "Node", "FocusOptions", "ScrollIntoViewOptions",
-    "ScrollLogicalPosition",
+    "ScrollLogicalPosition", "HtmlDocument", "File", "FileList", "Blob", "DataTransfer", "DragEvent",
+    "HtmlCanvasElement", "CanvasRenderingContext2d", "HtmlImageElement", "Url", "MediaQueryList", "Clipboard",
 ] }
 
 [features]

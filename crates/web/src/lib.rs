@@ -12,6 +12,7 @@ mod mailbox;
 mod shell;
 mod state;
 mod thread;
+mod ui;
 mod util;
 
 use leptos::prelude::*;
@@ -23,6 +24,9 @@ use leptos_router::path;
 use poposta_api_types::{Me, Role};
 use state::{ctx, Ctx};
 
+/// Applies the saved theme and menu mode to <html> before first paint.
+const PREFS_SCRIPT: &str = "try{var d=document.documentElement,t=localStorage.getItem('poposta-theme'),n=localStorage.getItem('poposta-nav');if(t)d.setAttribute('data-theme',t);if(n)d.setAttribute('data-nav',n);}catch(e){}";
+
 pub fn shell(options: LeptosOptions) -> impl IntoView {
     view! {
         <!DOCTYPE html>
@@ -32,6 +36,8 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
                 <meta name="description" content="PoPosta shared inbox"/>
                 <link rel="icon" href="/favicon.svg" type="image/svg+xml"/>
+                <script inner_html=PREFS_SCRIPT></script>
+                <meta name="color-scheme" content="light dark"/>
                 <link rel="preconnect" href="https://fonts.googleapis.com"/>
                 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"/>
                 <AutoReload options=options.clone()/>
@@ -93,6 +99,7 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("mailboxes/:slug") view=admin::ManageMailbox/>
                     <Route path=path!("mailboxes") view=admin::Mailboxes/>
                     <Route path=path!("users") view=admin::Users/>
+                    <Route path=path!("domains") view=admin::Domains/>
                     <Route path=path!("system") view=admin::System/>
                     <Route path=path!("audit") view=admin::AuditLog/>
                     <Route path=path!("") view=admin::Mailboxes/>

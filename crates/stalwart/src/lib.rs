@@ -63,6 +63,15 @@ pub struct GroupInfo {
     pub description: Option<String>,
 }
 
+#[derive(Clone, Debug)]
+pub struct DomainDetails {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub sub_addressing: bool,
+    pub dns_zone: String,
+}
+
 /// Responses of one JMAP request, in call order.
 #[derive(Debug)]
 pub struct Responses(pub Vec<(String, Value, String)>);
@@ -352,9 +361,82 @@ impl Stalwart {
         Ok(())
     }
 
+    /// Domains with the DNS records Stalwart wants published for each.
+    pub async fn domain_details(&self) -> Result<Vec<DomainDetails>> {
+        let aid = self.admin_account_id().await?;
+        let r = self
+            .admin(vec![
+                json!(["x:Domain/query", {"accountId": aid}, "0"]),
+                json!(["x:Domain/get", {"accountId": aid, "#ids": {"resultOf": "0", "name": "x:Domain/query", "path": "/ids"},
+                    "properties": ["name", "enable", "dnsZoneFile", "subAddressing"]}, "1"]),
+            ])
+            .await?;
+        Ok(list(r.get("1")?)
+            .iter()
+            .map(|d| DomainDetails {
+                id: s(&d["id"]),
+                name: s(&d["name"]),
+                enabled: d["enable"].as_bool().unwrap_or(true),
+                sub_addressing: d["subAddressing"]["@type"].as_str() != Some("Disabled"),
+                dns_zone: s(&d["dnsZoneFile"]),
+            })
+            .collect())
+    }
+
+    /// Creates a mail domain with sub-addressing on; Stalwart generates DKIM keys.
+    pub async fn create_domain(&self, name: &str) -> Result<String> {
+        let aid = self.admin_account_id().await?;
+        let r = self
+            .admin(vec![json!(["x:Domain/set", {"accountId": aid, "create": {"d": {
+                "name": name, "subAddressing": {"@type": "Enabled"}
+            }}}, "0"])])
+            .await?;
+        Ok(s(&r.set_ok("0")?["created"]["d"]["id"]))
+    }
+
+    /// Deletes a domain, first removing the DKIM keys linked to it.
+    pub async fn delete_domain(&self, domain_id: &str) -> Result<()> {
+        let aid = self.admin_account_id().await?;
+        for _ in 0..5 {
+            let r = self
+                .admin(vec![json!(["x:Domain/set", {"accountId": aid, "destroy": [domain_id]}, "0"])])
+                .await?;
+            let body = r.get("0")?;
+            let Some(err) = body["notDestroyed"].get(domain_id) else { return Ok(()) };
+            let dkim: Vec<String> = err["linkedObjects"]
+                .as_array()
+                .map(|a| a.iter().filter(|l| l["object"] == "DkimSignature").map(|l| s(&l["id"])).collect())
+                .unwrap_or_default();
+            if dkim.is_empty() {
+                return Err(Error::SetFailed(err.to_string()));
+            }
+            let r = self
+                .admin(vec![json!(["x:DkimSignature/set", {"accountId": aid, "destroy": dkim}, "0"])])
+                .await?;
+            r.set_ok("0")?;
+        }
+        Err(Error::SetFailed("domain still linked".into()))
+    }
+
     // ---------------------------------------------------------------------
     // Blobs and push
     // ---------------------------------------------------------------------
+
+    /// Uploads a blob (e.g. an attachment) into an inbox's account.
+    pub async fn upload(&self, account_id: &str, mime: &str, bytes: Vec<u8>) -> Result<(String, i64)> {
+        let v: Value = self
+            .http
+            .post(format!("{}/jmap/upload/{}/", self.cfg.base_url, account_id))
+            .basic_auth(&self.cfg.service.user, Some(&self.cfg.service.secret))
+            .header("content-type", mime)
+            .body(bytes)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        Ok((s(&v["blobId"]), v["size"].as_i64().unwrap_or(0)))
+    }
 
     pub async fn download(&self, account_id: &str, blob_id: &str, name: &str, mime: &str) -> Result<reqwest::Response> {
         let url = format!(
