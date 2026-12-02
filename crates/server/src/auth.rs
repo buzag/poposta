@@ -91,9 +91,21 @@ impl Oidc {
             .await
             .map_err(|e| anyhow::anyhow!("code exchange failed (check the client ID and secret): {e}"))?;
         let id_token = token.id_token().ok_or_else(|| anyhow::anyhow!("the provider returned no ID token"))?;
-        let claims = id_token
-            .claims(&self.client.id_token_verifier(), &Nonce::new(nonce))
-            .map_err(|e| anyhow::anyhow!("ID token: {e}"))?;
+        // Zitadel always adds its project ID to `aud` next to our client ID.
+        // Accept extra audiences, but then require `azp` to name us, so a
+        // token issued to another client can't be replayed here.
+        let verifier = self.client.id_token_verifier().set_other_audience_verifier_fn(|_| true);
+        let claims = id_token.claims(&verifier, &Nonce::new(nonce)).map_err(|e| anyhow::anyhow!("ID token: {e}"))?;
+        if claims.audiences().len() > 1 {
+            let ours = self.client.client_id().as_str();
+            match claims.authorized_party() {
+                Some(azp) if azp.as_str() == ours => {}
+                other => anyhow::bail!(
+                    "ID token: issued to `{}`, not this client `{ours}`",
+                    other.map(|a| a.as_str()).unwrap_or("(no azp claim)")
+                ),
+            }
+        }
         let email = claims
             .email()
             .map(|e| e.as_str().to_lowercase())
