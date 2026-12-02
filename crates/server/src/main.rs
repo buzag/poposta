@@ -131,10 +131,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin/inboxes/{inbox}/icon", put(admin::set_icon))
         .route("/admin/domains", get(admin::domains).post(admin::add_domain))
         .route("/admin/domains/{name}", delete(admin::delete_domain))
-        .route("/bots", get(bots::list).post(bots::create))
-        .route("/bots/{id}", get(bots::get).put(bots::update).delete(bots::delete))
-        .route("/bots/{id}/key", post(bots::regenerate_key).delete(bots::delete_key))
-        .route("/bots/{id}/memberships", put(bots::membership))
+        .route("/admin/inboxes/{inbox}/bots", post(bots::create))
+        .route("/bots/{id}", get(bots::get).put(bots::rename).delete(bots::delete))
+        .route("/bots/{id}/key", post(bots::new_key).delete(bots::revoke_key))
         .route(
             "/inboxes/{inbox}/upload",
             post(send::upload).layer(axum::extract::DefaultBodyLimit::max(send::MAX_UPLOAD + 1024)),

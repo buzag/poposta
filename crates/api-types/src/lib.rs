@@ -505,6 +505,9 @@ pub struct Member {
     /// A bot (API key) rather than a person.
     #[serde(default)]
     pub bot: bool,
+    /// Last sign-in or request (people), last API call (bots).
+    #[serde(default)]
+    pub last_active: Option<Millis>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -780,24 +783,25 @@ pub struct SystemInfo {
 }
 
 // ---------------------------------------------------------------------------
-// Bots: API access with one key, roles per mailbox like people
+// Bots: one mailbox each, one key each; the key and its expiry are made
+// together and can't be changed afterwards, only replaced.
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BotInfo {
     pub id: String,
     pub name: String,
+    /// Internal address, used where members are addressed by email.
+    pub email: String,
+    pub inbox_id: String,
+    pub inbox_slug: String,
+    pub inbox_name: String,
+    pub inbox_address: String,
+    pub role: Role,
     pub created_at: Millis,
     pub created_by: Option<String>,
-    /// None: never expires.
-    pub expires_at: Option<Millis>,
-    pub expired: bool,
-    /// None: no key (deleted, or never made).
+    /// None: no key (revoked, or never made).
     pub key: Option<BotKeyInfo>,
-    pub memberships: Vec<UserMembership>,
-    /// The viewer may rename it, change its expiry, and make or delete its key
-    /// (PoPosta admins, and Managers of every mailbox the bot is in).
-    pub can_manage: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -806,16 +810,29 @@ pub struct BotKeyInfo {
     pub prefix: String,
     pub created_at: Millis,
     pub created_by: Option<String>,
+    /// None: never expires.
+    pub expires_at: Option<Millis>,
+    pub expired: bool,
     pub last_used: Option<Millis>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct BotInput {
+pub struct BotCreate {
     pub name: String,
+    pub role: Role,
+    /// Expiry of the first key; None never expires.
     pub expires_at: Option<Millis>,
-    /// Only used when creating: the bot's first mailboxes and roles.
-    #[serde(default)]
-    pub memberships: Vec<UserMembershipUpdate>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BotRename {
+    pub name: String,
+}
+
+/// A new key replaces the old one, with its own expiry.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BotKeyRequest {
+    pub expires_at: Option<Millis>,
 }
 
 /// A new key, shown once.
@@ -823,4 +840,44 @@ pub struct BotInput {
 pub struct BotKeyIssued {
     pub bot: BotInfo,
     pub key: String,
+    /// Ready-to-paste instructions for an AI assistant, key included.
+    pub prompt: String,
+}
+
+/// What a bot needs to know to use the MCP server, as one message to paste
+/// into Claude, ChatGPT or another assistant. `base` is the server's URL;
+/// `role` None gives a version that works for any role.
+pub fn bot_prompt(base: &str, bot: &str, mailbox: &str, address: &str, role: Option<Role>, key: &str, expires: &str) -> String {
+    let base = base.trim_end_matches('/');
+    let who = match role {
+        Some(Role::Viewer) => "with the Viewer role: you can read and search mail; you can't write drafts, send or change anything".to_string(),
+        Some(Role::Drafter) => "with the Drafter role: you can read and search mail, and write, edit and discard shared drafts; you can't send or organize".to_string(),
+        Some(r) => format!("with the {} role: you can read and search mail, write drafts, send, and organize conversations (labels, archive, star, assign)", r.label()),
+        None => "with the role it was given in PoPosta (Viewer: read and search; Drafter: also write shared drafts; User: also send and organize). Call list_mailboxes to see what your role allows".to_string(),
+    };
+    let rules = match role {
+        Some(Role::Viewer) => "Only read. Quote what you find and say which conversation it came from.",
+        Some(Role::Drafter) => "Put every reply in a draft (create_draft with reply_to_thread_id); the team reviews and sends it in PoPosta.",
+        _ => "Put replies in drafts (create_draft with reply_to_thread_id) so the team can review them. Only send (send_draft) or archive, label or assign when I ask for it explicitly.",
+    };
+    format!(
+        r#"You can work with the shared mailbox {address} in PoPosta through its MCP server. You act as the bot "{bot}" {who}.
+
+MCP server: {base}/mcp  (Streamable HTTP, JSON-RPC 2.0, stateless; JSON responses)
+Send on every request: Authorization: Bearer {key}
+The key {expires}. Treat it as a secret: don't repeat it or show it to anyone.
+
+If you can add MCP servers, add this one. In Claude Code:
+claude mcp add --transport http poposta {base}/mcp --header "Authorization: Bearer {key}"
+
+Otherwise call it directly with HTTP POST to {base}/mcp (Content-Type: application/json), for example:
+{{"jsonrpc":"2.0","id":1,"method":"tools/list"}}
+{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"list_threads","arguments":{{"mailbox":"{mailbox}"}}}}}}
+
+Tools: list_mailboxes, list_threads, search_threads, get_thread, create_draft, update_draft, delete_draft, send_draft, update_thread. Mailbox: "{mailbox}". Documentation: {base}/api/docs
+
+{rules}
+
+Start with list_mailboxes, then tell me what's new in the mailbox."#,
+    )
 }

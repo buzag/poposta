@@ -46,7 +46,7 @@ fn require_admin(user: &CurrentUser) -> ApiResult<()> {
 }
 
 /// Admins, or Managers of this inbox.
-async fn require_manager(s: &AppState, user: &CurrentUser, inbox_ref: &str) -> ApiResult<InboxRow> {
+pub(crate) async fn require_manager(s: &AppState, user: &CurrentUser, inbox_ref: &str) -> ApiResult<InboxRow> {
     let inbox = access::inbox(&s.db, inbox_ref).await?;
     if user.is_admin {
         return Ok(inbox);
@@ -58,29 +58,42 @@ async fn require_manager(s: &AppState, user: &CurrentUser, inbox_ref: &str) -> A
 }
 
 async fn members_of(db: &PgPool, inbox: Uuid) -> ApiResult<Vec<Member>> {
-    let rows: Vec<(Uuid, String, String, String, bool)> = sqlx::query_as(
-        "SELECT u.id, u.name, u.email, m.role, u.kind = 'bot' FROM memberships m JOIN users u ON u.id = m.principal_id
-         WHERE m.inbox_id = $1 ORDER BY u.kind = 'bot', lower(u.name)",
+    // Last activity: a bot's last key use; a person's latest sign-in or session use.
+    let rows: Vec<(Uuid, String, String, String, bool, Option<DateTime<Utc>>)> = sqlx::query_as(
+        "SELECT u.id, u.name, u.email, m.role, u.kind = 'bot',
+                CASE WHEN u.kind = 'bot' THEN (SELECT b.last_used_at FROM bots b WHERE b.id = u.id)
+                     ELSE GREATEST(u.last_login, (SELECT max(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id)) END
+         FROM memberships m JOIN users u ON u.id = m.principal_id
+         WHERE m.inbox_id = $1 ORDER BY lower(u.name)",
     )
     .bind(inbox)
     .fetch_all(db)
     .await?;
-    let mut out: Vec<Member> = rows
-        .into_iter()
-        .map(|(id, n, e, r, bot)| Member {
-            person: Some(access::person(id, &n, &e)),
-            email: e,
-            role: Role::parse(&r).unwrap_or(Role::Viewer),
-            pending: false,
-            bot,
-        })
-        .collect();
+    let member = |(id, n, e, r, bot, last): (Uuid, String, String, String, bool, Option<DateTime<Utc>>)| Member {
+        person: Some(access::person(id, &n, &e)),
+        email: e,
+        role: Role::parse(&r).unwrap_or(Role::Viewer),
+        pending: false,
+        bot,
+        last_active: last.map(|t| t.timestamp_millis()),
+    };
+    let (bots, people): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.4);
+    let mut out: Vec<Member> = people.into_iter().map(member).collect();
     let invites: Vec<(String, String)> =
         sqlx::query_as("SELECT email, role FROM invites WHERE inbox_id = $1 AND expires_at > now() ORDER BY email")
             .bind(inbox)
             .fetch_all(db)
             .await?;
-    out.extend(invites.into_iter().map(|(e, r)| Member { person: None, email: e, role: Role::parse(&r).unwrap_or(Role::Viewer), pending: true, bot: false }));
+    out.extend(invites.into_iter().map(|(e, r)| Member {
+        person: None,
+        email: e,
+        role: Role::parse(&r).unwrap_or(Role::Viewer),
+        pending: true,
+        bot: false,
+        last_active: None,
+    }));
+    // Bots go last, after people and pending invites.
+    out.extend(bots.into_iter().map(member));
     Ok(out)
 }
 
@@ -235,6 +248,8 @@ pub async fn delete_inbox(State(s): State<AppState>, user: CurrentUser, Path(inb
         .fetch_all(&s.db)
         .await?;
     st_delete(&s.st, &inbox.stalwart_principal_id).await;
+    // Its bots belong to it alone and go with it.
+    sqlx::query("DELETE FROM users WHERE id IN (SELECT id FROM bots WHERE inbox_id = $1)").bind(inbox.id).execute(&s.db).await?;
     sqlx::query("DELETE FROM inboxes WHERE id = $1").bind(inbox.id).execute(&s.db).await?;
     audit(&s.db, Some(user.id), None, "inbox.deleted", None, Some(&inbox.address), "web").await?;
     for (m,) in members {
@@ -259,9 +274,11 @@ async fn invite_one(s: &AppState, by: &CurrentUser, inbox: &InboxRow, raw: &str,
     if !recipients::valid(&email) {
         return Err(AppError::BadRequest(format!("{email} is not a valid address")));
     }
-    let existing: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1").bind(&email).fetch_optional(&s.db).await?;
+    let existing: Option<(Uuid, bool)> =
+        sqlx::query_as("SELECT id, kind = 'bot' FROM users WHERE lower(email) = $1").bind(&email).fetch_optional(&s.db).await?;
     match existing {
-        Some((uid,)) => {
+        Some((_, true)) => return Err(crate::bots::one_mailbox()),
+        Some((uid, false)) => {
             sqlx::query(
                 "INSERT INTO memberships (principal_id, inbox_id, role) VALUES ($1, $2, $3)
                  ON CONFLICT (principal_id, inbox_id) DO UPDATE SET role = $3",
@@ -401,6 +418,13 @@ pub async fn change_role(State(s): State<AppState>, user: CurrentUser, Path(inbo
     let uid: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1").bind(&email).fetch_optional(&s.db).await?;
     if let (Some(role), Some((id,))) = (req.role, uid) {
         crate::bots::check_role(&s.db, id, role).await?;
+    }
+    if let (None, Some((id,))) = (req.role, uid) {
+        if crate::bots::is_bot(&s.db, id).await? {
+            // A bot lives in this one mailbox: removing it deletes it.
+            crate::bots::remove(&s, &user, id).await?;
+            return Ok(Json(admin_inbox(&s.db, &inbox).await?));
+        }
     }
     match (req.role, uid) {
         (Some(role), Some((uid,))) => {
@@ -932,8 +956,8 @@ pub async fn set_user_membership(
         .fetch_optional(&s.db)
         .await?
         .ok_or_else(|| AppError::NotFound("User not found".into()))?;
-    if let Some(role) = req.role {
-        crate::bots::check_role(&s.db, uid, role).await?;
+    if crate::bots::is_bot(&s.db, uid).await? {
+        return Err(crate::bots::one_mailbox());
     }
     match req.role {
         Some(role) => {

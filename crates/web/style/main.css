@@ -711,3 +711,22 @@ a.person:hover b { text-decoration: underline; }
 .expiry-input input[type=date] { width: auto; }
 .check-inline { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; cursor: pointer; }
 .drafter-note { align-self: center; }
+.add-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: -4px 0 4px; }
+.add-tabs button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--muted); font: inherit; font-weight: 600; font-size: .9rem; cursor: pointer; border-radius: 0; }
+.add-tabs button i { display: inline-flex; width: 16px; }
+.add-tabs button i svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.add-tabs button.active { color: var(--accent-ink); border-bottom-color: var(--accent); }
+.add-tabs button:hover { color: var(--ink); }
+.add-bot { flex-wrap: wrap; }
+.card .add-bot input[type=text], .card .add-bot input:not([type]) { flex: 1 1 180px; }
+.card .add-bot .expiry-input input[type=date] { flex: none; width: auto; }
+.add-bot .expiry-input { gap: 10px; }
+.members .bot-row td { background: color-mix(in srgb, var(--accent-soft) 35%, transparent); }
+.members .nowrap { white-space: nowrap; }
+.prompt-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
+pre.ai-prompt { max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunken); font-size: .8rem; line-height: 1.45; }
+.key-form { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.key-form .primary { display: inline-flex; align-items: center; gap: 6px; }
+.key-form .primary i { display: inline-flex; width: 16px; }
+.role-field { margin-top: 14px; max-width: 260px; }
+.card .add-bot input[type=checkbox] { flex: none; width: auto; height: auto; }

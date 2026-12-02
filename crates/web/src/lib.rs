@@ -98,7 +98,6 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("mailboxes/:slug") view=admin::ManageMailbox/>
                     <Route path=path!("mailboxes") view=admin::Mailboxes/>
                     <Route path=path!("bots/:id") view=admin::BotDetail/>
-                    <Route path=path!("bots") view=admin::Bots/>
                     <Route path=path!("users/:id") view=admin::UserDetail/>
                     <Route path=path!("users") view=admin::Users/>
                     <Route path=path!("invites/:email") view=admin::InviteDetail/>

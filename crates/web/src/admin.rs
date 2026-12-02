@@ -20,6 +20,8 @@ struct AdminData {
     overview: RwSignal<Option<AdminOverview>>,
     error: RwSignal<Option<String>>,
     version: RwSignal<u64>,
+    /// A bot key just made: shown once, then gone for good.
+    bot_key: RwSignal<Option<BotKeyIssued>>,
 }
 
 impl AdminData {
@@ -57,7 +59,7 @@ fn run<T: 'static>(fut: Fut<T>, ok: &'static str, after: impl FnOnce(T) + 'stati
 #[component]
 pub fn AdminShell() -> impl IntoView {
     let ctx = ctx();
-    let d = AdminData { overview: RwSignal::new(None), error: RwSignal::new(None), version: RwSignal::new(0) };
+    let d = AdminData { overview: RwSignal::new(None), error: RwSignal::new(None), version: RwSignal::new(0), bot_key: RwSignal::new(None) };
     provide_context(d);
     Effect::new(move |_| {
         let _ = d.version.get();
@@ -72,12 +74,20 @@ pub fn AdminShell() -> impl IntoView {
         });
     });
     let pathname = use_location().pathname;
+    // A new bot key is shown once: leaving the page drops it for good.
+    Effect::new(move |prev: Option<String>| {
+        let p = pathname.get();
+        if prev.is_some_and(|q| q != p) {
+            d.bot_key.set(None);
+        }
+        p
+    });
     let is_admin = move || ctx.me.with(|m| m.as_ref().map(|m| m.is_admin).unwrap_or(false));
     let link = move |href: &'static str, glyph: &'static str, label: &'static str| {
         view! {
             <A href=href attr:class=move || {
                 let p = pathname.get();
-                let active = p == href || p.starts_with(&format!("{href}/")) || (href == "/admin/mailboxes" && (p == "/admin" || p == "/admin/domains"));
+                let active = p == href || p.starts_with(&format!("{href}/")) || (href == "/admin/mailboxes" && (p == "/admin" || p == "/admin/domains" || p.starts_with("/admin/bots/")));
                 if active { "nav-button active" } else { "nav-button" }
             }>
                 <i inner_html=icon(glyph)></i><span>{label}</span>
@@ -92,7 +102,6 @@ pub fn AdminShell() -> impl IntoView {
                 <a class="nav-button back-link" href="/"><i inner_html=icon("back")></i><span>"Back to mail"</span></a>
                 <nav>
                     {link("/admin/mailboxes", "inbox", "Mailboxes")}
-                    {link("/admin/bots", "bot", "Bots")}
                     <Show when=is_admin>
                         {link("/admin/users", "users", "Users")}
                         {link("/admin/system", "server", "System settings")}
@@ -499,6 +508,37 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
     };
     let d = data();
     let users = move || d.overview.with(|o| o.as_ref().map(|o| o.users.clone()).unwrap_or_default());
+    // Add box: people or a bot. Stays on "Add bot" while this mailbox's new key is shown.
+    let inbox_id = inbox.id.clone();
+    let adding_bot = RwSignal::new(d.bot_key.with_untracked(|k| k.as_ref().is_some_and(|k| k.bot.inbox_id == inbox_id)));
+    let bot_name = RwSignal::new(String::new());
+    let bot_role = RwSignal::new(Role::Drafter);
+    let bot_never = RwSignal::new(false);
+    let bot_until = RwSignal::new(default_expiry());
+    let add_bot = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let expires_at = match expiry_value(bot_never, bot_until) {
+            Ok(v) => v,
+            Err(m) => return ctx.toast(m, None),
+        };
+        let url = format!("/admin/inboxes/{}/bots", id.get_value());
+        let req = BotCreate { name: bot_name.get_untracked(), role: bot_role.get_untracked(), expires_at };
+        run(Box::pin(async move { api::post::<_, BotKeyIssued>(&url, &req).await }), "Bot added", move |k| d.bot_key.set(Some(k)));
+    };
+    let delete_bot = move |bot_id: String, name: String| {
+        let url = format!("/bots/{}", api::enc(&bot_id));
+        ctx.ask(
+            format!("Delete {name}?"),
+            "A bot belongs to this mailbox only, so removing it deletes it: its key stops working at once and its own drafts are removed.",
+            "Delete bot",
+            move || {
+                let url = url.clone();
+                act_then(Box::pin(async move { api::delete::<ActionResult>(&url).await }), |_| {});
+            },
+        );
+    };
+    let this_inbox = inbox.id.clone();
+    let new_key = move || d.bot_key.get().filter(|k| k.bot.inbox_id == this_inbox);
     // Add-people picker: people who use PoPosta but have no access here,
     // filtered by what is being typed after the last comma.
     let member_emails = StoredValue::new(inbox.members.iter().map(|m| m.email.to_lowercase()).collect::<Vec<_>>());
@@ -675,28 +715,41 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
                 <h2>"Members"</h2>
                 <div class="table-wrap">
                 <table class="members">
-                    <thead><tr><th>"Person"</th><th>"Role"</th><th></th></tr></thead>
+                    <thead><tr><th>"Member"</th><th>"Role"</th><th>"Last active"</th><th></th></tr></thead>
                     <tbody>
                         {inbox.members.iter().map(|m| {
                             let email = m.email.clone();
                             let email2 = m.email.clone();
-                                            let role = m.role;
+                            let role = m.role;
                             let choices: &'static [Role] = if m.bot { &Role::BOT } else { &Role::ALL };
+                            let last = match m.last_active {
+                                Some(t) => util::day_label(t),
+                                None if m.pending => "—".into(),
+                                None => "Never".into(),
+                            };
+                            let bot = m.bot.then(|| m.person.as_ref().map(|p| (p.id.clone(), p.name.clone()))).flatten();
+                            let remove = {
+                                let bot = bot.clone();
+                                move |_| match bot.clone() {
+                                    Some((bid, name)) => delete_bot(bid, name),
+                                    None => set_role(email2.clone(), None),
+                                }
+                            };
                             view! {
-                                <tr>
+                                <tr class:bot-row=m.bot>
                                     <td>
-                                        {match &m.person {
-                                            Some(p) if m.bot => {
-                                                let (href, bot_name) = (format!("/admin/bots/{}", p.id), p.name.clone());
+                                        {match (&m.person, &bot) {
+                                            (_, Some((bid, bname))) => {
+                                                let (href, bot_name) = (format!("/admin/bots/{bid}"), bname.clone());
                                                 view! {
-                                                    <A href=href attr:class="person">
+                                                    <A href=href attr:class="person" attr:data-tip="Rename, change its key">
                                                         <span class="avatar bot-avatar" inner_html=icon("bot")></span>
-                                                        <span><b>{bot_name}" "<span class="chip small-chip">"Bot"</span></b><small>"API key"</small></span>
+                                                        <span><b>{bot_name}" "<span class="chip small-chip">"Bot"</span></b><small>"API key · click to manage"</small></span>
                                                     </A>
                                                 }.into_any()
                                             }
-                                            Some(p) => view! { <span class="person"><span class=format!("avatar av-{}", p.color)>{p.initials.clone()}</span><span><b>{p.name.clone()}</b><small>{p.email.clone()}</small></span></span> }.into_any(),
-                                            None => view! { <span class="person"><span class="avatar">"?"</span><span><b>{m.email.clone()}</b><small>"Invited — joins on first sign-in"</small></span></span> }.into_any(),
+                                            (Some(p), None) => view! { <span class="person"><span class=format!("avatar av-{}", p.color)>{p.initials.clone()}</span><span><b>{p.name.clone()}</b><small>{p.email.clone()}</small></span></span> }.into_any(),
+                                            (None, None) => view! { <span class="person"><span class="avatar">"?"</span><span><b>{m.email.clone()}</b><small>"Invited — joins on first sign-in"</small></span></span> }.into_any(),
                                         }}
                                     </td>
                                     <td>
@@ -706,15 +759,35 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
                                             }).collect_view()}
                                         </select>
                                     </td>
-                                    <td><button class="icon" data-tip="Remove from mailbox" aria-label="Remove" on:click=move |_| set_role(email2.clone(), None)><i inner_html=icon("trash")></i></button></td>
+                                    <td class="muted nowrap">{last}</td>
+                                    <td><button class="icon" data-tip=if m.bot { "Delete bot" } else { "Remove from mailbox" } aria-label="Remove" on:click=remove><i inner_html=icon("trash")></i></button></td>
                                 </tr>
                             }
                         }).collect_view()}
                     </tbody>
                 </table>
                 </div>
+                {move || new_key().map(|k| view! { <KeyReveal issued=k on_done=Callback::new(move |_| d.bot_key.set(None))/> })}
                 <div class="add-people-box">
-                <h3>"Add people"</h3>
+                <div class="add-tabs" role="tablist">
+                    <button type="button" role="tab" class:active=move || !adding_bot.get() aria-selected=move || (!adding_bot.get()).to_string()
+                        on:click=move |_| adding_bot.set(false)><i inner_html=icon("users")></i>"Add people"</button>
+                    <button type="button" role="tab" class:active=move || adding_bot.get() aria-selected=move || adding_bot.get().to_string()
+                        on:click=move |_| adding_bot.set(true)><i inner_html=icon("bot")></i>"Add bot"</button>
+                </div>
+                <Show when=move || adding_bot.get()>
+                    <form class="add-people add-bot" on:submit=add_bot>
+                        <input required=true maxlength="80" placeholder="Bot name, e.g. Support triage" aria-label="Bot name"
+                            prop:value=move || bot_name.get() on:input=move |ev| bot_name.set(event_target_value(&ev))/>
+                        <select aria-label="Bot role" on:change=move |ev| bot_role.set(Role::parse(&event_target_value(&ev)).unwrap_or(Role::Drafter))>
+                            {Role::BOT.into_iter().map(|r| view! { <option value=r.as_str() selected=r == Role::Drafter>{r.label()}</option> }).collect_view()}
+                        </select>
+                        <ExpiryInput never=bot_never until=bot_until/>
+                        <button class="primary" type="submit">"Add bot"</button>
+                    </form>
+                    <small class="hint">"The bot belongs to this mailbox only and reaches it through the API or MCP with its key. The key and a prompt for your AI assistant are shown once, right after you add it; later you can only replace the key (with a new expiry) on the bot's page."</small>
+                </Show>
+                <Show when=move || !adding_bot.get()>
                 <form class="add-people" on:submit=invite>
                     <div class="people-picker">
                         <input placeholder="Pick a person or type an email address" aria-label="People to add" autocomplete="off"
@@ -748,6 +821,7 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
                     <button class="primary" type="submit">"Add"</button>
                 </form>
                 <small class="hint">"Pick people from the list or type any email address; separate several with commas. Anyone who hasn’t signed in yet gets access on their first sign-in."</small>
+                </Show>
                 </div>
                 <div class="help-block"><RolesHelp/></div>
             </section>
@@ -789,11 +863,8 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
 fn MailboxRoles(
     #[prop(into)] current: Signal<Vec<(String, Role)>>,
     on_change: Callback<(String, Option<Role>)>,
-    /// Bots can't be Managers.
-    #[prop(optional)]
-    bot: bool,
 ) -> impl IntoView {
-    let choices: &'static [Role] = if bot { &Role::BOT } else { &Role::ALL };
+    let choices: &'static [Role] = &Role::ALL;
     let d = data();
     view! {
         <div class="table-wrap">
@@ -1325,7 +1396,7 @@ pub fn RolesHelp(#[prop(optional)] open: bool) -> impl IntoView {
                 <tr><th>"Manager"<small>"per mailbox"</small></th>
                     <td>"Everything a User can, plus: add and remove people in this mailbox, change their roles, manage the mailbox's bots and their keys, and change the mailbox's display name and plus-address label setting."</td></tr>
                 <tr><th>"Bot"<small>"API key"</small></th>
-                    <td>"Reaches PoPosta with a key instead of signing in, as Viewer, Drafter or User in each mailbox it's given. Never a Manager."</td></tr>
+                    <td>"Belongs to exactly one mailbox and reaches it with an API key instead of signing in, as Viewer, Drafter or User. Never a Manager. A mailbox can have several bots."</td></tr>
                 <tr><th>"PoPosta admin"<small>"global"</small></th>
                     <td>"Runs PoPosta: creates and deletes mailboxes, adds aliases and domains, sets mailbox icons, manages every person, bot and invitation, grants PoPosta admin, signs people out and deletes them, sees system settings and the audit log. A PoPosta admin reads a mailbox's mail only if they are also a member of it."</td></tr>
             </table>
@@ -1624,8 +1695,10 @@ pub fn AuditLog() -> impl IntoView {
 }
 
 // ---------------------------------------------------------------------------
-// Bots: API access with one key
+// Bots: one mailbox each, API access with one key
 // ---------------------------------------------------------------------------
+
+const DAY_MS: i64 = 86_400_000;
 
 /// "YYYY-MM-DD" -> the end of that day (UTC), in milliseconds.
 fn date_to_ms(s: &str) -> Option<i64> {
@@ -1642,12 +1715,12 @@ fn date_to_ms(s: &str) -> Option<i64> {
     let doy = (153 * mp + 2) / 5 + d - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146097 + doe - 719468;
-    Some(days * 86_400_000 + 86_399_000)
+    Some(days * DAY_MS + 86_399_000)
 }
 
 /// Milliseconds -> "YYYY-MM-DD" (UTC), for a date input.
 fn ms_to_date(ms: i64) -> String {
-    let z = ms.div_euclid(86_400_000) + 719468;
+    let z = ms.div_euclid(DAY_MS) + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;
     let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
@@ -1659,61 +1732,70 @@ fn ms_to_date(ms: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
-fn bot_status(b: &BotInfo) -> AnyView {
-    if b.expired {
-        view! { <span class="chip danger-chip small-chip">"Expired"</span> }.into_any()
-    } else if b.key.is_none() {
-        view! { <span class="chip warn-chip small-chip">"No key"</span> }.into_any()
-    } else {
-        view! { <span class="chip primary-chip small-chip">"Active"</span> }.into_any()
+/// New keys default to 90 days.
+fn default_expiry() -> String {
+    ms_to_date(util::now_ms() + 90 * DAY_MS)
+}
+
+fn key_status(k: Option<&BotKeyInfo>) -> AnyView {
+    match k {
+        None => view! { <span class="chip warn-chip small-chip">"No key"</span> }.into_any(),
+        Some(k) if k.expired => view! { <span class="chip danger-chip small-chip">"Key expired"</span> }.into_any(),
+        Some(_) => view! { <span class="chip primary-chip small-chip">"Active"</span> }.into_any(),
     }
 }
 
-fn expiry_text(b: &BotInfo) -> String {
-    match b.expires_at {
+fn expiry_text(k: &BotKeyInfo) -> String {
+    match k.expires_at {
         None => "Never expires".into(),
-        Some(t) if b.expired => format!("Expired {}", util::list_time(t)),
-        Some(t) => format!("Expires {}", util::list_time(t)),
+        Some(t) if k.expired => format!("Expired on {}", ms_to_date(t)),
+        Some(t) => format!("Expires on {}", ms_to_date(t)),
     }
 }
 
-/// A freshly made key, shown once.
+/// A freshly made key and its AI prompt, shown once.
 #[component]
-fn KeyReveal(key: String, on_done: Callback<()>) -> impl IntoView {
+fn KeyReveal(issued: BotKeyIssued, on_done: Callback<()>) -> impl IntoView {
     let ctx = ctx();
-    let copy = key.clone();
+    let (key, prompt) = (issued.key.clone(), issued.prompt.clone());
+    let (key_copy, prompt_copy) = (key.clone(), prompt.clone());
+    let expiry = issued.bot.key.as_ref().map(expiry_text).unwrap_or_default();
     view! {
         <section class="card key-reveal">
             <div class="card-head">
-                <h2><i inner_html=icon("key")></i>"Copy the key now"</h2>
-                <button class="icon-text" on:click=move |_| on_done.run(())>"Done"</button>
+                <h2><i inner_html=icon("key")></i>{format!("Key for {}", issued.bot.name)}</h2>
+                <button class="icon-text" on:click=move |_| on_done.run(())>"Done, hide it"</button>
             </div>
-            <p class="hint">"This is the only time the key is shown. Store it where the bot runs; if it's lost, make a new one."</p>
+            <p class="hint">{format!("Copy it now: this is the only time it's shown. {expiry}; the key and its expiry can't be changed later, only replaced together on the bot's page.")}</p>
             <div class="key-box">
-                <code>{key.clone()}</code>
-                <button class="icon-text" on:click=move |_| { crate::ui::copy_text(&copy); ctx.toast("Key copied", None); }>
-                    <i inner_html=icon("copy")></i>"Copy"</button>
+                <code>{key}</code>
+                <button class="icon" data-tip="Copy key" aria-label="Copy key" on:click=move |_| { crate::ui::copy_text(&key_copy); ctx.toast("Key copied", None); }>
+                    <i inner_html=icon("copy")></i></button>
             </div>
-            <p class="hint">"Send it as "<code>"Authorization: Bearer "{key.chars().take(12).collect::<String>()}"…"</code>" to the JSON API ("<code>"/api/v1"</code>") or the MCP endpoint ("<code>"/mcp"</code>"). "
-                <a href="/api/docs" rel="external" target="_blank">"API documentation"</a></p>
+            <div class="prompt-head">
+                <b>"Prompt for ChatGPT, Claude or another AI assistant"</b>
+                <button class="icon" data-tip="Copy prompt" aria-label="Copy prompt" on:click=move |_| { crate::ui::copy_text(&prompt_copy); ctx.toast("Prompt copied", None); }>
+                    <i inner_html=icon("copy")></i></button>
+            </div>
+            <p class="hint">"Paste it into a chat as is: it has the key, the MCP address and the rules for this bot's role. The assistant must be able to reach this server over the network."</p>
+            <pre class="ai-prompt">{prompt}</pre>
         </section>
     }
 }
 
 /// Never / a date.
 #[component]
-fn ExpiryInput(never: RwSignal<bool>, until: RwSignal<String>, #[prop(optional, into)] disabled: Signal<bool>) -> impl IntoView {
+fn ExpiryInput(never: RwSignal<bool>, until: RwSignal<String>) -> impl IntoView {
     view! {
         <div class="expiry-input">
-            <label class="check-inline">
-                <input type="checkbox" prop:checked=move || never.get() prop:disabled=move || disabled.get()
-                    on:change=move |ev| never.set(event_target_checked(&ev))/>
-                "Never expires"
-            </label>
             <Show when=move || !never.get()>
-                <input type="date" required=true prop:value=move || until.get() prop:disabled=move || disabled.get()
+                <input type="date" required=true aria-label="Key expires on" prop:value=move || until.get()
                     on:input=move |ev| until.set(event_target_value(&ev))/>
             </Show>
+            <label class="check-inline">
+                <input type="checkbox" prop:checked=move || never.get() on:change=move |ev| never.set(event_target_checked(&ev))/>
+                "Never expires"
+            </label>
         </div>
     }
 }
@@ -1725,157 +1807,30 @@ fn expiry_value(never: RwSignal<bool>, until: RwSignal<String>) -> Result<Option
     date_to_ms(&until.get_untracked()).map(Some).ok_or("Pick an expiry date, or tick “Never expires”")
 }
 
-#[component]
-pub fn Bots() -> impl IntoView {
-    let ctx = ctx();
-    let bots = RwSignal::new(None::<Vec<BotInfo>>);
-    let error = RwSignal::new(None::<String>);
-    let version = RwSignal::new(0u64);
-    Effect::new(move |_| {
-        let _ = version.get();
-        spawn_local(async move {
-            match api::get::<Vec<BotInfo>>("/bots").await {
-                Ok(b) => bots.set(Some(b)),
-                Err(e) => error.set(Some(e.message)),
-            }
-        });
-    });
-    let creating = RwSignal::new(false);
-    let name = RwSignal::new(String::new());
-    let never = RwSignal::new(true);
-    let until = RwSignal::new(String::new());
-    let roles = RwSignal::new(Vec::<(String, Role)>::new());
-    let issued = RwSignal::new(None::<BotKeyIssued>);
-    let busy = RwSignal::new(false);
-    let on_role = Callback::new(move |(inbox_id, role): (String, Option<Role>)| {
-        roles.update(|v| {
-            v.retain(|(k, _)| *k != inbox_id);
-            if let Some(r) = role {
-                v.push((inbox_id, r));
-            }
-        })
-    });
-    let create = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
-        let expires_at = match expiry_value(never, until) {
-            Ok(v) => v,
-            Err(m) => return ctx.toast(m, None),
-        };
-        let req = BotInput {
-            name: name.get_untracked(),
-            expires_at,
-            memberships: roles.get_untracked().into_iter().map(|(inbox_id, r)| UserMembershipUpdate { inbox_id, role: Some(r) }).collect(),
-        };
-        busy.set(true);
-        spawn_local(async move {
-            match api::post::<_, BotKeyIssued>("/bots", &req).await {
-                Ok(k) => {
-                    ctx.toast(format!("{} created", k.bot.name), None);
-                    issued.set(Some(k));
-                    creating.set(false);
-                    name.set(String::new());
-                    never.set(true);
-                    until.set(String::new());
-                    roles.set(vec![]);
-                    version.update(|v| *v += 1);
-                }
-                Err(e) => ctx.error(&e),
-            }
-            busy.set(false);
-        });
-    };
-    view! {
-        <div class="admin-body">
-            <div class="page-head">
-                <h1>"Bots"</h1>
-                <Show when=move || !creating.get()>
-                    <button class="primary push-right" on:click=move |_| creating.set(true)><i inner_html=icon("plus")></i>"New bot"</button>
-                </Show>
-            </div>
-            {move || error.get().map(|e| view! { <div class="card empty">{e}</div> })}
-            {move || issued.get().map(|k| view! {
-                <KeyReveal key=k.key on_done=Callback::new(move |_| issued.set(None))/>
-            })}
-            <Show when=move || creating.get()>
-                <section class="card">
-                    <h2>"New bot"</h2>
-                    <form class="form-grid" on:submit=create>
-                        <label>"Name"<input required=true maxlength="80" placeholder="e.g. Support triage" prop:value=move || name.get()
-                            on:input=move |ev| name.set(event_target_value(&ev))/></label>
-                        <div class="field"><span class="field-label">"Expiry"</span><ExpiryInput never until/></div>
-                        <div class="field"><span class="field-label">"Mailboxes and roles"</span>
-                            <MailboxRoles current=Signal::derive(move || roles.get()) on_change=on_role bot=true/></div>
-                        <div class="dialog-actions">
-                            <button class="primary" type="submit" prop:disabled=move || busy.get()>"Create bot and key"</button>
-                            <button class="icon-text" type="button" on:click=move |_| creating.set(false)>"Cancel"</button>
-                        </div>
-                    </form>
-                </section>
-            </Show>
-            <section class="card">
-                {move || bots.get().map(|list| if list.is_empty() {
-                    view! { <p class="muted">"No bots yet. A bot reads and writes mail through the API or MCP with its own key, limited to the roles you give it."</p> }.into_any()
-                } else {
-                    view! {
-                        <div class="table-wrap">
-                        <table class="members bots-table">
-                            <thead><tr><th>"Bot"</th><th>"Mailboxes"</th><th>"Key"</th><th>"Last used"</th></tr></thead>
-                            <tbody>
-                                {list.into_iter().map(|b| {
-                                    let href = format!("/admin/bots/{}", b.id);
-                                    let bot_name = b.name.clone();
-                                    let status = bot_status(&b);
-                                    let expiry = expiry_text(&b);
-                                    let chips = mailbox_chips(&b.memberships);
-                                    let key = b.key.as_ref().map(|k| format!("{}…", k.prefix));
-                                    let last_used = b.key.as_ref().and_then(|k| k.last_used).map(util::list_time).unwrap_or_else(|| "Never".into());
-                                    view! {
-                                        <tr>
-                                            <td><A href=href attr:class="person">
-                                                <span class="avatar bot-avatar" inner_html=icon("bot")></span>
-                                                <span><b>{bot_name}" "{status}</b><small>{expiry}</small></span>
-                                            </A></td>
-                                            <td>{chips}</td>
-                                            <td>{match key {
-                                                Some(k) => view! { <code>{k}</code> }.into_any(),
-                                                None => view! { <span class="muted">"None"</span> }.into_any(),
-                                            }}</td>
-                                            <td class="muted nowrap">{last_used}</td>
-                                        </tr>
-                                    }
-                                }).collect_view()}
-                            </tbody>
-                        </table>
-                        </div>
-                    }.into_any()
-                })}
-            </section>
-            <section class="card"><RolesHelp/></section>
-        </div>
-    }
-}
-
+/// A bot's page: rename, role, a new key with a new expiry, revoke, delete.
 #[component]
 pub fn BotDetail() -> impl IntoView {
     let ctx = ctx();
+    let d = data();
     let params = use_params_map();
     let bot_id = Memo::new(move |_| params.read().get("id").unwrap_or_default());
     let bot = RwSignal::new(None::<BotInfo>);
     let missing = RwSignal::new(false);
     let version = RwSignal::new(0u64);
-    let issued = RwSignal::new(None::<String>);
     let name = RwSignal::new(String::new());
-    let never = RwSignal::new(true);
+    let never = RwSignal::new(false);
     let until = RwSignal::new(String::new());
+    let busy = RwSignal::new(false);
     let show = move |b: BotInfo| {
         name.set(b.name.clone());
-        never.set(b.expires_at.is_none());
-        until.set(b.expires_at.map(ms_to_date).unwrap_or_default());
         bot.set(Some(b));
     };
     Effect::new(move |_| {
         let id = bot_id.get();
         let _ = version.get();
+        if until.get_untracked().is_empty() {
+            until.set(default_expiry());
+        }
         spawn_local(async move {
             match api::get::<BotInfo>(&format!("/bots/{}", api::enc(&id))).await {
                 Ok(b) => {
@@ -1888,55 +1843,65 @@ pub fn BotDetail() -> impl IntoView {
         });
     });
     let url = move |tail: &str| format!("/bots/{}{tail}", api::enc(&bot_id.get_untracked()));
-    let can_manage = Signal::derive(move || bot.with(|b| b.as_ref().is_some_and(|b| b.can_manage)));
-    let save = move |ev: leptos::ev::SubmitEvent| {
+    let rename = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let req = BotRename { name: name.get_untracked() };
+        if bot.with_untracked(|b| b.as_ref().is_some_and(|b| b.name == req.name.trim())) {
+            return;
+        }
+        let u = url("");
+        run(Box::pin(async move { api::put::<_, BotInfo>(&u, &req).await }), "Bot renamed", move |b| show(b));
+    };
+    let set_role = move |role: Option<Role>| {
+        let Some(b) = bot.get_untracked() else { return };
+        let Some(role) = role else { return };
+        let u = format!("/admin/inboxes/{}/members", b.inbox_id);
+        let req = RoleChange { email: b.email, role: Some(role) };
+        run(Box::pin(async move { api::put::<_, AdminInbox>(&u, &req).await }), "Role updated", move |_| version.update(|v| *v += 1));
+    };
+    let generate = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let expires_at = match expiry_value(never, until) {
             Ok(v) => v,
             Err(m) => return ctx.toast(m, None),
         };
-        let req = BotInput { name: name.get_untracked(), expires_at, memberships: vec![] };
-        let u = url("");
-        spawn_local(async move {
-            match api::put::<_, BotInfo>(&u, &req).await {
-                Ok(b) => {
-                    ctx.toast("Bot saved", None);
-                    show(b);
-                }
-                Err(e) => ctx.error(&e),
-            }
-        });
-    };
-    let new_key = move |had_key: bool| {
+        let had_key = bot.with_untracked(|b| b.as_ref().is_some_and(|b| b.key.is_some()));
         let u = url("/key");
         let go = move || {
             let u = u.clone();
+            busy.set(true);
             spawn_local(async move {
-                match api::post::<_, BotKeyIssued>(&u, &()).await {
+                match api::post::<_, BotKeyIssued>(&u, &BotKeyRequest { expires_at }).await {
                     Ok(k) => {
-                        ctx.toast("New key made", None);
-                        issued.set(Some(k.key));
-                        show(k.bot);
+                        ctx.toast("New key generated", None);
+                        show(k.bot.clone());
+                        d.bot_key.set(Some(k));
                     }
                     Err(e) => ctx.error(&e),
                 }
+                busy.set(false);
             });
         };
         if had_key {
-            ctx.ask("Make a new key?", "The current key stops working at once. Whatever uses it needs the new one.", "Make new key", go);
+            ctx.ask(
+                "Replace the key?",
+                "The current key stops working at once. The new key comes with the expiry you picked; whatever uses the old key needs the new one.",
+                "Generate new key",
+                go,
+            );
         } else {
             go();
         }
     };
-    let delete_key = move |_| {
+    let revoke = move |_| {
         let u = url("/key");
-        ctx.ask("Delete the key?", "The bot can't reach PoPosta until someone makes a new key.", "Delete key", move || {
+        ctx.ask("Revoke the key?", "The bot can't reach PoPosta until someone generates a new key.", "Revoke key", move || {
             let u = u.clone();
             spawn_local(async move {
                 match api::delete::<BotInfo>(&u).await {
                     Ok(b) => {
-                        ctx.toast("Key deleted", None);
-                        issued.set(None);
+                        ctx.toast("Key revoked", None);
+                        d.bot_key.set(None);
                         show(b);
                     }
                     Err(e) => ctx.error(&e),
@@ -1944,96 +1909,85 @@ pub fn BotDetail() -> impl IntoView {
             });
         });
     };
-    let set_role = Callback::new(move |(inbox_id, role): (String, Option<Role>)| {
-        let u = url("/memberships");
-        let req = UserMembershipUpdate { inbox_id, role };
-        act_then(Box::pin(async move { api::put::<_, ActionResult>(&u, &req).await }), move |_| version.update(|v| *v += 1));
-    });
-    let roles = Signal::derive(move || {
-        bot.with(|b| b.as_ref().map(|b| b.memberships.iter().map(|m| (m.inbox_slug.clone(), m.role)).collect()).unwrap_or_default())
-    });
     let navigate = use_navigate();
-    let delete_bot = move |bot_name: String| {
+    let delete_bot = move |bot_name: String, back: String| {
         let u = url("");
         let navigate = navigate.clone();
-        ctx.ask(format!("Delete {bot_name}?"), "Its key stops working, and its mailbox access and its own drafts are removed. This cannot be undone.", "Delete bot", move || {
-            let u = u.clone();
-            let navigate = navigate.clone();
+        ctx.ask(format!("Delete {bot_name}?"), "Its key stops working and its own drafts are removed. This cannot be undone.", "Delete bot", move || {
+            let (u, navigate, back) = (u.clone(), navigate.clone(), back.clone());
             act_then(Box::pin(async move { api::delete::<ActionResult>(&u).await }), move |ok| {
                 if ok {
-                    navigate("/admin/bots", Default::default());
+                    navigate(&back, Default::default());
                 }
             });
         });
     };
-    let locked = Signal::derive(move || !can_manage.get());
     view! {
         <div class="admin-body">
-            <A href="/admin/bots" attr:class="back-crumb"><i inner_html=icon("back")></i>"All bots"</A>
             <Show when=move || missing.get()>
+                <A href="/admin/mailboxes" attr:class="back-crumb"><i inner_html=icon("back")></i>"All mailboxes"</A>
                 <div class="card empty">"This bot no longer exists, or isn't in a mailbox you manage."</div>
             </Show>
-            {move || issued.get().map(|k| view! { <KeyReveal key=k on_done=Callback::new(move |_| issued.set(None))/> })}
             {move || bot.get().map(|b| {
-                let has_key = b.key.is_some();
+                let back = format!("/admin/mailboxes/{}", b.inbox_slug);
                 let delete_bot = delete_bot.clone();
-                let bot_name = b.name.clone();
+                let (bot_name, back2) = (b.name.clone(), back.clone());
+                let has_key = b.key.is_some();
+                let role = b.role;
+                let role_in = format!("Role in {}", b.inbox_name);
                 view! {
+                    <A href=back attr:class="back-crumb"><i inner_html=icon("back")></i>{b.inbox_name.clone()}</A>
                     <div class="page-head">
                         <span class="avatar big-avatar bot-avatar" inner_html=icon("bot")></span>
-                        <div><h1>{b.name.clone()}" "{bot_status(&b)}</h1>
-                            <small>{format!("Bot · created {}{}", util::list_time(b.created_at), b.created_by.as_ref().map(|n| format!(" by {n}")).unwrap_or_default())}</small></div>
-                        <span class="muted">{expiry_text(&b)}</span>
+                        <div><h1>{b.name.clone()}" "{key_status(b.key.as_ref())}</h1>
+                            <small>{format!("Bot in {} · created {}{}", b.inbox_address, util::full_time(b.created_at), b.created_by.as_ref().map(|n| format!(" by {n}")).unwrap_or_default())}</small></div>
+                        <span class="muted">{role.label()}</span>
                     </div>
-                    {(!b.can_manage).then(|| view! {
-                        <div class="notice">"This bot is also in mailboxes you don't manage, so only a PoPosta admin or those mailboxes' Managers can change its key, name or expiry. You can still change its role in your mailboxes."</div>
+                    {move || d.bot_key.get().filter(|k| k.bot.id == bot_id.get()).map(|k| view! {
+                        <KeyReveal issued=k on_done=Callback::new(move |_| d.bot_key.set(None))/>
                     })}
                     <section class="card">
                         <div class="card-head">
                             <h2>"Key"</h2>
-                            <Show when=move || can_manage.get()>
-                                <div class="head-actions">
-                                    <button class="icon-text" on:click=move |_| new_key(has_key)><i inner_html=icon("key")></i>{if has_key { "Make new key" } else { "Make key" }}</button>
-                                    {has_key.then(|| view! { <button class="icon-text danger" on:click=delete_key><i inner_html=icon("trash")></i>"Delete key"</button> })}
-                                </div>
-                            </Show>
+                            {has_key.then(|| view! { <button class="icon-text danger" on:click=revoke><i inner_html=icon("trash")></i>"Revoke key"</button> })}
                         </div>
                         {match b.key.clone() {
                             Some(k) => view! {
                                 <table class="kv">
-                                    <tr><th>"Key"</th><td><code>{format!("{}…", k.prefix)}</code></td></tr>
-                                    <tr><th>"Made"</th><td>{format!("{}{}", util::full_time(k.created_at), k.created_by.map(|n| format!(" by {n}")).unwrap_or_default())}</td></tr>
+                                    <tr><th>"Key"</th><td><code>{format!("{}…", k.prefix)}</code>" "<span class="muted">"(the rest was shown once)"</span></td></tr>
+                                    <tr><th>"Generated"</th><td>{format!("{}{}", util::full_time(k.created_at), k.created_by.clone().map(|n| format!(" by {n}")).unwrap_or_default())}</td></tr>
+                                    <tr><th>"Expiry"</th><td>{expiry_text(&k)}</td></tr>
                                     <tr><th>"Last used"</th><td>{k.last_used.map(util::full_time).unwrap_or_else(|| "Never".into())}</td></tr>
-                                    <tr><th>"Expiry"</th><td>{expiry_text(&b)}</td></tr>
                                 </table>
                             }.into_any(),
-                            None => view! { <p class="muted">"No key: the bot can't reach PoPosta. Make one to use it again."</p> }.into_any(),
+                            None => view! { <p class="muted">"No key: the bot can't reach PoPosta. Generate one to use it."</p> }.into_any(),
                         }}
-                    </section>
-                    <section class="card">
-                        <h2>"Name and expiry"</h2>
-                        <form class="form-grid" on:submit=save>
-                            <label>"Name"<input required=true maxlength="80" prop:value=move || name.get() prop:disabled=move || locked.get()
-                                on:input=move |ev| name.set(event_target_value(&ev))/></label>
-                            <div class="field"><span class="field-label">"Expiry"</span><ExpiryInput never until disabled=locked/></div>
-                            <p class="hint">"After the expiry date the key stops working; the bot and its roles stay until you delete it."</p>
-                            <Show when=move || can_manage.get()>
-                                <div class="dialog-actions"><button class="primary" type="submit">"Save"</button></div>
-                            </Show>
+                        <form class="key-form" on:submit=generate>
+                            <span class="field-label">{if has_key { "Replace with a new key that expires on" } else { "New key that expires on" }}</span>
+                            <ExpiryInput never until/>
+                            <button class="primary" type="submit" prop:disabled=move || busy.get()><i inner_html=icon("key")></i>{if has_key { "Generate new key" } else { "Generate key" }}</button>
                         </form>
+                        <p class="hint">"Like any secure API key, the key and its expiry are made together and can't be changed afterwards. A new key replaces the old one at once and is shown only once."</p>
                     </section>
                     <section class="card">
-                        <h2>"Mailboxes and roles"</h2>
-                        <MailboxRoles current=roles on_change=set_role bot=true/>
-                        <p class="hint">"Bots can be Viewer, Drafter or User. Only mailboxes you manage are listed."</p>
+                        <h2>"Name and role"</h2>
+                        <form class="inline-form" on:submit=rename>
+                            <input required=true maxlength="80" aria-label="Bot name" prop:value=move || name.get() on:input=move |ev| name.set(event_target_value(&ev))/>
+                            <button class="icon-text" type="submit">"Rename"</button>
+                        </form>
+                        <div class="field role-field">
+                            <span class="field-label">{role_in}</span>
+                            <select aria-label="Role" on:change=move |ev| set_role(Role::parse(&event_target_value(&ev)))>
+                                {Role::BOT.into_iter().map(|r| view! { <option value=r.as_str() selected=r == role>{r.label()}</option> }).collect_view()}
+                            </select>
+                        </div>
+                        <p class="hint">"A bot belongs to this one mailbox. It can be Viewer, Drafter or User, never Manager."</p>
                     </section>
-                    {b.can_manage.then(|| view! {
-                        <section class="card danger-zone">
-                            <h2>"Delete bot"</h2>
-                            <p class="hint">"Its key stops working, and its mailbox access and its own drafts are removed. Mail it sent and the audit log stay."</p>
-                            <button class="icon-text danger" on:click=move |_| delete_bot(bot_name.clone())><i inner_html=icon("trash")></i>"Delete bot"</button>
-                        </section>
-                    })}
+                    <section class="card danger-zone">
+                        <h2>"Delete bot"</h2>
+                        <p class="hint">"Its key stops working and its own drafts are removed. Mail it sent and the audit log stay."</p>
+                        <button class="icon-text danger" on:click=move |_| delete_bot(bot_name.clone(), back2.clone())><i inner_html=icon("trash")></i>"Delete bot"</button>
+                    </section>
                     <section class="card"><RolesHelp/></section>
                 }
             })}
@@ -2041,18 +1995,38 @@ pub fn BotDetail() -> impl IntoView {
     }
 }
 
-/// How bots reach PoPosta, next to the roles help.
+/// How bots reach PoPosta, next to the roles help, with a prompt to paste
+/// into an AI assistant.
 #[component]
 pub fn BotApiHelp() -> impl IntoView {
+    let ctx = ctx();
+    // The browser's address; set after hydration so the server render matches.
+    let origin = RwSignal::new(String::from("https://poposta.example"));
+    Effect::new(move |_| {
+        #[cfg(feature = "hydrate")]
+        if let Some(o) = web_sys::window().and_then(|w| w.location().origin().ok()) {
+            origin.set(o);
+        }
+    });
+    let prompt = move || {
+        bot_prompt(&origin.get(), "BOT NAME", "MAILBOX", "MAILBOX ADDRESS", None, "PASTE_THE_BOT_KEY_HERE", "expires on the date shown in PoPosta")
+    };
     view! {
         <details class="roles-help">
-            <summary><i inner_html=icon("bot")></i>"Bots and the API"</summary>
+            <summary><i inner_html=icon("bot")></i>"Bots, the API and AI assistants"</summary>
             <ol class="steps">
-                <li>"Under "<A href="/admin/bots">"Bots"</A>", create a bot and give it a role per mailbox: Viewer, Drafter or User. PoPosta admins and the mailboxes' Managers can make, regenerate and delete its key."</li>
+                <li>"On a mailbox's page, switch the add box to "<b>"Add bot"</b>": give it a name, a role (Viewer, Drafter or User) and a key expiry. Each bot belongs to that one mailbox; a mailbox can have several."</li>
+                <li>"Copy the key, or the ready-made prompt for your AI assistant, right away: it's shown only once. Click the bot in the members list to rename it, change its role or generate a new key with a new expiry."</li>
                 <li>"Send the key as "<code>"Authorization: Bearer ppb_…"</code>" with every request."</li>
-                <li>"Programs use the JSON API at "<code>"/api/v1"</code>" on this server (for example "<code>"GET /api/v1/threads?inbox=support"</code>")."</li>
-                <li>"AI agents (Claude and other MCP clients) connect to "<code>"/mcp"</code>" over HTTP: list mailboxes, read and search conversations, write drafts, and send or organize if the role allows."</li>
+                <li>"Programs use the JSON API at "<code>"/api/v1"</code>"; AI agents (Claude, ChatGPT and other MCP clients) connect to "<code>"/mcp"</code>" over HTTP."</li>
             </ol>
+            <div class="prompt-head">
+                <b>"Prompt for ChatGPT or Claude"</b>
+                <button class="icon" data-tip="Copy prompt" aria-label="Copy prompt" on:click=move |_| { crate::ui::copy_text(&prompt()); ctx.toast("Prompt copied", None); }>
+                    <i inner_html=icon("copy")></i></button>
+            </div>
+            <p class="hint">"Replace BOT NAME, MAILBOX (its short name, e.g. support), MAILBOX ADDRESS and the key, then send it to your assistant. A new key comes with this prompt already filled in. The assistant must be able to reach this server over the network."</p>
+            <pre class="ai-prompt">{prompt}</pre>
             <p><a class="icon-text" href="/api/docs" rel="external" target="_blank"><i inner_html=icon("external")></i>"API and MCP documentation"</a></p>
         </details>
     }

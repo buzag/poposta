@@ -27,7 +27,8 @@
 <p class="lead">Bots read and write PoPosta mail through the JSON API or through MCP, with one key each. A bot can do exactly what its role allows in each mailbox.</p>
 
 <h2>1. Get a key</h2>
-<p>In PoPosta, open <b>Admin → Bots</b>, create a bot, give it a role in one or more mailboxes and copy the key. The key is shown only once; regenerate it if it's lost. PoPosta admins, and Managers of every mailbox the bot is in, can rename the bot, change its expiry and make or delete its key.</p>
+<p>In PoPosta, open <b>Admin → Mailboxes → (the mailbox)</b>, switch the add box to <b>Add bot</b>, give the bot a name, a role and an expiry date, and copy the key. Each bot belongs to exactly one mailbox; a mailbox can have several bots with different roles.</p>
+<p>The key is shown only once, together with a ready-to-paste prompt for ChatGPT, Claude or another assistant. The key and its expiry can't be changed afterwards: on the bot's page (click it in the members list) a Manager or PoPosta admin can generate a new key with a new expiry, which stops the old key at once, revoke the key, rename the bot, change its role or delete it.</p>
 <table>
   <tr><th>Role</th><th>The bot can</th></tr>
   <tr><td>Viewer</td><td>Read and search mail, mark conversations read or unread for itself.</td></tr>

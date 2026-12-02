@@ -131,6 +131,34 @@ pub fn list_time(ms: i64) -> String {
     }
 }
 
+/// "Today", "Yesterday" or the date, for "last active" columns.
+pub fn day_label(ms: i64) -> String {
+    #[cfg(feature = "hydrate")]
+    {
+        use js_sys::Date;
+        let d = Date::new(&wasm_bindgen::JsValue::from_f64(ms as f64));
+        let now = Date::new_0();
+        let same_day = |a: &Date, b: &Date| a.get_full_year() == b.get_full_year() && a.get_month() == b.get_month() && a.get_date() == b.get_date();
+        if same_day(&d, &now) {
+            return "Today".into();
+        }
+        let yesterday = Date::new(&wasm_bindgen::JsValue::from_f64(now.get_time() - 86_400_000.0));
+        if same_day(&d, &yesterday) {
+            return "Yesterday".into();
+        }
+        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        if d.get_full_year() == now.get_full_year() {
+            return format!("{} {}", months[d.get_month() as usize], d.get_date());
+        }
+        format!("{} {}, {}", months[d.get_month() as usize], d.get_date(), d.get_full_year())
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = ms;
+        String::new()
+    }
+}
+
 #[cfg(feature = "hydrate")]
 fn clock(d: &js_sys::Date) -> String {
     let h = d.get_hours();
