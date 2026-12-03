@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PoPosta: shared inboxes for small teams, self-hosted</title>
+<meta name="description" content="PoPosta is a self-hosted mail platform where every mailbox is a shared group inbox, with roles, live presence, shared drafts, and bots that work through an API and MCP.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<meta property="og:title" content="PoPosta: shared inboxes for small teams">
+<meta property="og:description" content="Self-hosted group inboxes with roles, live presence, shared drafts, and AI bots over MCP.">
+<style>
+  :root {
+    --bg: #fbfbfd; --surface: #ffffff; --sunken: #f0f0f3; --line: #e7e7ec;
+    --ink: #24242a; --ink-2: #555560; --muted: #74747f;
+    --accent: #5746a3; --accent-ink: #402d79; --accent-soft: #eeebf9; --accent-line: #e4dff2;
+    --lilac: #d3c7f7; --green: #1f8a5b; --amber: #b7791f; --code: #f3f2f7;
+    --shadow: rgba(40, 30, 80, .10);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #16151c; --surface: #1d1c25; --sunken: #23222c; --line: #2e2d38;
+      --ink: #ecebf2; --ink-2: #c3c2cf; --muted: #9897a6;
+      --accent: #a594f0; --accent-ink: #cfc5ff; --accent-soft: #2b2840; --accent-line: #3a3555;
+      --code: #23222c; --shadow: rgba(0, 0, 0, .35);
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+  a { color: var(--accent); }
+  code, pre { font: .86em/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  code { background: var(--code); padding: 1px 6px; border-radius: 5px; }
+  pre { background: var(--code); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; overflow-x: auto; margin: 12px 0; }
+  pre code { background: none; padding: 0; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 22px; }
+
+  /* Top bar */
+  header.top { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 85%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+  header.top .wrap { display: flex; align-items: center; gap: 22px; height: 60px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.1rem; color: var(--ink); text-decoration: none; }
+  .brand .logo { width: 30px; height: 30px; }
+  .brand .logo.small { width: 22px; height: 22px; }
+  header.top nav { display: flex; gap: 18px; margin-left: auto; font-size: .93rem; }
+  header.top nav a { color: var(--ink-2); text-decoration: none; }
+  header.top nav a:hover { color: var(--accent); }
+  @media (max-width: 680px) { header.top nav a:not(.gh) { display: none; } }
+
+  /* Hero */
+  .hero { padding: 72px 0 40px; display: grid; grid-template-columns: 1.05fr 1fr; gap: 48px; align-items: center; }
+  .eyebrow { display: inline-block; font-size: .8rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--accent-ink); background: var(--accent-soft); border: 1px solid var(--accent-line); padding: 3px 10px; border-radius: 99px; }
+  h1 { font-size: clamp(2.1rem, 4.6vw, 3.3rem); line-height: 1.08; letter-spacing: -.02em; margin: 16px 0 16px; }
+  h1 em { font-style: normal; color: var(--accent); }
+  .lead { font-size: 1.15rem; color: var(--ink-2); margin: 0 0 26px; max-width: 34em; }
+  .cta { display: flex; flex-wrap: wrap; gap: 12px; }
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 18px; border-radius: 10px; font-weight: 600; text-decoration: none; border: 1px solid var(--line); color: var(--ink); background: var(--surface); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn svg { width: 18px; height: 18px; }
+  .btn:hover { filter: brightness(1.06); }
+  @media (max-width: 900px) { .hero { grid-template-columns: 1fr; padding-top: 48px; } }
+
+  /* App mock */
+  .mock { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 24px 60px var(--shadow); overflow: hidden; font-size: .86rem; }
+  .mock-bar { display: flex; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--sunken); }
+  .mock-bar i { width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
+  .mock-body { display: grid; grid-template-columns: 138px 1fr; min-height: 300px; }
+  .mock-side { border-right: 1px solid var(--line); padding: 12px 10px; display: grid; align-content: start; gap: 3px; }
+  .mock-side span { padding: 5px 8px; border-radius: 7px; color: var(--ink-2); display: flex; justify-content: space-between; }
+  .mock-side span.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+  .mock-side b { font-weight: 600; font-size: .78rem; }
+  .mock-list { display: grid; align-content: start; }
+  .row { display: grid; grid-template-columns: 28px 1fr auto; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  .row.unread .who, .row.unread .subj { font-weight: 700; }
+  .av { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: .7rem; font-weight: 700; color: #fff; }
+  .row .who { color: var(--ink); }
+  .row .subj { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row small { color: var(--muted); font-size: .76rem; }
+  .row .meta { display: grid; justify-items: end; gap: 3px; }
+  .pill { font-size: .68rem; font-weight: 600; padding: 1px 7px; border-radius: 99px; white-space: nowrap; }
+  .pill.live { color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }
+  .pill.draft { color: var(--amber); background: color-mix(in srgb, var(--amber) 15%, transparent); }
+  .pill.bot { color: var(--accent-ink); background: var(--accent-soft); }
+  .pill.label { color: var(--ink-2); background: var(--sunken); }
+  @media (max-width: 520px) { .mock-body { grid-template-columns: 1fr; } .mock-side { display: none; } }
+
+  /* Sections */
+  section { padding: 56px 0; }
+  section + section { border-top: 1px solid var(--line); }
+  h2 { font-size: 1.75rem; letter-spacing: -.01em; margin: 0 0 8px; }
+  .sub { color: var(--ink-2); margin: 0 0 30px; max-width: 42em; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 18px 18px 16px; }
+  .card h3 { margin: 10px 0 6px; font-size: 1.02rem; }
+  .card p { margin: 0; color: var(--ink-2); font-size: .94rem; }
+  .ico { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+  .ico svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: .95rem; }
+  th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  td:first-child { font-weight: 600; white-space: nowrap; width: 1%; }
+  thead th { background: var(--sunken); color: var(--muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; }
+
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
+  @media (max-width: 860px) { .two { grid-template-columns: 1fr; } }
+  ol.steps { padding-left: 1.2em; margin: 0; }
+  ol.steps li { margin: 0 0 10px; color: var(--ink-2); }
+  ol.steps b { color: var(--ink); }
+
+  .arch { display: grid; gap: 10px; }
+  .layer { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .layer .tag { min-width: 120px; font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+  .box { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font-size: .9rem; }
+  .box.hl { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+
+  footer { border-top: 1px solid var(--line); padding: 28px 0 40px; color: var(--muted); font-size: .9rem; }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; }
+  footer .brand { font-size: 1rem; }
+  .note { border-left: 3px solid var(--accent); background: var(--accent-soft); padding: 10px 14px; border-radius: 0 10px 10px 0; color: var(--ink-2); margin: 22px 0 0; }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#"><svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><rect x="4" y="8" width="27" height="23" rx="6" fill="#d3c7f7" transform="rotate(-17 17 20)"/><g transform="rotate(8 22 21)"><rect x="9" y="10" width="27" height="23" rx="6" fill="#4b388e"/><rect x="15" y="16" width="15" height="11" rx="2.5" fill="none" stroke="#fff" stroke-width="1.5"/><path d="m16 18 6.5 4.5L29 18" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></g></svg>PoPosta</a>
+    <nav>
+      <a href="#features">Features</a>
+      <a href="#roles">Roles</a>
+      <a href="#bots">Bots &amp; MCP</a>
+      <a href="#start">Get started</a>
+      <a class="gh" href="https://github.com/buzag/poposta">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="hero">
+    <div>
+      <span class="eyebrow">Self-hosted · Written in Rust</span>
+      <h1>Shared inboxes for <em>small teams</em>, on your own server.</h1>
+      <p class="lead">Every mailbox in PoPosta is a group inbox: support@, hello@, billing@. Your team reads, replies and organizes together, sees who is working on what, and hands drafts to each other. Bots and AI assistants can join too, with their own key.</p>
+      <div class="cta">
+        <a class="btn primary" href="#start">Get started</a>
+        <a class="btn" href="https://github.com/buzag/poposta">
+          <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
+          Source on GitHub</a>
+      </div>
+    </div>
+
+    <div class="mock" role="img" aria-label="Sketch of the PoPosta inbox: a conversation list with live presence, a shared draft and a bot's draft">
+      <div class="mock-bar"><i></i><i></i><i></i></div>
+      <div class="mock-body">
+        <div class="mock-side">
+          <span class="on">Inbox <b>3</b></span>
+          <span>Starred</span>
+          <span>Assigned to me</span>
+          <span>Drafts <b>2</b></span>
+          <span>Sent</span>
+          <span>Archive</span>
+        </div>
+        <div class="mock-list">
+          <div class="row unread">
+            <span class="av" style="background:#c2410c">AK</span>
+            <div><div class="who">Anna Kovač</div><div class="subj">Order 1234 hasn't arrived yet</div></div>
+            <div class="meta"><small>9:41</small><span class="pill live">Judit is replying</span></div>
+          </div>
+          <div class="row unread">
+            <span class="av" style="background:#0f766e">MR</span>
+            <div><div class="who">Marco Rossi</div><div class="subj">Invoice question for March</div></div>
+            <div class="meta"><small>9:12</small><span class="pill bot">Draft by Support bot</span></div>
+          </div>
+          <div class="row">
+            <span class="av" style="background:#4b388e">LP</span>
+            <div><div class="who">Lena Park</div><div class="subj">Re: Onboarding call next week</div></div>
+            <div class="meta"><small>Yesterday</small><span class="pill draft">Szabi's draft</span></div>
+          </div>
+          <div class="row unread">
+            <span class="av" style="background:#1d4ed8">TB</span>
+            <div><div class="who">Tom Baker</div><div class="subj">Bug: export button does nothing</div></div>
+            <div class="meta"><small>Mon</small><span class="pill label">Bugs</span></div>
+          </div>
+          <div class="row">
+            <span class="av" style="background:#be185d">SN</span>
+            <div><div class="who">Studio North</div><div class="subj">Welcome to the team inbox</div></div>
+            <div class="meta"><small>Mar 2</small></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</main>
+
+<section id="features">
+  <div class="wrap">
+    <h2>Everything a team inbox needs</h2>
+    <p class="sub">One copy of the mail, with each person's own read state, role and history on top. Familiar Gmail habits, plus the things shared mail always lacked.</p>
+    <div class="grid">
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M3 7l9 6 9-6"/><rect x="3" y="5" width="18" height="14" rx="2"/></svg></div>
+        <h3>Group inboxes only</h3><p>Nobody has a personal mailbox. support@, hello@ and billing@ belong to the team, with aliases and plus addresses that apply labels.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/></svg></div>
+        <h3>Live presence</h3><p>See who is viewing, replying or typing in a conversation, and get warned when someone replied a few seconds ago.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13 7l4 4"/></svg></div>
+        <h3>Shared drafts</h3><p>Drafts are visible to the team as a live preview. One editor at a time, with <b>Take over</b> when someone else should finish it.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></div>
+        <h3>Gmail habits</h3><p>Archive, labels, stars, Assigned to me, search operators like <code>from:</code> and <code>is:unread</code>, and a 6-second undo on everything.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z"/></svg></div>
+        <h3>Roles per mailbox</h3><p>Viewer, Drafter, User and Manager. Drafters write replies for others to review and send. One permission check behind every request.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01M3 13v2M21 13v2"/></svg></div>
+        <h3>Bots and AI</h3><p>Give a bot one mailbox, a role and a key. It works through the JSON API or MCP, so Claude or ChatGPT can read mail and draft replies.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
+        <h3>Your sign-in</h3><p>Standard OIDC with any provider: Zitadel, Keycloak, Dex, Authentik… Configured and tested from the admin screen.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></div>
+        <h3>Audit log</h3><p>Every action by a person or a bot is recorded. HTML mail is cleaned and sandboxed, remote images load only when asked.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="roles">
+  <div class="wrap">
+    <h2>Roles</h2>
+    <p class="sub">Roles are set per mailbox. Someone can be a Manager in support@ and a Viewer in billing@.</p>
+    <table>
+      <thead><tr><th>Role</th><th>Can</th></tr></thead>
+      <tbody>
+        <tr><td>Viewer</td><td>Read and search the mailbox, with their own read/unread state.</td></tr>
+        <tr><td>Drafter</td><td>Everything a Viewer can, plus write, edit and discard shared drafts. Can't send: a User reviews and sends.</td></tr>
+        <tr><td>User</td><td>Everything a Drafter can, plus send, label, archive, star, trash, spam and assign.</td></tr>
+        <tr><td>Manager</td><td>Everything a User can, plus manage the mailbox's people, bots and settings.</td></tr>
+        <tr><td>Bot</td><td>Viewer, Drafter or User in exactly one mailbox, through its API key. Never a Manager.</td></tr>
+        <tr><td>PoPosta admin</td><td>Creates mailboxes, domains and aliases, manages everyone, sees system settings and the audit log. Reads mail only where they are a member.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="bots">
+  <div class="wrap two">
+    <div>
+      <h2>Bots, the API and MCP</h2>
+      <p class="sub">A bot is a member of one mailbox that signs in with a key instead of a password. It sees and does exactly what its role allows.</p>
+      <ol class="steps">
+        <li>On the mailbox's admin page, open <b>Add bot</b> and pick a name, a role and a key expiry.</li>
+        <li>Copy the key, or the <b>ready-made prompt for ChatGPT or Claude</b>, right away: like any secure API key, it is shown once.</li>
+        <li>The key and its expiry can't be changed. Generate a new pair on the bot's page whenever you need to; the old key stops at once.</li>
+        <li>Programs call the JSON API at <code>/api/v1</code>. AI agents connect to <code>/mcp</code> (Streamable HTTP).</li>
+      </ol>
+    </div>
+    <div>
+      <pre><code>claude mcp add --transport http poposta \
+  https://mail.example.com/mcp \
+  --header "Authorization: Bearer ppb_…"</code></pre>
+      <table>
+        <thead><tr><th>MCP tool</th><th>Does</th></tr></thead>
+        <tbody>
+          <tr><td><code>list_threads</code></td><td>Conversations in a folder or label</td></tr>
+          <tr><td><code>search_threads</code></td><td>Gmail-style search</td></tr>
+          <tr><td><code>get_thread</code></td><td>Messages as text, plus drafts</td></tr>
+          <tr><td><code>create_draft</code></td><td>A reply for the team to review</td></tr>
+          <tr><td><code>send_draft</code></td><td>Send (User role only)</td></tr>
+          <tr><td><code>update_thread</code></td><td>Archive, label, star, assign…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <h2>How it's built</h2>
+    <p class="sub">A Rust workspace on top of the Stalwart mail server. Stalwart handles SMTP and storage; PoPosta owns identity, permissions, read state, presence, drafts and sync.</p>
+    <div class="arch">
+      <div class="layer"><span class="tag">Clients</span><span class="box">Web app (Leptos, SSR + WASM)</span><span class="box">Programs: JSON API</span><span class="box">AI agents: MCP</span></div>
+      <div class="layer"><span class="tag">PoPosta</span><span class="box hl">Axum server: /api/v1 · /api/v1/live WebSocket · /mcp · OIDC · sender · reconciler</span></div>
+      <div class="layer"><span class="tag">Data</span><span class="box">Postgres: users, roles, read state, drafts, audit</span><span class="box">Stalwart 1.2: mail over JMAP</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="start">
+  <div class="wrap two">
+    <div>
+      <h2>Get started</h2>
+      <p class="sub">The dev setup runs entirely in Docker on a Linux box: Postgres, Stalwart, Dex for sign-in and Mailpit as the outside world. Nothing to install on your laptop.</p>
+      <p>See the <a href="https://github.com/buzag/poposta#dev-environment">README</a> for the dev users, test mail scripts and Stalwart settings.</p>
+      <p class="note">PoPosta is in active development. It isn't packaged for production yet (no HTTPS setup or release builds), so treat it as a preview.</p>
+    </div>
+    <div>
+      <pre><code>git clone https://github.com/buzag/poposta
+cd poposta/deploy/dev
+docker compose up -d                  # postgres, stalwart, dex, mailpit
+cp poposta.example.env poposta.env    # fill in the secrets
+./run.sh seed                         # sample mailboxes and mail
+./run.sh                              # build and serve on :3000</code></pre>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span class="brand"><svg class="logo small" viewBox="0 0 40 40" aria-hidden="true"><rect x="4" y="8" width="27" height="23" rx="6" fill="#d3c7f7" transform="rotate(-17 17 20)"/><g transform="rotate(8 22 21)"><rect x="9" y="10" width="27" height="23" rx="6" fill="#4b388e"/><rect x="15" y="16" width="15" height="11" rx="2.5" fill="none" stroke="#fff" stroke-width="1.5"/><path d="m16 18 6.5 4.5L29 18" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></g></svg>PoPosta</span>
+    <a href="https://github.com/buzag/poposta">GitHub</a>
+    <a href="https://github.com/buzag/poposta#readme">README</a>
+    <span>Built with Rust, Leptos and Stalwart.</span>
+  </div>
+</footer>
+
+</body>
+</html>
