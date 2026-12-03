@@ -142,3 +142,20 @@ for loopback (Mailpit), outbound route `mailpit` instead of `mx`.
 
 Production packaging and HTTPS, mobile apps, push notifications, webhooks,
 sharing one socket between tabs.
+
+## License
+
+Copyright 2026 buzag.
+
+PoPosta is free software under the
+[GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`).
+You can use, change and self-host it, also commercially. If you run a changed
+version as a service for others, you must offer them its source code.
+
+`crates/api-types` (the request and response types for the API) is licensed
+under [MIT](crates/api-types/LICENSE-MIT) or
+[Apache-2.0](crates/api-types/LICENSE-APACHE), at your option, so clients and
+bots can use it without AGPL obligations. Calling the JSON API or the MCP
+server over the network never places AGPL obligations on your code.
+
+For a commercial license without the AGPL terms, open an issue on GitHub.
