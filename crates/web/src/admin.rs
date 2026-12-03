@@ -1473,7 +1473,13 @@ fn SignInSettings() -> impl IntoView {
     Effect::new(move |_| {
         spawn_local(async move {
             match api::get::<AuthSettings>("/admin/auth").await {
-                Ok(i) => info.set(Some(i)),
+                Ok(i) => {
+                    // Setup mode: nothing to show yet, so open the form.
+                    if i.source == "setup" && i.pending.is_none() && !i.env_override {
+                        editing.set(true);
+                    }
+                    info.set(Some(i));
+                }
                 Err(e) => ctx.error(&e),
             }
         });
@@ -1552,6 +1558,7 @@ fn SignInSettings() -> impl IntoView {
                 let cur_issuer = i.issuer.clone();
                 let cur_client = i.client_id.clone();
                 let secret_text = if i.has_secret { "•••••••• (set)" } else { "not set" };
+                let secret_hint = if i.has_secret { "Leave empty to keep the current secret" } else { "" };
                 let last = match i.last_test.clone() {
                     Some(t) => {
                         let other = (t.issuer != i.issuer || t.client_id != i.client_id).then(|| format!("Tested with {} · {}", t.issuer, t.client_id));
@@ -1588,7 +1595,7 @@ fn SignInSettings() -> impl IntoView {
                                 view! { {cur_client.clone()} }.into_any()
                             }}</td></tr>
                             <tr><th>"Client secret"</th><td>{move || if editing.get() {
-                                view! { <input type="password" autocomplete="new-password" placeholder="Leave empty to keep the current secret"
+                                view! { <input type="password" autocomplete="new-password" placeholder=secret_hint
                                     prop:value=move || secret.get() on:input=move |ev| secret.set(event_target_value(&ev))/> }.into_any()
                             } else {
                                 view! { {secret_text} }.into_any()
@@ -1596,7 +1603,11 @@ fn SignInSettings() -> impl IntoView {
                             <tr><th>"Redirect URI"</th><td><code>{redirect.clone()}</code>" "
                                 <button class="link" type="button" on:click=move |_| { crate::ui::copy_text(&redirect_copy); ctx.toast("Redirect URI copied", None); }>"Copy"</button></td></tr>
                             {row("Scopes", i.scopes.clone())}
-                            {row("Managed in", if i.source == "database" { "This page".to_string() } else { "poposta.env on the server".to_string() })}
+                            {row("Managed in", match i.source.as_str() {
+                                "database" => "This page".to_string(),
+                                "setup" => "Not set up yet: enter your provider below".to_string(),
+                                _ => "poposta.env on the server".to_string(),
+                            })}
                             <tr><th>"Last test"</th><td>{last}</td></tr>
                         </table>
                         <Show when=move || editing.get()>

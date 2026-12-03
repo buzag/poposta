@@ -318,6 +318,34 @@ impl Stalwart {
         Ok(())
     }
 
+    /// Creates the service account (a plain user in the domain of its address)
+    /// unless it exists. Returns whether it was created.
+    pub async fn ensure_service_account(&self) -> Result<bool> {
+        match self.service_principal().await {
+            Ok(_) => return Ok(false),
+            Err(Error::NotFound(_)) => {}
+            Err(e) => return Err(e),
+        }
+        let (local, domain) = self
+            .cfg
+            .service
+            .user
+            .split_once('@')
+            .ok_or_else(|| Error::Unexpected(format!("service user {} is not an email address", self.cfg.service.user)))?;
+        let aid = self.admin_account_id().await?;
+        let domain_id = self.domain_id(domain).await?;
+        let r = self
+            .admin(vec![json!(["x:Account/set", {"accountId": aid, "create": {"svc": {
+                "@type": "User", "name": local, "domainId": domain_id,
+                "description": "PoPosta backend service account",
+                "credentials": {"0": {"@type": "Password", "secret": self.cfg.service.secret}},
+                "roles": {"@type": "User"}, "permissions": {"@type": "Inherit"}
+            }}}, "0"])])
+            .await?;
+        r.set_ok("0")?;
+        Ok(true)
+    }
+
     /// Ensures the service account is a member of every given group.
     pub async fn ensure_service_member(&self, group_ids: &[String]) -> Result<bool> {
         let aid = self.admin_account_id().await?;
@@ -521,6 +549,76 @@ impl Stalwart {
             }
         }
         Ok(())
+    }
+}
+
+/// What Stalwart's first-start setup (bootstrap mode) is told.
+#[derive(Clone, Debug)]
+pub struct BootstrapSettings {
+    /// Public mail hostname, e.g. mail.example.com.
+    pub hostname: String,
+    /// First mail domain, e.g. example.com.
+    pub domain: String,
+    /// Ask Let's Encrypt for a certificate for `hostname`.
+    pub request_tls_certificate: bool,
+    /// RocksDB directory; `None` keeps Stalwart's default.
+    pub data_path: Option<String>,
+}
+
+/// Completes Stalwart's bootstrap mode (no config file yet) through the
+/// `x:Bootstrap` singleton, using the recovery admin. Stalwart writes its
+/// config file and must then be restarted. Returns the permanent admin
+/// account that Stalwart created.
+pub async fn bootstrap(base_url: &str, recovery: &Credentials, b: &BootstrapSettings) -> Result<Credentials> {
+    let http = reqwest::Client::builder().timeout(Duration::from_secs(60)).build()?;
+    let session: Value = http
+        .get(format!("{base_url}/jmap/session"))
+        .basic_auth(&recovery.user, Some(&recovery.secret))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let aid = session["primaryAccounts"][STALWART]
+        .as_str()
+        .ok_or_else(|| Error::Unexpected("bootstrap session without a management account".into()))?;
+    let mut update = json!({
+        "defaultHostname": b.hostname,
+        "defaultDomain": b.domain,
+        "requestTlsCertificate": b.request_tls_certificate,
+        "generateDkimKeys": true,
+        "tracer": {"@type": "Stdout", "level": "info", "ansi": false, "enable": true},
+    });
+    if let Some(path) = &b.data_path {
+        update["dataStore"] = json!({
+            "@type": "RocksDb", "path": path, "blobSize": 4096, "bufferSize": 134217728,
+            "poolWorkers": null, "cacheSize": null
+        });
+    }
+    let body = json!({
+        "using": [CORE, STALWART],
+        "methodCalls": [["x:Bootstrap/set", {"accountId": aid, "update": {"singleton": update}}, "0"]],
+    });
+    let v: Value = http
+        .post(format!("{base_url}/jmap/"))
+        .basic_auth(&recovery.user, Some(&recovery.secret))
+        .json(&body)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let r = &v["methodResponses"][0];
+    if r[0] != "x:Bootstrap/set" {
+        return Err(Error::Unexpected(format!("bootstrap: {r}")));
+    }
+    if let Some(e) = r[1]["notUpdated"]["singleton"].as_object() {
+        return Err(Error::SetFailed(format!("bootstrap: {}", Value::Object(e.clone()))));
+    }
+    let done = &r[1]["updated"]["singleton"];
+    match (done["username"].as_str(), done["secret"].as_str()) {
+        (Some(user), Some(secret)) => Ok(Credentials { user: user.to_string(), secret: secret.to_string() }),
+        _ => Err(Error::Unexpected("bootstrap returned no administrator account".into())),
     }
 }
 

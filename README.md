@@ -8,8 +8,8 @@ their own key.
 
 Project page: <https://buzag.github.io/poposta/>
 
-> Status: in active development. It runs well in the dev setup below, but
-> it isn't packaged for production yet (no HTTPS setup, no release builds).
+> Status: in active development. It runs well in the dev setup below and as
+> a single Docker container, but it hasn't been used in production yet.
 
 ## Why
 
@@ -85,8 +85,51 @@ crates/
   server/      Axum: /api/v1, /api/v1/live, /mcp, OIDC, sync, sender, reconciler, seed
   web/         Leptos app (server-rendered, then hydrated as WASM)
 deploy/dev/    Docker Compose for Postgres, Stalwart, Dex, Mailpit; builder image
+deploy/docker/ entrypoint of the all-in-one image (Dockerfile at the top level)
 docs/          the project page (GitHub Pages)
 ```
+
+## Install with Docker
+
+One container runs PoPosta with its own Postgres and Stalwart and sets them up
+on first start. Build the image, then start it:
+
+```bash
+docker build -t poposta .
+```
+
+```bash
+docker run -d --name poposta --restart unless-stopped -p 3000:3000 -p 25:25 -v poposta:/data -e POPOSTA_PUBLIC_URL=https://mail.example.com -e POPOSTA_FIRST_ADMIN=you@example.com poposta
+```
+
+Then run `docker logs poposta`: it prints a one-time setup link. Open it to sign
+in as `POPOSTA_FIRST_ADMIN`, enter your OIDC provider (Zitadel, Keycloak,
+Authentik, Google, …) under Admin → System settings and use **Save and test
+sign-in**. When that works, the provider is active and the setup link stops
+working. Create mailboxes, invite people, and publish the DNS records listed
+under each domain in Admin → Mailboxes.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `POPOSTA_PUBLIC_URL` | `http://localhost:3000` | The address people open. With `https://`, cookies are secure-only; put your reverse proxy (Caddy, Traefik, nginx) in front of port 3000. |
+| `POPOSTA_FIRST_ADMIN` | | Email of the first PoPosta admin. Required unless `OIDC_*` is set. |
+| `POPOSTA_MAIL_HOSTNAME` | host of the public URL | Mail server name (SMTP greeting, TLS). First start only. |
+| `POPOSTA_MAIL_DOMAIN` | the hostname without its first label | First mail domain (`mail.example.com` → `example.com`). First start only; add more domains in Admin. |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | | Start with this provider instead of the setup link. |
+| `STALWART_ACME` | `false` | `true` asks Let's Encrypt for a certificate for the mail hostname (also publish `-p 443:443`). |
+| `DATABASE_URL` | bundled Postgres | Use your own Postgres instead. |
+| `STALWART_URL` | bundled Stalwart | Use your own Stalwart 1.2 instead; then also set `STALWART_ADMIN_USER`, `STALWART_ADMIN_SECRET`, `STALWART_SERVICE_USER` and `STALWART_SERVICE_SECRET`. |
+
+- **Ports:** 3000 is the web app and API, 25 is incoming mail. Nobody reads
+  mail over IMAP, so 143/993 stay closed. Don't publish Stalwart's 8080: it is
+  the internal management API.
+- **Data:** everything lives in the `/data` volume: `secrets.env` (generated
+  internal passwords), `postgres/` and `stalwart/`. Back up the whole volume
+  with the container stopped.
+- **Mail delivery:** Stalwart sends directly to the recipients' servers over
+  port 25, which some hosting providers block for outgoing traffic. Point the
+  domain's MX at the mail hostname and publish SPF, DKIM and DMARC before you
+  send.
 
 ## Dev environment
 
@@ -140,8 +183,8 @@ for loopback (Mailpit), outbound route `mailpit` instead of `mx`.
 
 ## Not yet
 
-Production packaging and HTTPS, mobile apps, push notifications, webhooks,
-sharing one socket between tabs.
+A published image (it is built locally for now), HTTPS inside the container,
+mobile apps, push notifications, webhooks, sharing one socket between tabs.
 
 ## License
 

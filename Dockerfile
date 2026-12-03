@@ -1,0 +1,54 @@
+# PoPosta all-in-one image: the PoPosta server with a bundled Postgres and
+# Stalwart, set up automatically on first start. See "Install with Docker"
+# in README.md.
+#
+#   docker build -t poposta .
+#   docker run -d --name poposta -p 3000:3000 -p 25:25 -v poposta:/data \
+#     -e POPOSTA_FIRST_ADMIN=you@example.com poposta
+
+ARG STALWART_VERSION=v1.2.2
+
+# --- Build: SSR server + WASM client with cargo-leptos ----------------------
+FROM rust:1-trixie AS build
+RUN rustup target add wasm32-unknown-unknown \
+ && curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash \
+ && cargo binstall -y cargo-leptos
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    --mount=type=cache,target=/src/target \
+    cargo leptos build --release \
+ && mkdir -p /out \
+ && cp target/release/poposta-server /out/ \
+ && cp -r target/site /out/site
+
+FROM stalwartlabs/stalwart:${STALWART_VERSION} AS stalwart
+
+# --- Runtime: official Postgres image + Stalwart + PoPosta -------------------
+FROM postgres:17-trixie
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tini ca-certificates curl libcap2-bin \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --home-dir /data --shell /usr/sbin/nologin stalwart \
+ && useradd --system --home-dir /data --shell /usr/sbin/nologin poposta
+COPY --from=stalwart /usr/local/bin/stalwart /usr/local/bin/stalwart
+# Stalwart runs unprivileged but listens on port 25.
+RUN setcap cap_net_bind_service=+ep /usr/local/bin/stalwart
+COPY --from=build /out/poposta-server /usr/local/bin/poposta-server
+COPY --from=build /out/site /opt/poposta/site
+COPY deploy/docker/entrypoint.sh /usr/local/bin/poposta-entrypoint
+RUN chmod 755 /usr/local/bin/poposta-entrypoint
+
+ENV LEPTOS_SITE_ROOT=/opt/poposta/site \
+    LEPTOS_SITE_PKG_DIR=pkg \
+    LEPTOS_SITE_ADDR=0.0.0.0:3000 \
+    LEPTOS_OUTPUT_NAME=poposta \
+    LEPTOS_ENV=PROD \
+    RUST_LOG=info,sqlx=warn,tower_http=warn
+VOLUME /data
+EXPOSE 3000 25
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s \
+  CMD curl -fsS http://127.0.0.1:3000/healthz || exit 1
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["tini", "--", "poposta-entrypoint"]

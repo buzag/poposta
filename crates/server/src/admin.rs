@@ -828,7 +828,7 @@ pub async fn system(State(s): State<AppState>, user: CurrentUser) -> ApiResult<J
     Ok(Json(SystemInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         public_url: s.cfg.public_url.clone(),
-        oidc_issuer: s.oidc.get().settings.issuer.clone(),
+        oidc_issuer: s.oidc.settings().issuer,
         first_admin: s.cfg.first_admin_email.clone(),
         stalwart_url: s.cfg.stalwart.base_url.clone(),
         stalwart_ok: domains.is_ok(),
@@ -837,7 +837,7 @@ pub async fn system(State(s): State<AppState>, user: CurrentUser) -> ApiResult<J
         inboxes: count("SELECT count(*) FROM inboxes").await?,
         messages: count("SELECT count(*) FROM mail_index WHERE NOT is_draft").await?,
         pending_invites: count("SELECT count(*) FROM invites WHERE expires_at > now()").await?,
-        oidc_client_id: s.oidc.get().settings.client_id.clone(),
+        oidc_client_id: s.oidc.settings().client_id,
         oidc_redirect_uri: format!("{}/auth/callback", s.cfg.public_url),
         oidc_scopes: "openid email profile offline_access".into(),
     }))
@@ -848,13 +848,13 @@ pub async fn system(State(s): State<AppState>, user: CurrentUser) -> ApiResult<J
 // ---------------------------------------------------------------------------
 
 async fn auth_info(s: &AppState) -> ApiResult<AuthSettings> {
-    let live = s.oidc.get();
+    let live = s.oidc.settings();
     let pending = crate::auth::load_settings(&s.db, "pending.").await?;
     Ok(AuthSettings {
         source: s.oidc.source().to_string(),
-        issuer: live.settings.issuer.clone(),
-        client_id: live.settings.client_id.clone(),
-        has_secret: !live.settings.client_secret.is_empty(),
+        issuer: live.issuer.clone(),
+        client_id: live.client_id.clone(),
+        has_secret: !live.client_secret.is_empty(),
         redirect_uri: format!("{}/auth/callback", s.cfg.public_url),
         scopes: "openid email profile offline_access".into(),
         env_override: crate::auth::env_override(),
@@ -883,10 +883,10 @@ pub async fn set_pending_auth(State(s): State<AppState>, user: CurrentUser, Json
     if client_id.is_empty() {
         return Err(AppError::BadRequest("Enter the client ID".into()));
     }
-    let live = s.oidc.get();
+    let live = s.oidc.settings();
     let client_secret = match req.client_secret.map(|x| x.trim().to_string()).filter(|x| !x.is_empty()) {
         Some(secret) => secret,
-        None if live.settings.client_id == client_id => live.settings.client_secret.clone(),
+        None if !live.client_id.is_empty() && live.client_id == client_id => live.client_secret.clone(),
         None => return Err(AppError::BadRequest("Enter the client secret for this client ID".into())),
     };
     let settings = crate::auth::OidcSettings { issuer, client_id, client_secret };

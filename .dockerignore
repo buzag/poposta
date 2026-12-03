@@ -1,0 +1,6 @@
+target
+.git
+tools
+docs
+deploy/dev/*.env
+!deploy/dev/poposta.example.env

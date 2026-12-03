@@ -2,6 +2,8 @@
 //! Mail data loads from /api/v1 after hydration and stays live over a WebSocket.
 // Browser-only helpers are unused when compiled for server rendering.
 #![cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+// Release builds of the large view trees need more than the default 128.
+#![recursion_limit = "256"]
 
 mod admin;
 mod api;

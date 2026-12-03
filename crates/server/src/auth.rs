@@ -133,25 +133,35 @@ struct Identity {
 }
 
 /// The live provider client; swapped without a restart when an admin
-/// activates new settings.
+/// activates new settings. Empty in setup mode (no provider configured yet).
 pub struct OidcHolder {
-    current: std::sync::RwLock<std::sync::Arc<Oidc>>,
+    current: std::sync::RwLock<Option<std::sync::Arc<Oidc>>>,
     source: std::sync::RwLock<&'static str>,
 }
 
 impl OidcHolder {
-    pub fn new(oidc: Oidc, source: &'static str) -> Self {
-        OidcHolder { current: std::sync::RwLock::new(std::sync::Arc::new(oidc)), source: std::sync::RwLock::new(source) }
+    pub fn new(oidc: Option<Oidc>, source: &'static str) -> Self {
+        OidcHolder { current: std::sync::RwLock::new(oidc.map(std::sync::Arc::new)), source: std::sync::RwLock::new(source) }
     }
-    pub fn get(&self) -> std::sync::Arc<Oidc> {
+    /// The live provider; `None` in setup mode.
+    pub fn get(&self) -> Option<std::sync::Arc<Oidc>> {
         self.current.read().expect("oidc lock").clone()
     }
-    /// "database" (admin UI) or "environment" (poposta.env).
+    /// The live provider's settings; empty in setup mode.
+    pub fn settings(&self) -> OidcSettings {
+        self.get()
+            .map(|o| o.settings.clone())
+            .unwrap_or(OidcSettings { issuer: String::new(), client_id: String::new(), client_secret: String::new() })
+    }
+    /// "database" (admin UI), "environment" (poposta.env) or "setup" (none yet).
     pub fn source(&self) -> &'static str {
         *self.source.read().expect("oidc lock")
     }
+    pub fn is_setup_mode(&self) -> bool {
+        self.current.read().expect("oidc lock").is_none()
+    }
     fn set(&self, oidc: Oidc, source: &'static str) {
-        *self.current.write().expect("oidc lock") = std::sync::Arc::new(oidc);
+        *self.current.write().expect("oidc lock") = Some(std::sync::Arc::new(oidc));
         *self.source.write().expect("oidc lock") = source;
     }
 }
@@ -204,18 +214,103 @@ pub fn env_override() -> bool {
     std::env::var("POPOSTA_AUTH_FROM_ENV").is_ok_and(|v| v == "true" || v == "1")
 }
 
-/// The provider settings to start with, and where they came from.
-pub async fn startup_settings(cfg: &crate::config::Config, db: &sqlx::PgPool) -> anyhow::Result<(OidcSettings, &'static str)> {
+/// The provider settings to start with, and where they came from. `None`
+/// means setup mode: no provider yet, the first admin signs in with the
+/// setup link from the server log and configures one in the admin UI.
+pub async fn startup_settings(cfg: &crate::config::Config, db: &sqlx::PgPool) -> anyhow::Result<(Option<OidcSettings>, &'static str)> {
     let env = OidcSettings { issuer: cfg.oidc_issuer.clone(), client_id: cfg.oidc_client_id.clone(), client_secret: cfg.oidc_client_secret.clone() };
     if !env_override() {
         if let Some(v) = load_settings(db, "").await.map_err(|e| anyhow::anyhow!("{e:?}"))? {
-            return Ok((v, "database"));
+            return Ok((Some(v), "database"));
         }
     }
     if env.issuer.is_empty() || env.client_id.is_empty() {
-        anyhow::bail!("no sign-in provider configured: set OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET in poposta.env");
+        if env_override() {
+            anyhow::bail!("POPOSTA_AUTH_FROM_ENV is set, but OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET are not");
+        }
+        if cfg.first_admin_email.is_empty() {
+            anyhow::bail!(
+                "no sign-in provider configured: set POPOSTA_FIRST_ADMIN to your email to finish setup in the browser, \
+                 or set OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET"
+            );
+        }
+        return Ok((None, "setup"));
     }
-    Ok((env, "environment"))
+    Ok((Some(env), "environment"))
+}
+
+/// Logs the one-time setup link while no sign-in provider is configured.
+pub fn announce_setup(cfg: &crate::config::Config, token: &str) {
+    let url = format!("{}/setup/{token}", cfg.public_url.trim_end_matches('/'));
+    let line = "=".repeat(72);
+    // Plain stdout so it stands out in `docker logs`.
+    println!(
+        "\n{line}\n PoPosta has no sign-in provider yet.\n\n Open this link to sign in as {} and finish setup\n (Admin → System settings → Sign-in provider):\n\n   {url}\n\n The link works until a sign-in provider is active; a restart makes a new one.\n{line}\n",
+        cfg.first_admin_email
+    );
+}
+
+const SETUP_ISSUER: &str = "poposta:setup";
+const SETUP_SESSION_DAYS: i64 = 1;
+
+/// Setup mode only: the link from the server log signs in POPOSTA_FIRST_ADMIN
+/// without a provider, so they can configure one. The user is re-linked to
+/// the real provider by verified email at the activating test sign-in.
+pub async fn setup_login(
+    State(s): State<AppState>,
+    meta: ClientMeta,
+    jar: CookieJar,
+    axum::extract::Path(token): axum::extract::Path<String>,
+) -> ApiResult<Response> {
+    let valid = s.oidc.is_setup_mode()
+        && !s.cfg.first_admin_email.is_empty()
+        && ct_eq(hash_token(&token).as_bytes(), s.setup_token_hash.as_bytes());
+    if !valid {
+        return Ok(Redirect::to("/login").into_response());
+    }
+    let email = s.cfg.first_admin_email.clone();
+    let existing: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1").bind(&email).fetch_optional(&s.db).await?;
+    let user_id = match existing {
+        Some((id,)) => {
+            sqlx::query("UPDATE users SET is_admin = true, last_login = now() WHERE id = $1").bind(id).execute(&s.db).await?;
+            id
+        }
+        None => {
+            let id = Uuid::new_v4();
+            let name = email.split('@').next().unwrap_or(&email).to_string();
+            sqlx::query("INSERT INTO users (id, oidc_issuer, oidc_subject, email, name, is_admin, last_login) VALUES ($1,$2,$3,$4,$5,true,now())")
+                .bind(id)
+                .bind(SETUP_ISSUER)
+                .bind(&email)
+                .bind(&email)
+                .bind(&name)
+                .execute(&s.db)
+                .await?;
+            id
+        }
+    };
+    crate::admin::audit(&s.db, Some(user_id), None, "auth.setup_login", None, Some(&email), "web").await?;
+    let jar = start_session(&s, jar, user_id, None, &meta, SETUP_SESSION_DAYS).await?;
+    Ok((jar, Redirect::to("/admin/system")).into_response())
+}
+
+/// Constant-time comparison for the setup token hash.
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Shown instead of the provider redirect while PoPosta is in setup mode.
+fn setup_mode_page() -> Response {
+    let body = r#"<!doctype html><meta charset="utf-8"><title>PoPosta setup</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<body style="font-family:system-ui,sans-serif;max-width:34rem;margin:15vh auto;padding:0 1.5rem;line-height:1.5">
+<h1 style="font-size:1.4rem">PoPosta isn't set up yet</h1>
+<p>No sign-in provider is configured. The server printed a one-time setup link
+for the first admin in its log. On the server, run:</p>
+<pre style="background:#f3f3f3;padding:.75rem;border-radius:6px">docker logs poposta</pre>
+<p>Open the link, then add your sign-in provider under
+<b>Admin → System settings</b>.</p></body>"#;
+    (axum::http::StatusCode::SERVICE_UNAVAILABLE, axum::response::Html(body)).into_response()
 }
 
 pub(crate) fn random_token() -> String {
@@ -236,7 +331,7 @@ pub struct LoginQuery {
 }
 
 pub async fn login(State(s): State<AppState>, Query(q): Query<LoginQuery>) -> ApiResult<Response> {
-    let oidc = s.oidc.get();
+    let Some(oidc) = s.oidc.get() else { return Ok(setup_mode_page()) };
     let (url, csrf, nonce, verifier) = oidc.authorize();
     store_login_state(&s, &csrf, &nonce, &verifier, q.return_to.filter(|r| r.starts_with('/') && !r.starts_with("//")), "login").await?;
     Ok(Redirect::to(url.as_str()).into_response())
@@ -333,7 +428,10 @@ pub async fn test_login(State(s): State<AppState>, user: CurrentUser) -> ApiResu
             Ok(o) => (std::sync::Arc::new(o), "test"),
             Err(e) => return test_failed(&s, Some(user.id), &pending, format!("Provider check failed: {e}")).await,
         },
-        None => (s.oidc.get(), "check"),
+        None => match s.oidc.get() {
+            Some(live) => (live, "check"),
+            None => return Ok(system_page_with("auth_error", "Enter your sign-in provider's settings first.")),
+        },
     };
     let (url, csrf, nonce, verifier) = oidc.authorize();
     store_login_state(&s, &csrf, &nonce, &verifier, None, purpose).await?;
@@ -342,7 +440,9 @@ pub async fn test_login(State(s): State<AppState>, user: CurrentUser) -> ApiResu
 
 /// Finishes a re-check of the live provider; changes nothing but the record.
 async fn finish_check(s: &AppState, code: String, verifier: String, nonce: String) -> ApiResult<Response> {
-    let oidc = s.oidc.get();
+    let Some(oidc) = s.oidc.get() else {
+        return Ok(system_page_with("auth_error", "No sign-in provider is active."));
+    };
     let who = match oidc.identify(code, verifier, nonce).await {
         Ok(w) => w,
         Err(e) => return test_failed(s, None, &oidc.settings, format!("Test sign-in failed: {e}")).await,
@@ -383,7 +483,7 @@ async fn finish_test(s: &AppState, code: String, verifier: String, nonce: String
         let msg = format!("Signed in as {}, which is not a PoPosta admin here. Test with an admin's email so someone can still manage PoPosta.", who.email);
         return test_failed(s, None, &pending, msg).await;
     };
-    let old = s.oidc.get().settings.clone();
+    let old = s.oidc.settings();
     save_settings(&s.db, "", &pending, admin_id).await?;
     delete_settings(&s.db, PENDING).await?;
     s.oidc.set(oidc, "database");
@@ -429,7 +529,7 @@ pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJa
                     "test" => load_settings(&s.db, PENDING).await?,
                     _ => None,
                 }
-                .unwrap_or_else(|| s.oidc.get().settings.clone());
+                .unwrap_or_else(|| s.oidc.settings());
                 let detail = q.error_description.as_deref().map(|d| format!(": {d}")).unwrap_or_default();
                 return test_failed(&s, None, &tested, format!("The provider refused the test sign-in ({e}){detail}")).await;
             }
@@ -453,10 +553,17 @@ pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJa
     if purpose == "check" {
         return finish_check(&s, code, verifier, nonce).await;
     }
-    let who = s.oidc.get().identify(code, verifier, nonce).await.map_err(|e| AppError::BadRequest(format!("Sign-in failed: {e}")))?;
+    let oidc = s.oidc.get().ok_or_else(|| AppError::BadRequest("No sign-in provider is active".into()))?;
+    let who = oidc.identify(code, verifier, nonce).await.map_err(|e| AppError::BadRequest(format!("Sign-in failed: {e}")))?;
     let (subject, email, verified, name, refresh) = (who.subject, who.email, who.verified, who.name, who.refresh);
 
     let user_id = upsert_user(&s, &subject, &email, verified, &name).await?;
+    let jar = start_session(&s, jar, user_id, refresh, &meta, SESSION_DAYS).await?;
+    Ok((jar, Redirect::to(return_to.as_deref().unwrap_or("/"))).into_response())
+}
+
+/// Creates a browser session and returns the jar with its cookie.
+async fn start_session(s: &AppState, jar: CookieJar, user_id: Uuid, refresh: Option<String>, meta: &ClientMeta, days: i64) -> ApiResult<CookieJar> {
     let raw = random_token();
     sqlx::query(
         "INSERT INTO sessions (id, user_id, client, idp_refresh_token, expires_at, user_agent, ip)
@@ -464,8 +571,8 @@ pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJa
     )
     .bind(hash_token(&raw))
     .bind(user_id)
-    .bind(refresh)
-    .bind(SESSION_DAYS as i32)
+    .bind(&refresh)
+    .bind(days as i32)
     .bind(&meta.user_agent)
     .bind(&meta.ip)
     .execute(&s.db)
@@ -483,9 +590,9 @@ pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJa
         .http_only(true)
         .same_site(SameSite::Lax)
         .secure(s.cfg.secure_cookies)
-        .max_age(time_days(SESSION_DAYS))
+        .max_age(time_days(days))
         .build();
-    Ok((jar.add(cookie), Redirect::to(return_to.as_deref().unwrap_or("/"))).into_response())
+    Ok(jar.add(cookie))
 }
 
 fn time_days(d: i64) -> time::Duration {
@@ -493,8 +600,7 @@ fn time_days(d: i64) -> time::Duration {
 }
 
 async fn upsert_user(s: &AppState, subject: &str, email: &str, verified: bool, name: &str) -> ApiResult<Uuid> {
-    let oidc = s.oidc.get();
-    let issuer = &oidc.settings.issuer;
+    let issuer = &s.oidc.settings().issuer;
     let make_admin = !s.cfg.first_admin_email.is_empty() && s.cfg.first_admin_email == email;
     let existing: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE oidc_issuer = $1 AND oidc_subject = $2")
         .bind(issuer)
@@ -693,6 +799,7 @@ pub fn spawn_idp_refresh(s: AppState) {
 
 async fn refresh_due(s: &AppState) -> anyhow::Result<()> {
     sqlx::query("DELETE FROM sessions WHERE expires_at < now()").execute(&s.db).await?;
+    let Some(oidc) = s.oidc.get() else { return Ok(()) };
     // One check per user (not per session), using the user's newest token.
     let due: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT DISTINCT ON (user_id) user_id, idp_refresh_token FROM sessions
@@ -704,7 +811,6 @@ async fn refresh_due(s: &AppState) -> anyhow::Result<()> {
     .await?;
     for (user_id, token) in due {
         let rt = RefreshToken::new(token.clone());
-        let oidc = s.oidc.get();
         let req = match oidc.client.exchange_refresh_token(&rt) {
             Ok(r) => r,
             Err(_) => continue,

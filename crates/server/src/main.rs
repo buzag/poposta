@@ -2,6 +2,9 @@
 //! Serves the versioned API (/api/v1), the live WebSocket (/api/v1/live),
 //! OIDC login (/auth/*) and the server-rendered Leptos web app.
 
+// Release builds of the Leptos route tree need more than the default 128.
+#![recursion_limit = "256"]
+
 mod access;
 mod actions;
 mod admin;
@@ -16,6 +19,7 @@ mod mcp;
 mod readstate;
 mod seed;
 mod send;
+mod setup;
 mod signatures;
 mod threads;
 
@@ -38,6 +42,8 @@ pub struct AppState {
     pub cfg: Arc<config::Config>,
     pub hub: Arc<live::Hub>,
     pub oidc: Arc<auth::OidcHolder>,
+    /// Hash of the one-time setup link's token (only valid in setup mode).
+    pub setup_token_hash: Arc<String>,
     pub leptos_options: LeptosOptions,
 }
 
@@ -53,6 +59,11 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,sqlx=warn,tower_http=warn")))
         .init();
 
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(cmd) = args.get(1).filter(|c| c.starts_with("stalwart-")) {
+        return setup::run(cmd, &args[2..]).await;
+    }
+
     let cfg = Arc::new(config::Config::from_env()?);
     let db = PgPoolOptions::new().max_connections(20).connect(&cfg.database_url).await?;
     sqlx::migrate!("./migrations").run(&db).await?;
@@ -66,15 +77,34 @@ async fn main() -> anyhow::Result<()> {
 
     let hub = live::Hub::new(db.clone());
     let (settings, source) = auth::startup_settings(&cfg, &db).await?;
-    tracing::info!(issuer = %settings.issuer, source, "sign-in provider");
-    let oidc = Arc::new(auth::OidcHolder::new(auth::Oidc::discover(settings, &cfg.public_url, 30).await?, source));
+    let setup_token = auth::random_token();
+    let oidc = match settings {
+        Some(settings) => {
+            tracing::info!(issuer = %settings.issuer, source, "sign-in provider");
+            Some(auth::Oidc::discover(settings, &cfg.public_url, 30).await?)
+        }
+        None => {
+            tracing::warn!("no sign-in provider configured: starting in setup mode");
+            auth::announce_setup(&cfg, &setup_token);
+            None
+        }
+    };
+    let oidc = Arc::new(auth::OidcHolder::new(oidc, source));
 
     let conf = get_configuration(None)?;
     let leptos_options = conf.leptos_options;
     let addr = leptos_options.site_addr;
     let routes = generate_route_list(poposta_web::App);
 
-    let state = AppState { db, st, cfg, hub: hub.clone(), oidc, leptos_options: leptos_options.clone() };
+    let state = AppState {
+        db,
+        st,
+        cfg,
+        hub: hub.clone(),
+        oidc,
+        setup_token_hash: Arc::new(auth::hash_token(&setup_token)),
+        leptos_options: leptos_options.clone(),
+    };
 
     // Background work: Postgres LISTEN fan-out, presence expiry, Stalwart sync,
     // held sends, IdP session checks, reconciler and retention.
@@ -145,6 +175,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/auth/callback", get(auth::callback))
         .route("/auth/test", get(auth::test_login))
         .route("/auth/logout", post(auth::logout).get(auth::logout))
+        .route("/setup/{token}", get(auth::setup_login))
         .route("/healthz", get(|| async { "ok" }))
         .route("/mcp", post(mcp::handle).get(mcp::get))
         .route("/api/docs", get(api_docs))
