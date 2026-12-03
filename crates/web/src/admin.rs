@@ -82,6 +82,13 @@ pub fn AdminShell() -> impl IntoView {
         }
         p
     });
+    // Phones: the sidebar is a drawer behind the menu button, closed again
+    // whenever a page is picked.
+    let menu_open = RwSignal::new(false);
+    Effect::new(move |_| {
+        let _ = pathname.get();
+        menu_open.set(false);
+    });
     let is_admin = move || ctx.me.with(|m| m.as_ref().map(|m| m.is_admin).unwrap_or(false));
     let link = move |href: &'static str, glyph: &'static str, label: &'static str| {
         view! {
@@ -96,8 +103,8 @@ pub fn AdminShell() -> impl IntoView {
     };
     view! {
         <Title text="Admin — PoPosta"/>
-        <div class="shell admin-shell">
-            <aside class="sidebar" aria-label="Admin">
+        <div class="shell admin-shell" class:menu-open=move || menu_open.get()>
+            <aside class="sidebar" id="admin-nav" aria-label="Admin">
                 <div class="brand"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span><span class="admin-badge">"Admin"</span></div>
                 <a class="nav-button back-link" href="/"><i inner_html=icon("back")></i><span>"Back to mail"</span></a>
                 <nav>
@@ -109,7 +116,15 @@ pub fn AdminShell() -> impl IntoView {
                     </Show>
                 </nav>
             </aside>
+            <Show when=move || menu_open.get()>
+                <div class="menu-scrim" on:click=move |_| menu_open.set(false)></div>
+            </Show>
             <main class="admin">
+                <header class="topbar admin-topbar">
+                    <button class="icon mobile-menu" aria-label="Menu" aria-controls="admin-nav" aria-expanded=move || menu_open.get().to_string()
+                        on:click=move |_| menu_open.update(|m| *m = !*m)><i inner_html=icon("menu")></i></button>
+                    <a class="brand admin-brand" href="/admin"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span><span class="admin-badge">"Admin"</span></a>
+                </header>
                 {move || d.error.get().map(|e| view! { <div class="empty">{e}</div> })}
                 <Outlet/>
             </main>

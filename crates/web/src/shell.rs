@@ -66,6 +66,9 @@ pub fn MailShell() -> impl IntoView {
         <Title text=title/>
         <div class="shell" class:menu-open=move || menu_open.get()>
             <Sidebar slug current/>
+            <Show when=move || menu_open.get()>
+                <div class="menu-scrim" on:click=move |_| menu_open.set(false)></div>
+            </Show>
             <main>
                 <Topbar slug current menu_open/>
                 <TabBar slug current/>

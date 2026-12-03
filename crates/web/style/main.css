@@ -396,8 +396,14 @@ kbd { border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 5px; 
 .admin-shell .sidebar { background: var(--sidebar); }
 .admin-badge { font-size: .72rem; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 3px 6px; font-weight: 700; margin-left: 2px; }
 .back-link { margin: 12px 0 6px; color: var(--muted); }
+/* Phones only: menu button + brand above the admin pages. */
+.admin-topbar { display: none; }
+.admin-brand { border: 0; min-height: 0; padding: 0; font-size: 1.2rem; color: inherit; }
+.admin-brand .brand-icon svg { width: 28px; height: 28px; }
+main.admin code { overflow-wrap: break-word; }
+.menu-scrim { display: none; }
 main.admin { background: var(--admin-page); min-height: 100dvh; }
-.admin-body { display: grid; gap: 16px; padding: 22px clamp(12px, 3vw, 32px) 60px; max-width: 1080px; margin: 0 auto; }
+.admin-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 22px clamp(12px, 3vw, 32px) 60px; max-width: 1080px; margin: 0 auto; }
 .back-crumb { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: .88rem; font-weight: 600; justify-self: start; }
 .back-crumb:hover { color: var(--ink); }
 .page-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -427,6 +433,7 @@ main.admin { background: var(--admin-page); min-height: 100dvh; }
 .list-row { display: flex; align-items: center; gap: 12px; padding: 11px 16px; border-bottom: 1px solid var(--line-soft); }
 .list-row:last-child { border-bottom: 0; }
 .muted { color: var(--muted); font-size: .85rem; white-space: nowrap; }
+p.muted { white-space: normal; }
 .kv { width: 100%; border-collapse: collapse; font-size: .9rem; }
 .kv th { text-align: left; width: 34%; color: var(--muted); font-weight: 600; padding: 8px 6px; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
 .kv td { padding: 8px 6px; border-bottom: 1px solid var(--line-soft); overflow-wrap: anywhere; line-height: 1.5; }
@@ -688,7 +695,36 @@ tbody.loading { opacity: .5; }
   .reply-form .dialog-actions { flex: none; flex-wrap: nowrap; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--surface-2); }
   .reply-form .dialog-actions > * { white-space: nowrap; }
   .reply-form .drop-hint { display: none !important; }
-  .admin-shell .sidebar { display: none; }
+  /* Admin: drawer menu, and tables restacked to fit the width. */
+  .admin-topbar { display: flex; justify-content: flex-start; gap: 10px; }
+  .menu-scrim { display: block; position: fixed; inset: 53px 0 0; z-index: 9; background: rgb(0 0 0 / .3); }
+  .admin-body { padding-top: 16px; }
+  .card { padding: 14px; }
+  .domain-card .list-card { margin-inline: -14px; }
+  .admin-shell .sidebar .brand { display: none; }
+  main.admin .muted { white-space: normal; }
+  /* Mailbox rows: member count under the address, so names keep their room. */
+  .domain-card .list-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 12px; }
+  .domain-card .list-row > :first-child { grid-column: 1; grid-row: 1 / 3; }
+  .domain-card .list-row > .menu-copy { grid-column: 2; grid-row: 1; }
+  .domain-card .list-row > .muted { grid-column: 2; grid-row: 2; font-size: .8rem; }
+  .domain-card .list-row > .row-chev { grid-column: 3; grid-row: 1 / 3; }
+  .kv, .kv tbody, .kv tr, .kv th, .kv td { display: block; width: auto; }
+  .kv tr { padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
+  .kv th, .kv td { padding: 0; border: 0; }
+  .kv th { margin-bottom: 3px; }
+  .table-wrap:has(> .members, > .audit) { overflow: visible; }
+  .members thead, .audit thead { display: none; }
+  .members, .members tbody, .audit, .audit tbody { display: block; }
+  .members tr, .audit tr { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 0; border-bottom: 1px solid var(--line-soft); }
+  .members td, .audit td { padding: 0; border: 0; min-width: 0; }
+  .members td:first-child { flex: 1 1 100%; }
+  .members td:last-child { margin-left: auto; }
+  .members tr.bot-row { background: color-mix(in srgb, var(--accent-soft) 35%, transparent); }
+  .members tr.bot-row td { background: none; }
+  .audit td { flex: 1 1 100%; overflow-wrap: anywhere; }
+  .audit td:nth-child(-n+4), .audit td:nth-child(6) { flex: 0 1 auto; }
+  .audit td:nth-child(6) { color: var(--muted); font-size: .8rem; }
   .add-people { flex-wrap: wrap; }
   .thread-item summary { grid-template-columns: 30px minmax(0,1fr) max-content 14px; gap: 8px; padding-right: 4px; }
   .thread-item summary time { display: none; }
