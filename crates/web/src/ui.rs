@@ -12,6 +12,24 @@ pub fn MailboxMark(#[prop(into)] mark: String, #[prop(into)] icon: Option<String
     }
 }
 
+/// A mailbox as a small coloured chip (its icon or initials, then its name):
+/// tells conversations from different mailboxes apart in the All view.
+#[component]
+pub fn MailboxChip(inbox: poposta_api_types::InboxInfo) -> impl IntoView {
+    let color = poposta_core::display::avatar_color(&inbox.address);
+    let title = format!("{} <{}>", inbox.display_name, inbox.address);
+    let class = format!("mbx-chip av-{color}");
+    view! {
+        <span class=class title=title>
+            {match inbox.icon {
+                Some(src) => view! { <img class="mbx-mark" src=src alt=""/> }.into_any(),
+                None => view! { <span class="mbx-mark">{inbox.mark.clone()}</span> }.into_any(),
+            }}
+            <span class="mbx-name">{inbox.display_name.clone()}</span>
+        </span>
+    }
+}
+
 /// Reads the first image from a file input, crops it to a centred square and
 /// scales it to 128×128, returning a PNG data URL. Ok(None) if nothing picked.
 pub async fn crop_icon_from_input(ev: &leptos::ev::Event) -> Result<Option<String>, String> {

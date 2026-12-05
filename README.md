@@ -6,6 +6,9 @@ team reads, replies and organizes together, sees who is looking at what, and
 hands drafts to each other. Bots and AI assistants can join a mailbox with
 their own key.
 
+Start it with one `docker run`, then set up everything (domains, mailboxes,
+people, bots) by talking to your AI assistant over MCP.
+
 Project page: <https://buzag.github.io/poposta/>
 
 > Status: in active development. It runs well in the dev setup below and as
@@ -17,13 +20,23 @@ Shared mail usually means one password passed around, or forwarding rules into
 personal inboxes. PoPosta keeps one copy of the mail and gives each person
 their own read state, role and history on top of it:
 
-- **Gmail habits:** archive, labels, stars, search operators, undo.
+- **Gmail habits:** archive, labels, stars, search operators, undo, and an
+  "after archiving" choice: next conversation or back to the list.
+- **Your layout:** side menu or top tabs, full-page reading or a reading pane
+  (list left, conversation right), light or dark.
+- **Address book per mailbox:** people you write to are added automatically
+  and suggested as you type in To, Cc and Bcc.
+- **Rich mail:** formatting, attachments and images pasted straight into the
+  text (sent as inline images, not links).
 - **Team awareness:** live presence ("Judit is replying"), shared drafts with
   one editor at a time and **Take over**, warnings when someone else just
   replied.
 - **Clear permissions:** Viewer, Drafter, User and Manager per mailbox.
 - **Bots:** an API key per bot, scoped to one mailbox, plus an MCP server so
-  Claude, ChatGPT or other assistants can read and draft replies.
+  Claude, Codex, Hermes or other assistants can read and draft replies.
+- **Run it from your assistant:** an admin key gives an AI assistant the admin
+  tools: add domains and get their DNS records, create mailboxes, invite
+  people, hand out bot keys.
 
 ## Features
 
@@ -39,10 +52,41 @@ their own read state, role and history on top of it:
 | Live | One WebSocket per tab; Postgres LISTEN/NOTIFY fan-out across replicas; presence (viewing / replying / typing); a "N new conversations" pill. |
 | Shared drafts | Live read-only preview for the team, one editor at a time with **Take over**, mirrored to Stalwart's Drafts folder. |
 | Search | Gmail operators (`from:`, `to:`, `subject:`, `has:attachment`, `in:`, `label:`, `is:unread`, `is:starred`, `before:`, `after:`) translated to JMAP queries. |
-| Bots and API | Bots belong to one mailbox and use one key (`Authorization: Bearer ppb_…`). The key and its expiry are made together and shown once, with a ready-to-paste prompt for an AI assistant. JSON API at `/api/v1`, MCP server at `/mcp`, docs at `/api/docs`. |
-| Safety | HTML cleaned with ammonia and shown in a sandboxed iframe with a no-script CSP; remote images blocked until asked, then fetched through a signed proxy. Bot keys stored as hashes. Append-only audit log. |
-| Admin | Mailboxes grouped by domain, aliases, icons, invites and roles, bots, sign-in settings, sessions, audit log. A reconciler repairs Stalwart drift every 5 minutes. |
+| Bots and API | Bots belong to one mailbox and use one key (`Authorization: Bearer ppb_…`). The key and its expiry are made together and shown once, with copy-paste setup for Claude Code, Codex and Hermes and a prompt for the assistant. JSON API at `/api/v1`, MCP server at `/mcp`, docs at `/api/docs`. |
+| Admin over MCP | Admin keys (`ppa_…`) act as a PoPosta admin: 24 admin tools for domains and DNS records, mailboxes, aliases, members, bots, sign-in provider and audit log. The first key is printed on first start. |
+| Safety | HTML cleaned with ammonia and shown in a sandboxed iframe with a no-script CSP; remote images blocked until asked, then fetched through a signed proxy. Bot and admin keys stored as hashes. Append-only audit log, including every sign-in and sign-out. |
+| Admin | Mailboxes grouped by domain, aliases, icons, invites and roles, bots, sign-in settings, sessions, audit log. Deleting a mailbox can keep its mail on the mail server. A reconciler repairs Stalwart drift every 5 minutes. |
 | Look | Light and dark themes, works on phones. |
+
+## Quick start: one container, set up from your assistant
+
+```bash
+docker build -t poposta .
+```
+
+```bash
+docker run -d --name poposta --restart unless-stopped -p 3000:3000 -p 25:25 -v poposta:/data -e POPOSTA_PUBLIC_URL=https://mail.example.com -e POPOSTA_FIRST_ADMIN=you@example.com poposta
+```
+
+```bash
+docker logs poposta
+```
+
+On first start the log shows an **admin key** (`ppa_…`, shown only once) with
+ready-to-paste commands for your AI assistant:
+
+```bash
+claude mcp add --transport http poposta-admin https://mail.example.com/mcp --header "Authorization: Bearer ppa_…"
+```
+
+Then ask your assistant, for example: *"Set up PoPosta for example.com: add
+the domain and tell me which DNS records to publish, create support@ and
+info@, add anna@example.com as a User to support@, and create a Drafter bot
+for support@ that I can give to Anna's Claude."* It works through the admin
+tools below; `create_bot` returns the bot's key with setup commands for
+Claude Code, Codex and Hermes, ready to hand over.
+
+Lost the key? `docker exec poposta poposta-server admin-key` prints a new one.
 
 ## Roles
 
@@ -55,25 +99,71 @@ their own read state, role and history on top of it:
 | Bot | Viewer, Drafter or User in exactly one mailbox, through its API key. Never a Manager. |
 | PoPosta admin | Creates mailboxes, domains and aliases, manages everyone, sees system settings and the audit log. Reads mail only where they are a member. |
 
-## Bots, the API and MCP
+## MCP: bots and admins
 
-1. On a mailbox's admin page, switch the add box to **Add bot**, pick a name,
-   a role and a key expiry.
-2. Copy the key, or the ready-made prompt for ChatGPT or Claude, right away:
-   it is shown once. Click the bot in the members list to rename it, change
-   its role, or generate a new key with a new expiry (the old key stops at
-   once).
-3. Programs call the JSON API at `/api/v1`; AI agents connect to `/mcp`
-   (Streamable HTTP, stateless), for example:
+The MCP server is at `/mcp` (Streamable HTTP, stateless, JSON responses). Two
+kinds of key work there:
+
+| Key | Gets | Made by |
+| --- | --- | --- |
+| Bot key `ppb_…` | The mailbox tools, in the bot's one mailbox, limited by its role (Viewer, Drafter or User) | `create_bot` / `new_bot_key`, or a mailbox's admin page (**Add bot**) |
+| Admin key `ppa_…` | The mailbox tools in the mailboxes its admin belongs to, plus the admin tools | First start (printed in the log), `manage_admin_key`, or `poposta-server admin-key` |
+
+**Mailbox tools:** `list_mailboxes`, `list_threads`, `search_threads`,
+`find_contacts`, `get_thread`, `create_draft`, `update_draft`, `delete_draft`, `send_draft`,
+`update_thread`.
+
+**Admin tools:** `server_info` (what is set up and what is missing),
+`list_domains`, `add_domain`, `delete_domain`, `list_all_mailboxes`,
+`create_mailbox`, `update_mailbox`, `delete_mailbox` (asks for the address
+again; can keep the mail on the server), `add_alias`, `remove_alias`,
+`add_members`, `set_member_role`, `list_users`, `set_admin`, `create_bot`,
+`list_bots`, `new_bot_key`, `delete_bot`, `sign_in_settings`,
+`set_sign_in_provider`, `browser_sign_in_link`, `audit_log`,
+`list_admin_keys`, `manage_admin_key`.
+
+Every call goes through the same permission checks and audit log as the web
+app. An admin key stops working when its owner loses admin rights.
+
+### Giving a bot to someone
+
+`create_bot` (or **Add bot** on the mailbox's admin page) returns the key once,
+with the setup for each client. For a bot on `support@` (`poposta-support`):
 
 ```bash
-claude mcp add --transport http poposta https://your-poposta/mcp \
-  --header "Authorization: Bearer ppb_…"
+claude mcp add --transport http poposta-support https://mail.example.com/mcp --header "Authorization: Bearer ppb_…"
 ```
 
-MCP tools: `list_mailboxes`, `list_threads`, `search_threads`, `get_thread`,
-`create_draft`, `update_draft`, `delete_draft`, `send_draft`, `update_thread`.
-Every call goes through the same permission checks as a person's.
+```bash
+export POPOSTA_SUPPORT_KEY=ppb_…
+```
+
+```bash
+codex mcp add poposta-support --url https://mail.example.com/mcp --bearer-token-env-var POPOSTA_SUPPORT_KEY
+```
+
+Hermes Agent, in `~/.hermes/config.yaml` (then `/reload-mcp`):
+
+```yaml
+mcp_servers:
+  poposta-support:
+    url: "https://mail.example.com/mcp"
+    headers:
+      Authorization: "Bearer ppb_…"
+```
+
+It also returns a prompt for the assistant that explains the bot's role and
+rules (a Drafter puts every reply in a shared draft for the team to send).
+A new key replaces the old one at once.
+
+### Sign-in for people
+
+People use the web app through any OIDC provider (Zitadel, Keycloak,
+Authentik, Google, …). `set_sign_in_provider` saves the provider's settings
+and returns a one-time test link; the settings become active after one
+successful test sign-in by a PoPosta admin. `browser_sign_in_link` signs the
+admin in to the web app without a provider, for example to look around before
+one is set up.
 
 ## Layout
 
@@ -82,10 +172,11 @@ crates/
   api-types/   request/response types shared by server and clients
   core/        search parsing, reply recipients, plus-address details, signatures
   stalwart/    JMAP + management client, EventSource push
-  server/      Axum: /api/v1, /api/v1/live, /mcp, OIDC, sync, sender, reconciler, seed
+  server/      Axum: /api/v1, /api/v1/live, /mcp (bot and admin tools), OIDC, sync, sender, reconciler
   web/         Leptos app (server-rendered, then hydrated as WASM)
-deploy/dev/    Docker Compose for Postgres, Stalwart, Dex, Mailpit; builder image
-deploy/docker/ entrypoint of the all-in-one image (Dockerfile at the top level)
+deploy/dev/      Docker Compose for Postgres, Stalwart, Dex, Mailpit; builder image
+deploy/docker/   entrypoint of the all-in-one image (Dockerfile at the top level)
+deploy/firewall/ nftables example for a public server: only SMTP is public
 docs/          the project page (GitHub Pages)
 ```
 
@@ -102,12 +193,27 @@ docker build -t poposta .
 docker run -d --name poposta --restart unless-stopped -p 3000:3000 -p 25:25 -v poposta:/data -e POPOSTA_PUBLIC_URL=https://mail.example.com -e POPOSTA_FIRST_ADMIN=you@example.com poposta
 ```
 
-Then run `docker logs poposta`: it prints a one-time setup link. Open it to sign
-in as `POPOSTA_FIRST_ADMIN`, enter your OIDC provider (Zitadel, Keycloak,
-Authentik, Google, …) under Admin → System settings and use **Save and test
-sign-in**. When that works, the provider is active and the setup link stops
-working. Create mailboxes, invite people, and publish the DNS records listed
-under each domain in Admin → Mailboxes.
+Then run `docker logs poposta`. It prints:
+
+- an **admin key** for `POPOSTA_FIRST_ADMIN` with MCP setup commands (once,
+  on the very first start): set everything up from your assistant, see
+  [Quick start](#quick-start-one-container-set-up-from-your-assistant);
+- a one-time **setup link** (while no sign-in provider is active): open it to
+  sign in as `POPOSTA_FIRST_ADMIN`, enter your OIDC provider under Admin →
+  System settings and use **Save and test sign-in**.
+
+Either way, create mailboxes, invite people, and publish the DNS records
+listed for each domain (`list_domains`, or Admin → Mailboxes).
+
+Command-line helpers inside the container:
+
+```bash
+docker exec poposta poposta-server admin-key --name "My laptop" --expires-days 90
+```
+
+```bash
+docker exec poposta poposta-server create-mailbox info@example.com --name "Example" --manager you@example.com
+```
 
 | Variable | Default | |
 | --- | --- | --- |
@@ -130,6 +236,24 @@ under each domain in Admin → Mailboxes.
   port 25, which some hosting providers block for outgoing traffic. Point the
   domain's MX at the mail hostname and publish SPF, DKIM and DMARC before you
   send.
+
+### On a public server
+
+- **DNS:** an A record for the mail hostname (e.g. `mail.example.com`) and a
+  matching reverse DNS (PTR) entry at your hosting provider; then MX, SPF,
+  DKIM and DMARC from `add_domain` / `list_domains`. Gmail checks the RSA
+  DKIM key (it ignores Ed25519), so publish both.
+- **Firewall:** only port 25 needs to be public. Keep the web app, MCP and
+  SSH on a private network or VPN, or behind a reverse proxy with HTTPS.
+  `deploy/firewall/` has an nftables example that opens only SMTP and
+  WireGuard on the public interface (adjust `eth0` and the VPN port).
+- **TLS:** without `STALWART_ACME`, Stalwart needs a certificate for STARTTLS;
+  even a self-signed one works between mail servers (they encrypt without
+  checking it).
+- **Spam:** Stalwart's default spam threshold is 5; messages scoring higher
+  go to Spam, and marking spam in PoPosta moves it to Stalwart's Junk folder.
+- **DKIM rotation** happens only with Stalwart's automatic DNS management. With
+  DNS edited by hand, the keys stay as they are.
 
 ## Dev environment
 
@@ -160,10 +284,12 @@ Stalwart is configured through its bootstrap API (Postgres data store, domain
 
 ### Mail in dev: Mailpit plays the outside world
 
-The dev box never talks to real mail servers.
+Test domains never reach real mail servers.
 
-- **Outgoing:** Stalwart routes every non-local recipient to Mailpit. See what
-  PoPosta sent at http://poposta.netbird.local:8025.
+- **Outgoing:** Stalwart routes recipients on test domains (`.test`,
+  `.invalid`, `.example`, `example.com`) to Mailpit. See what PoPosta sent at
+  http://poposta.netbird.local:8025. All other recipients go out over MX (see
+  below).
 - **Incoming:** `deploy/dev/send-test-mail.sh` delivers a message over SMTP
   port 25 as an outside sender (curl only). Set `FROM=` and `IN_REPLY_TO=` to
   make it a reply in an existing thread, or use a plus address such as
@@ -172,8 +298,8 @@ The dev box never talks to real mail servers.
   deliver it into a mailbox (only `@studionorth.test` recipients).
 
 Stalwart applies routing/SMTP changes only after `docker compose restart stalwart`.
-Dev-only Stalwart settings: spam threshold 20 (was 5), EHLO FQDN check skipped
-for loopback (Mailpit), outbound route `mailpit` instead of `mx`.
+Dev-only Stalwart settings: EHLO FQDN check skipped for loopback (Mailpit),
+outbound route `mailpit` for test domains (everything else goes out over MX).
 
 ## Tests
 

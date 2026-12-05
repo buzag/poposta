@@ -241,9 +241,10 @@
       <p class="sub">A bot is a member of one mailbox that signs in with a key instead of a password. It sees and does exactly what its role allows.</p>
       <ol class="steps">
         <li>On the mailbox's admin page, open <b>Add bot</b> and pick a name, a role and a key expiry.</li>
-        <li>Copy the key, or the <b>ready-made prompt for ChatGPT or Claude</b>, right away: like any secure API key, it is shown once.</li>
+        <li>Copy the key with its <b>setup command for Claude Code, Codex or Hermes</b> and a ready-made prompt, right away: like any secure API key, it is shown once.</li>
         <li>The key and its expiry can't be changed. Generate a new pair on the bot's page whenever you need to; the old key stops at once.</li>
         <li>Programs call the JSON API at <code>/api/v1</code>. AI agents connect to <code>/mcp</code> (Streamable HTTP).</li>
+        <li>An <b>admin key</b> gives your own assistant the admin tools: domains and DNS records, mailboxes, people and bots. Bots can be created from there too.</li>
       </ol>
     </div>
     <div>
@@ -281,17 +282,19 @@
   <div class="wrap two">
     <div>
       <h2>Get started</h2>
-      <p class="sub">The dev setup runs entirely in Docker on a Linux box: Postgres, Stalwart, Dex for sign-in and Mailpit as the outside world. Nothing to install on your laptop.</p>
-      <p>See the <a href="https://github.com/buzag/poposta#dev-environment">README</a> for the dev users, test mail scripts and Stalwart settings.</p>
-      <p class="note">PoPosta is in active development. It isn't packaged for production yet (no HTTPS setup or release builds), so treat it as a preview.</p>
+      <p class="sub">One container runs PoPosta with its own Postgres and Stalwart. On first start its log shows an admin key with the command that adds it to your AI assistant; from there you set up domains, mailboxes, people and bots by asking.</p>
+      <p>See the <a href="https://github.com/buzag/poposta#quick-start-one-container-set-up-from-your-assistant">README</a> for the options, DNS records and the dev setup.</p>
+      <p class="note">PoPosta is in active development. There are no release builds yet (you build the image yourself), so treat it as a preview.</p>
     </div>
     <div>
       <pre><code>git clone https://github.com/buzag/poposta
-cd poposta/deploy/dev
-docker compose up -d                  # postgres, stalwart, dex, mailpit
-cp poposta.example.env poposta.env    # fill in the secrets
-./run.sh seed                         # sample mailboxes and mail
-./run.sh                              # build and serve on :3000</code></pre>
+cd poposta
+docker build -t poposta .
+docker run -d --name poposta -p 3000:3000 -p 25:25 \
+  -v poposta:/data \
+  -e POPOSTA_PUBLIC_URL=https://mail.example.com \
+  -e POPOSTA_FIRST_ADMIN=you@example.com poposta
+docker logs poposta     # admin key + MCP setup commands</code></pre>
     </div>
   </div>
 </section>

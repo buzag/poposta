@@ -418,10 +418,12 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
     let autolabel_on = RwSignal::new(inbox.autolabel_mode == "create");
     let alias = RwSignal::new(String::new());
     let alias_name = RwSignal::new(String::new());
+    let alias_domain = StoredValue::new(inbox.address.rsplit_once('@').map(|(_, d)| d.to_string()).unwrap_or_default());
     let invite_emails = RwSignal::new(String::new());
     let invite_role = RwSignal::new(Role::User);
     let signature_body = RwSignal::new(inbox.signature.clone());
     let confirm_delete = RwSignal::new(String::new());
+    let keep_stalwart = RwSignal::new(false);
     let icon_src = RwSignal::new(inbox.icon.clone());
     let icon_busy = RwSignal::new(false);
     let slug = inbox.slug.clone();
@@ -459,7 +461,7 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
         ev.prevent_default();
         let url = format!("/admin/inboxes/{}/aliases", id.get_value());
         let name = alias_name.get_untracked();
-        let req = AliasRequest { address: alias.get_untracked(), display_name: (!name.trim().is_empty()).then_some(name) };
+        let req = AliasRequest { address: format!("{}@{}", alias.get_untracked().trim(), alias_domain.get_value()), display_name: (!name.trim().is_empty()).then_some(name) };
         alias.set(String::new());
         alias_name.set(String::new());
         run(Box::pin(async move { api::post::<_, AdminInbox>(&url, &req).await }), "Address added", |_| {});
@@ -513,11 +515,12 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
     let address = inbox.address.clone();
     let address_for_check = address.clone();
     let delete = move |_| {
-        let url = format!("/admin/inboxes/{}", id.get_value());
+        let keep = keep_stalwart.get_untracked();
+        let url = format!("/admin/inboxes/{}{}", id.get_value(), if keep { "?keep_stalwart=true" } else { "" });
         let navigate = navigate.clone();
         run(
             Box::pin(async move { api::delete::<ActionResult>(&url).await }),
-            "Mailbox deleted",
+            if keep { "Mailbox removed from PoPosta; its mail stays in Stalwart" } else { "Mailbox deleted" },
             move |_| navigate("/admin/mailboxes", Default::default()),
         );
     };
@@ -706,7 +709,13 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
                 </table>
                 <Show when=move || is_admin.get()>
                     <form class="inline-form" on:submit=add_alias>
-                        <input type="email" required=true placeholder="another@address" prop:value=move || alias.get() on:input=move |ev| alias.set(event_target_value(&ev))/>
+                        // Same domain only: type the part before @.
+                        <span class="local-part">
+                            <input type="text" required=true placeholder="name" autocomplete="off" aria-label="New address (part before @)"
+                                prop:value=move || alias.get()
+                                on:input=move |ev| alias.set(event_target_value(&ev).split('@').next().unwrap_or("").trim().to_string())/>
+                            <span class="domain-suffix">{format!("@{}", alias_domain.get_value())}</span>
+                        </span>
                         <input placeholder="Display name (optional)" prop:value=move || alias_name.get() on:input=move |ev| alias_name.set(event_target_value(&ev))/>
                         <button class="icon-text" type="submit"><i inner_html=icon("plus")></i>"Add address"</button>
                     </form>
@@ -856,7 +865,15 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
             <Show when=move || is_admin.get()>
                 <section class="card danger-zone">
                     <h2>"Delete mailbox"</h2>
-                    <p class="hint">"Removes the group inbox from Stalwart together with all its mail, and every membership. This cannot be undone."</p>
+                    <p class="warning">{move || if keep_stalwart.get() {
+                        "PoPosta forgets this mailbox: its members, labels, drafts, bots and read state. The Stalwart mailbox and its mail stay on the mail server and keep receiving mail; add the same address again later to bring it back."
+                    } else {
+                        "This also deletes the Stalwart mailbox in the background, with all its mail, and removes every membership, label, draft and bot. This cannot be undone."
+                    }}</p>
+                    <label class="check-inline small">
+                        <input type="checkbox" prop:checked=move || keep_stalwart.get() on:change=move |ev| keep_stalwart.set(event_target_checked(&ev))/>
+                        "Keep the Stalwart mailbox and its mail, only remove it from PoPosta"
+                    </label>
                     <div class="inline-form">
                         <input placeholder=format!("Type {address} to confirm") prop:value=move || confirm_delete.get()
                             on:input=move |ev| confirm_delete.set(event_target_value(&ev))/>
@@ -1693,7 +1710,7 @@ pub fn AuditLog() -> impl IntoView {
     view! {
         <div class="admin-body">
             <div class="page-head"><h1>"Audit log"</h1>{pager()}</div>
-            <p class="hint">"Append-only. Sends, deletes, membership and signature changes, and every thread action, from every client. Newest first, 100 per page."</p>
+            <p class="hint">"Append-only. Sign-ins and sign-outs of every person, sends, deletes, membership and signature changes, and every thread action, from every client. Newest first, 100 per page."</p>
             <section class="card">
                 <div class="table-wrap">
                 <table class="audit">

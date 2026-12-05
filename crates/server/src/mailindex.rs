@@ -311,13 +311,18 @@ async fn upsert(state: &AppState, inbox: Uuid, boxes: &Boxes, e: &Value) -> ApiR
         .map(|d| d.with_timezone(&Utc))
         .unwrap_or_else(Utc::now);
     let from = &e["from"][0];
-    sqlx::query(
+    let is_sent = has(&boxes.sent);
+    let is_draft = has(&boxes.drafts) || keywords.iter().any(|k| k == "$draft");
+    let to = addresses(&e["to"]);
+    let cc = addresses(&e["cc"]);
+    let (inserted,): (bool,) = sqlx::query_as(
         "INSERT INTO mail_index (inbox_id, email_id, thread_id, received_at, mailbox_ids, keywords, from_name, from_email,
             to_json, cc_json, subject, preview, has_attachment, message_id, is_sent, is_draft, in_inbox, in_trash, in_spam, labels)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
          ON CONFLICT (inbox_id, email_id) DO UPDATE SET thread_id = EXCLUDED.thread_id, mailbox_ids = EXCLUDED.mailbox_ids,
             keywords = EXCLUDED.keywords, is_sent = EXCLUDED.is_sent, is_draft = EXCLUDED.is_draft, in_inbox = EXCLUDED.in_inbox,
-            in_trash = EXCLUDED.in_trash, in_spam = EXCLUDED.in_spam, labels = EXCLUDED.labels, preview = EXCLUDED.preview",
+            in_trash = EXCLUDED.in_trash, in_spam = EXCLUDED.in_spam, labels = EXCLUDED.labels, preview = EXCLUDED.preview
+         RETURNING (xmax = 0)",
     )
     .bind(inbox)
     .bind(s(&e["id"]))
@@ -327,20 +332,26 @@ async fn upsert(state: &AppState, inbox: Uuid, boxes: &Boxes, e: &Value) -> ApiR
     .bind(&keywords)
     .bind(from["name"].as_str())
     .bind(from["email"].as_str().unwrap_or("").to_lowercase())
-    .bind(sqlx::types::Json(addresses(&e["to"])))
-    .bind(sqlx::types::Json(addresses(&e["cc"])))
+    .bind(sqlx::types::Json(&to))
+    .bind(sqlx::types::Json(&cc))
     .bind(e["subject"].as_str().unwrap_or(""))
     .bind(e["preview"].as_str().unwrap_or(""))
     .bind(e["hasAttachment"].as_bool().unwrap_or(false))
     .bind(e["messageId"][0].as_str())
-    .bind(has(&boxes.sent))
-    .bind(has(&boxes.drafts) || keywords.iter().any(|k| k == "$draft"))
+    .bind(is_sent)
+    .bind(is_draft)
     .bind(has(&boxes.inbox))
     .bind(has(&boxes.trash))
     .bind(has(&boxes.junk))
     .bind(&labels)
-    .execute(&state.db)
+    .fetch_one(&state.db)
     .await?;
+    // Newly seen sent mail: its recipients go into the address book.
+    if inserted && is_sent && !is_draft {
+        if let Err(err) = crate::contacts::record_sent(&state.db, inbox, &to, &cc, received).await {
+            tracing::warn!(%err, "address book update failed");
+        }
+    }
     Ok(())
 }
 

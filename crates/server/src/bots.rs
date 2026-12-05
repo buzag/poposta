@@ -41,7 +41,7 @@ pub async fn authenticate(db: &PgPool, key: &str) -> ApiResult<CurrentUser> {
         // "Last used", written at most once a minute.
         sqlx::query("UPDATE bots SET last_used_at = now() WHERE id = $1").bind(id).execute(db).await?;
     }
-    Ok(CurrentUser { id, email, name, is_admin: false, session_id: String::new(), is_bot: true })
+    Ok(CurrentUser { id, email, name, is_admin: false, session_id: String::new(), is_bot: true, admin_key: false })
 }
 
 pub async fn is_bot(db: &PgPool, user: Uuid) -> ApiResult<bool> {

@@ -292,7 +292,8 @@ async fn draft_summaries(s: &AppState, inboxes: &[InboxRow]) -> ApiResult<Thread
             inbox_slug: slugs.get(&inbox).copied().unwrap_or("").to_string(),
             thread_id: format!("draft:{id}"),
             subject: if subject.is_empty() { "(no subject)".into() } else { subject },
-            snippet: body.chars().take(160).collect(),
+            // The draft body is rich text: show it as plain words.
+            snippet: display::html_to_text(&body).split_whitespace().collect::<Vec<_>>().join(" ").chars().take(160).collect(),
             senders: vec![format!("Draft · {name}")],
             sender_initials: display::initials(&name),
             sender_color: display::avatar_color(&email).to_string(),
@@ -741,6 +742,7 @@ pub async fn attachment(
     }
     let mime = q.mime.unwrap_or_else(|| "application/octet-stream".into());
     let resp = s.st.download(inbox.account()?, &blob, &name, &mime).await?;
+    let length = resp.content_length();
     let inline = !q.download.unwrap_or(false) && (mime.starts_with("image/") || mime == "application/pdf");
     let disposition = format!(
         "{}; filename=\"{}\"",
@@ -755,6 +757,14 @@ pub async fn attachment(
     }
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
     h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    // Files go out as they are: PDFs, images and archives hardly shrink, and
+    // compressing them on the fly (very slow in debug builds) stalled
+    // downloads. "identity" makes the compression layer leave them alone,
+    // and the length lets the browser show progress.
+    h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("identity"));
+    if let Some(n) = length {
+        h.insert(header::CONTENT_LENGTH, HeaderValue::from(n));
+    }
     Ok(out)
 }
 

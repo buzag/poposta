@@ -250,7 +250,7 @@ pub fn announce_setup(cfg: &crate::config::Config, token: &str) {
     );
 }
 
-const SETUP_ISSUER: &str = "poposta:setup";
+pub(crate) const SETUP_ISSUER: &str = "poposta:setup";
 const SETUP_SESSION_DAYS: i64 = 1;
 
 /// Setup mode only: the link from the server log signs in POPOSTA_FIRST_ADMIN
@@ -292,6 +292,23 @@ pub async fn setup_login(
     crate::admin::audit(&s.db, Some(user_id), None, "auth.setup_login", None, Some(&email), "web").await?;
     let jar = start_session(&s, jar, user_id, None, &meta, SETUP_SESSION_DAYS).await?;
     Ok((jar, Redirect::to("/admin/system")).into_response())
+}
+
+/// A one-time sign-in link made over MCP (browser_sign_in_link): signs its
+/// admin in for a day, with or without a sign-in provider.
+pub async fn link_login(
+    State(s): State<AppState>,
+    meta: ClientMeta,
+    jar: CookieJar,
+    axum::extract::Path(token): axum::extract::Path<String>,
+) -> ApiResult<Response> {
+    let Some((user_id, return_to)) = crate::adminkeys::take_link(&s.db, &token).await? else {
+        return Ok(Redirect::to("/login").into_response());
+    };
+    let detail = client_line(&meta);
+    crate::admin::audit(&s.db, Some(user_id), None, "auth.login_link", None, Some(&detail), "web").await?;
+    let jar = start_session(&s, jar, user_id, None, &meta, SETUP_SESSION_DAYS).await?;
+    Ok((jar, Redirect::to(&return_to)).into_response())
 }
 
 /// Constant-time comparison for the setup token hash.
@@ -554,12 +571,27 @@ pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJa
         return finish_check(&s, code, verifier, nonce).await;
     }
     let oidc = s.oidc.get().ok_or_else(|| AppError::BadRequest("No sign-in provider is active".into()))?;
-    let who = oidc.identify(code, verifier, nonce).await.map_err(|e| AppError::BadRequest(format!("Sign-in failed: {e}")))?;
+    let who = match oidc.identify(code, verifier, nonce).await {
+        Ok(w) => w,
+        Err(e) => {
+            let detail = format!("{e} · {}", client_line(&meta));
+            crate::admin::audit(&s.db, None, None, "auth.login_failed", None, Some(&detail), "web").await?;
+            return Err(AppError::BadRequest(format!("Sign-in failed: {e}")));
+        }
+    };
     let (subject, email, verified, name, refresh) = (who.subject, who.email, who.verified, who.name, who.refresh);
 
     let user_id = upsert_user(&s, &subject, &email, verified, &name).await?;
     let jar = start_session(&s, jar, user_id, refresh, &meta, SESSION_DAYS).await?;
+    let detail = format!("{email} · {}", client_line(&meta));
+    crate::admin::audit(&s.db, Some(user_id), None, "auth.login", None, Some(&detail), "web").await?;
     Ok((jar, Redirect::to(return_to.as_deref().unwrap_or("/"))).into_response())
+}
+
+/// "Firefox on macOS · 100.111.0.7" for the audit log.
+fn client_line(meta: &ClientMeta) -> String {
+    let browser = poposta_core::useragent::describe(meta.user_agent.as_deref().unwrap_or(""));
+    format!("{browser} · {}", meta.ip.as_deref().unwrap_or("unknown IP"))
 }
 
 /// Creates a browser session and returns the jar with its cookie.
@@ -669,9 +701,15 @@ async fn upsert_user(s: &AppState, subject: &str, email: &str, verified: bool, n
     Ok(id)
 }
 
-pub async fn logout(State(s): State<AppState>, jar: CookieJar) -> ApiResult<Response> {
+pub async fn logout(State(s): State<AppState>, meta: ClientMeta, jar: CookieJar) -> ApiResult<Response> {
     if let Some(c) = jar.get(SESSION_COOKIE) {
-        sqlx::query("DELETE FROM sessions WHERE id = $1").bind(hash_token(c.value())).execute(&s.db).await?;
+        let ended: Option<(Uuid,)> = sqlx::query_as("DELETE FROM sessions WHERE id = $1 RETURNING user_id")
+            .bind(hash_token(c.value()))
+            .fetch_optional(&s.db)
+            .await?;
+        if let Some((user_id,)) = ended {
+            crate::admin::audit(&s.db, Some(user_id), None, "auth.logout", None, Some(&client_line(&meta)), "web").await?;
+        }
     }
     let jar = jar.remove(Cookie::build(SESSION_COOKIE).path("/").build());
     Ok((jar, Redirect::to("/login")).into_response())
@@ -688,6 +726,8 @@ pub struct CurrentUser {
     pub session_id: String,
     /// Signed in with a bot key, not a browser session.
     pub is_bot: bool,
+    /// Signed in with an admin key (ppa_…): a PoPosta admin over the API or MCP.
+    pub admin_key: bool,
 }
 
 /// Browser and address of the client, for the admin's session list.
@@ -742,7 +782,11 @@ impl FromRequestParts<AppState> for CurrentUser {
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
         {
-            return crate::bots::authenticate(&s.db, key.trim()).await;
+            let key = key.trim();
+            if key.starts_with(crate::adminkeys::KEY_PREFIX) {
+                return crate::adminkeys::authenticate(&s.db, key).await;
+            }
+            return crate::bots::authenticate(&s.db, key).await;
         }
         let jar = CookieJar::from_headers(&parts.headers);
         let token = jar.get(SESSION_COOKIE).map(|c| c.value().to_string()).ok_or(AppError::Unauthorized)?;
@@ -768,7 +812,7 @@ impl FromRequestParts<AppState> for CurrentUser {
             .execute(&s.db)
             .await?;
         }
-        Ok(CurrentUser { id, email, name, is_admin, session_id, is_bot: false })
+        Ok(CurrentUser { id, email, name, is_admin, session_id, is_bot: false, admin_key: false })
     }
 }
 

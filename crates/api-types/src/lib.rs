@@ -860,6 +860,7 @@ pub fn bot_prompt(base: &str, bot: &str, mailbox: &str, address: &str, role: Opt
         Some(Role::Drafter) => "Put every reply in a draft (create_draft with reply_to_thread_id); the team reviews and sends it in PoPosta.",
         _ => "Put replies in drafts (create_draft with reply_to_thread_id) so the team can review them. Only send (send_draft) or archive, label or assign when I ask for it explicitly.",
     };
+    let setup = mcp_setup(base, &format!("poposta-{mailbox}"), key).text();
     format!(
         r#"You can work with the shared mailbox {address} in PoPosta through its MCP server. You act as the bot "{bot}" {who}.
 
@@ -867,9 +868,8 @@ MCP server: {base}/mcp  (Streamable HTTP, JSON-RPC 2.0, stateless; JSON response
 Send on every request: Authorization: Bearer {key}
 The key {expires}. Treat it as a secret: don't repeat it or show it to anyone.
 
-If you can add MCP servers, add this one. In Claude Code:
-claude mcp add --transport http poposta {base}/mcp --header "Authorization: Bearer {key}"
-
+If you can add MCP servers, add this one:
+{setup}
 Otherwise call it directly with HTTP POST to {base}/mcp (Content-Type: application/json), for example:
 {{"jsonrpc":"2.0","id":1,"method":"tools/list"}}
 {{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"list_threads","arguments":{{"mailbox":"{mailbox}"}}}}}}
@@ -880,4 +880,89 @@ Tools: list_mailboxes, list_threads, search_threads, get_thread, create_draft, u
 
 Start with list_mailboxes, then tell me what's new in the mailbox."#,
     )
+}
+
+/// Copy-paste commands that add PoPosta's MCP server, with a key, to the
+/// common AI clients. `server` is the name the client lists it under.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct McpSetup {
+    pub url: String,
+    /// Claude Code (CLI).
+    pub claude_code: String,
+    /// OpenAI Codex CLI: the key lives in an environment variable.
+    pub codex: String,
+    /// Hermes Agent: a block for ~/.hermes/config.yaml.
+    pub hermes: String,
+    /// Any other MCP client: JSON for an "mcpServers" config.
+    pub json: String,
+}
+
+/// "poposta-info" -> "POPOSTA_INFO_KEY".
+fn env_var_for(server: &str) -> String {
+    let mut v: String = server.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_uppercase() } else { '_' }).collect();
+    v.push_str("_KEY");
+    v
+}
+
+pub fn mcp_setup(base: &str, server: &str, key: &str) -> McpSetup {
+    let url = format!("{}/mcp", base.trim_end_matches('/'));
+    let env = env_var_for(server);
+    McpSetup {
+        claude_code: format!(r#"claude mcp add --transport http {server} {url} --header "Authorization: Bearer {key}""#),
+        codex: format!("export {env}={key}   # also add this line to your shell profile\ncodex mcp add {server} --url {url} --bearer-token-env-var {env}"),
+        hermes: format!("mcp_servers:\n  {server}:\n    url: \"{url}\"\n    headers:\n      Authorization: \"Bearer {key}\"\n# then run /reload-mcp in Hermes"),
+        json: format!(
+            "{{\n  \"mcpServers\": {{\n    \"{server}\": {{\n      \"type\": \"http\",\n      \"url\": \"{url}\",\n      \"headers\": {{ \"Authorization\": \"Bearer {key}\" }}\n    }}\n  }}\n}}"
+        ),
+        url,
+    }
+}
+
+impl McpSetup {
+    /// All clients as one block of text.
+    pub fn text(&self) -> String {
+        format!(
+            "Claude Code:\n{}\n\nCodex CLI:\n{}\n\nHermes Agent (~/.hermes/config.yaml):\n{}\n\nOther MCP clients (JSON config):\n{}\n",
+            self.claude_code, self.codex, self.hermes, self.json
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Address book
+// ---------------------------------------------------------------------------
+
+/// An address book entry. Each mailbox has its own, shared by its team.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Contact {
+    pub id: String,
+    pub inbox_id: String,
+    pub inbox_slug: String,
+    pub email: String,
+    pub name: String,
+    /// Added from sent mail (not yet edited by hand).
+    pub auto: bool,
+    pub use_count: i32,
+    pub last_used: Option<i64>,
+}
+
+impl Contact {
+    /// "Name <email>", or just the email.
+    pub fn recipient(&self) -> String {
+        // Commas and semicolons separate recipients, so they can't be in the name.
+        let name: String = self.name.chars().map(|c| if matches!(c, ',' | ';' | '<' | '>' | '"') { ' ' } else { c }).collect();
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        if name.is_empty() {
+            self.email.clone()
+        } else {
+            format!("{name} <{}>", self.email)
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ContactInput {
+    pub email: String,
+    #[serde(default)]
+    pub name: String,
 }

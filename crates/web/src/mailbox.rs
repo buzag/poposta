@@ -2,6 +2,8 @@
 
 use crate::api;
 use crate::state::{ctx, label_style, Cmd, ComposeInit};
+use crate::thread::ThreadView;
+use crate::ui::MailboxChip;
 use crate::util::{self, icon};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -48,6 +50,12 @@ pub fn MailboxPage() -> impl IntoView {
     let navigate = use_navigate();
 
     let offset = RwSignal::new(0i64);
+    // Reading pane: the open conversation is ?open=<mailbox>/<thread>.
+    let pane = move || ctx.reading.get() == "pane";
+    let open_param = Memo::new(move |_| query.read().get("open").filter(|o| o.contains('/')));
+    let open_slug = Signal::derive(move || open_param.get().and_then(|o| o.split_once('/').map(|(a, _)| a.to_string())).unwrap_or_default());
+    let open_thread = Signal::derive(move || open_param.get().and_then(|o| o.split_once('/').map(|(_, b)| b.to_string())).unwrap_or_default());
+    let pane_open = move || pane() && open_param.get().is_some();
     let view_key = Memo::new(move |_| {
         let p = params.read();
         let inbox = p.get("inbox").unwrap_or_else(|| "all".into());
@@ -126,7 +134,7 @@ pub fn MailboxPage() -> impl IntoView {
         if path.contains("/t/") || path.starts_with("/admin") {
             return;
         }
-        ctx.last_list.set(Some(if search.is_empty() { path } else { format!("{path}?{}", search.trim_start_matches('?')) }));
+        ctx.last_list.set(Some(util::with_param(&path, &search, "open", None)));
     });
 
     let threads = move || page.with(|p| p.as_ref().map(|p| p.threads.clone()).unwrap_or_default());
@@ -151,9 +159,21 @@ pub fn MailboxPage() -> impl IntoView {
                 });
                 return;
             }
-            navigate(&format!("/i/{}/t/{}", t.inbox_slug, t.thread_id), Default::default());
+            if ctx.reading.get_untracked() == "pane" {
+                let target = util::with_param(&pathname.get_untracked(), &search_str.get_untracked(), "open", Some(&format!("{}/{}", t.inbox_slug, t.thread_id)));
+                navigate(&target, Default::default());
+            } else {
+                navigate(&format!("/i/{}/t/{}", t.inbox_slug, t.thread_id), Default::default());
+            }
         }
     };
+    // Keep the cursor on the conversation open in the pane.
+    Effect::new(move |_| {
+        let (Some(_), tid) = (open_param.get(), open_thread.get()) else { return };
+        if let Some(i) = page.with(|p| p.as_ref().and_then(|p| p.threads.iter().position(|t| t.thread_id == tid))) {
+            cursor.set(i);
+        }
+    });
 
     // Apply an action to the selection (or the cursor row), grouped per inbox.
     let act_on = move |action: ThreadAction, only_cursor: bool| {
@@ -164,6 +184,11 @@ pub fn MailboxPage() -> impl IntoView {
         } else {
             list.get(cursor.get_untracked()).cloned().into_iter().collect()
         };
+        // Shared drafts are not conversations: Trash discards them.
+        let drafts: Vec<String> = targets.iter().filter_map(|t| t.thread_id.strip_prefix("draft:").map(str::to_string)).collect();
+        if !drafts.is_empty() && matches!(action, ThreadAction::Trash | ThreadAction::DeleteForever) {
+            discard_drafts(drafts);
+        }
         let mut by_inbox: Vec<(String, Vec<String>)> = Vec::new();
         for t in targets.into_iter().filter(|t| !t.thread_id.starts_with("draft:")) {
             match by_inbox.iter_mut().find(|(i, _)| *i == t.inbox_id) {
@@ -177,6 +202,7 @@ pub fn MailboxPage() -> impl IntoView {
         selected.set(HashSet::new());
     };
 
+    let pane_open_now = move || ctx.reading.get_untracked() == "pane" && open_param.get_untracked().is_some();
     // Keyboard commands.
     {
         let open = open.clone();
@@ -190,11 +216,23 @@ pub fn MailboxPage() -> impl IntoView {
                 Some(Cmd::Next) if count > 0 => {
                     cursor.update(|c| *c = (*c + 1).min(count - 1));
                     util::scroll_into_view(&format!("row-{}", cursor.get_untracked()));
+                    if pane_open_now() {
+                        if let Some(t) = threads().get(cursor.get_untracked()) {
+                            open(t);
+                        }
+                    }
                 }
                 Some(Cmd::Prev) => {
                     cursor.update(|c| *c = c.saturating_sub(1));
                     util::scroll_into_view(&format!("row-{}", cursor.get_untracked()));
+                    if pane_open_now() {
+                        if let Some(t) = threads().get(cursor.get_untracked()) {
+                            open(t);
+                        }
+                    }
                 }
+                // With a conversation open in the pane, it handles these itself.
+                Some(Cmd::Archive | Cmd::MarkRead | Cmd::MarkUnread | Cmd::Trash | Cmd::Star | Cmd::Back) if pane_open_now() => {}
                 Some(Cmd::Open) => {
                     if let Some(t) = threads().get(cursor.get_untracked()) {
                         open(t);
@@ -262,6 +300,7 @@ pub fn MailboxPage() -> impl IntoView {
 
     let open_row = open.clone();
     view! {
+        <div class="split" class:pane=pane class:has-open=pane_open>
         <section id="mailbox" aria-label=heading>
             <div class="mail-controls">
                 <div class="toolbar">
@@ -282,6 +321,17 @@ pub fn MailboxPage() -> impl IntoView {
                             Some(Folder::Spam) => view! {
                                 <button class="icon-text" on:click=move |_| act_on(ThreadAction::NotSpam, false)><i inner_html=icon("inbox")></i>"Not spam"</button>
                                 <button class="icon-text danger" on:click=move |_| ctx.ask("Delete forever?", "The selected conversations are deleted for everyone in this mailbox. This cannot be undone.", "Delete forever", move || act_on(ThreadAction::DeleteForever, false))>"Delete forever"</button>
+                            }.into_any(),
+                            Some(Folder::Drafts) => view! {
+                                <button class="icon-text danger" on:click=move |_| {
+                                    let n = selected.with_untracked(|s| s.len());
+                                    ctx.ask(
+                                        if n == 1 { "Discard draft?".to_string() } else { format!("Discard {n} drafts?") },
+                                        "Drafts are shared: they are deleted for everyone in the mailbox.",
+                                        "Discard",
+                                        move || act_on(ThreadAction::Trash, false),
+                                    )
+                                }><i inner_html=icon("trash")></i>"Discard"</button>
                             }.into_any(),
                             Some(Folder::Inbox) => view! {
                                 <button class="icon" data-tip="Archive (e)" aria-label="Archive" on:click=move |_| act_on(ThreadAction::Archive, false)><i inner_html=icon("archive")></i></button>
@@ -311,6 +361,14 @@ pub fn MailboxPage() -> impl IntoView {
                     </Show>
                 </div>
                 <div class="toolbar">
+                    // Which mailbox this list is from: obvious, above all in the All view.
+                    {move || {
+                        let inbox = view_key.with(|v| v.inbox.clone());
+                        match ctx.inbox(&inbox) {
+                            Some(i) => view! { <span class="list-scope"><MailboxChip inbox=i/></span> }.into_any(),
+                            None => view! { <span class="list-scope all-scope" title="Conversations from every mailbox you can open"><span class="mbx-mark">"All"</span>"All inboxes"</span> }.into_any(),
+                        }
+                    }}
                     <span class="list-heading">{heading}</span>
                     <span id="range">{range}</span>
                     <button class="icon" aria-label="Newer" data-tip="Newer page" prop:disabled=move || offset.get() == 0
@@ -358,8 +416,15 @@ pub fn MailboxPage() -> impl IntoView {
                         let sender_line = match &t.sent_to { Some(to) => format!("To: {to}"), None => senders };
                         let labels: Vec<LabelInfo> = t.labels.iter().filter_map(|l| label_info(&t.inbox_id, l)).collect();
                         let show_inbox = !single_inbox();
+                        // Which mailbox the conversation is in: its own column in the All view.
+                        let mailbox_col = show_inbox.then(|| {
+                            let chip = ctx.inbox(&t.inbox_id).map(|i| view! { <MailboxChip inbox=i/> });
+                            view! { <span class="mailbox-col">{chip}</span> }
+                        });
+                        let row_thread = t.thread_id.clone();
                         view! {
-                            <article class="message" class:unread=t.unread class:cursor=move || cursor.get() == i
+                            <article class="message" class:with-mailbox=show_inbox class:unread=t.unread class:cursor=move || cursor.get() == i
+                                class:open=move || pane_open() && open_thread.get() == row_thread
                                 class:checked=move || selected.with(|s| s.contains(&k))
                                 id=format!("row-{i}") tabindex="0" aria-label=t.subject.clone()
                                 on:click=move |_| { cursor.set(i); open_row(&t_open); }>
@@ -376,6 +441,7 @@ pub fn MailboxPage() -> impl IntoView {
                                         let a = if t_star.starred { ThreadAction::Unstar } else { ThreadAction::Star };
                                         ctx.act(t_star.inbox_id.clone(), vec![t_star.thread_id.clone()], a);
                                     }><i inner_html=icon("star")></i></button>
+                                {mailbox_col}
                                 <div class="sender">
                                     <span class=format!("avatar av-{}", t.sender_color)>{t.sender_initials.clone()}</span>
                                     <span>{sender_line}</span>
@@ -386,7 +452,6 @@ pub fn MailboxPage() -> impl IntoView {
                                     <span class="snippet">{format!(" · {}", t.snippet)}</span>
                                 </div>
                                 <div class="tag-wrap">
-                                    {show_inbox.then(|| view! { <span class="tag inbox-tag">{t.inbox_slug.clone()}</span> })}
                                     {labels.into_iter().take(2).map(|l| view! { <span class="tag" style=label_style(l.color)>{l.name}</span> }).collect_view()}
                                     {t.has_attachment.then(|| view! { <i class="clip" inner_html=icon("clip")></i> })}
                                     {t.assignee.clone().map(|a| view! { <span class=format!("avatar mini av-{}", a.color) title=format!("Assigned to {}", a.name)>{a.initials}</span> })}
@@ -398,5 +463,34 @@ pub fn MailboxPage() -> impl IntoView {
                 }}
             </div>
         </section>
+        <Show when=pane>
+            <div id="reading-pane" class="reading-pane">
+                <Show when=move || open_param.get().is_some()
+                    fallback=|| view! { <div class="empty pane-empty"><i inner_html=icon("mail")></i><p>"Select a conversation to read it here."</p></div> }>
+                    <ThreadView inbox_slug=open_slug thread_id=open_thread pane=true/>
+                </Show>
+            </div>
+        </Show>
+        </div>
     }
+}
+
+/// Deletes shared drafts (by draft id), then refreshes the list.
+fn discard_drafts(ids: Vec<String>) {
+    let ctx = ctx();
+    spawn_local(async move {
+        let n = ids.len();
+        let mut failed = None;
+        for id in ids {
+            if let Err(e) = api::delete::<ActionResult>(&format!("/drafts/{id}")).await {
+                failed = Some(e);
+            }
+        }
+        match failed {
+            Some(e) => ctx.error(&e),
+            None => ctx.toast(if n == 1 { "Draft discarded".to_string() } else { format!("{n} drafts discarded") }, None),
+        }
+        ctx.bump_mail();
+        ctx.refresh_me();
+    });
 }

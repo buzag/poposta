@@ -1,0 +1,14 @@
+[Unit]
+Description=PoPosta host firewall (public: SMTP + WireGuard only)
+DefaultDependencies=no
+Before=network-pre.target docker.service netbird.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/poposta-firewall.nft
+ExecStop=/usr/sbin/nft delete table inet poposta
+
+[Install]
+WantedBy=multi-user.target

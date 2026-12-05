@@ -1,0 +1,211 @@
+//! Address book page (/i/:inbox/contacts): each mailbox has its own, shared
+//! by its team. People you write to are added on their own; entries can be
+//! added, renamed and removed here.
+
+use crate::api;
+use crate::state::{ctx, ComposeInit};
+use crate::ui::MailboxChip;
+use crate::util::icon;
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use leptos_meta::Title;
+use leptos_router::hooks::use_params_map;
+use poposta_api_types::*;
+
+#[component]
+pub fn AddressBook() -> impl IntoView {
+    let ctx = ctx();
+    let params = use_params_map();
+    let slug = Memo::new(move |_| params.read().get("inbox").unwrap_or_else(|| "all".into()));
+    let all = move || slug.get() == "all";
+    let q = RwSignal::new(String::new());
+    let contacts = RwSignal::new(None::<Vec<Contact>>);
+    let reload = RwSignal::new(0u64);
+    let seq = RwSignal::new(0u64);
+
+    Effect::new(move |_| {
+        let (s, text, _) = (slug.get(), q.get(), reload.get());
+        let g = seq.get_untracked() + 1;
+        seq.set(g);
+        crate::util::after(if text.is_empty() { 0 } else { 150 }, move || {
+            if seq.get_untracked() != g {
+                return;
+            }
+            spawn_local(async move {
+                let url = format!("/contacts?inbox={}&q={}", api::enc(&s), api::enc(text.trim()));
+                match api::get::<Vec<Contact>>(&url).await {
+                    Ok(list) if seq.get_untracked() == g => contacts.set(Some(list)),
+                    Ok(_) => {}
+                    Err(e) => ctx.error(&e),
+                }
+            });
+        });
+    });
+
+    // Mailboxes whose address book I can change (Drafter and up).
+    let writable = move || -> Vec<InboxInfo> {
+        ctx.me.with(|m| m.as_ref().map(|m| m.inboxes.iter().filter(|i| i.role >= Role::Drafter).cloned().collect()).unwrap_or_default())
+    };
+    let can_edit = move |inbox_id: &str| ctx.inbox(inbox_id).map(|i| i.role >= Role::Drafter).unwrap_or(false);
+
+    let new_email = RwSignal::new(String::new());
+    let new_name = RwSignal::new(String::new());
+    let new_inbox = RwSignal::new(String::new());
+    let add = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let target = if all() {
+            let picked = new_inbox.get_untracked();
+            if picked.is_empty() { writable().first().map(|i| i.id.clone()).unwrap_or_default() } else { picked }
+        } else {
+            ctx.inbox(&slug.get_untracked()).map(|i| i.id).unwrap_or_default()
+        };
+        let req = ContactInput { email: new_email.get_untracked(), name: new_name.get_untracked() };
+        spawn_local(async move {
+            match api::post::<_, Contact>(&format!("/inboxes/{}/contacts", api::enc(&target)), &req).await {
+                Ok(c) => {
+                    ctx.toast(format!("{} added", c.email), None);
+                    new_email.set(String::new());
+                    new_name.set(String::new());
+                    reload.update(|r| *r += 1);
+                }
+                Err(e) => ctx.error(&e),
+            }
+        });
+    };
+    let save = move |c: Contact, name: String, email: String| {
+        if name == c.name && email == c.email {
+            return;
+        }
+        let req = ContactInput { email, name };
+        spawn_local(async move {
+            match api::put::<_, Contact>(&format!("/contacts/{}", c.id), &req).await {
+                Ok(_) => ctx.toast("Contact saved", None),
+                Err(e) => ctx.error(&e),
+            }
+            reload.update(|r| *r += 1);
+        });
+    };
+    let remove = move |c: Contact| {
+        let id = c.id.clone();
+        ctx.ask(
+            "Remove from the address book?",
+            format!("{} is removed for everyone in this mailbox. Writing to them again adds them back.", c.recipient()),
+            "Remove",
+            move || {
+                let id = id.clone();
+                spawn_local(async move {
+                    match api::delete::<ActionResult>(&format!("/contacts/{id}")).await {
+                        Ok(r) => ctx.toast(r.message, None),
+                        Err(e) => ctx.error(&e),
+                    }
+                    reload.update(|r| *r += 1);
+                });
+            },
+        );
+    };
+    let write_to = move |c: Contact| {
+        let Some(i) = ctx.inbox(&c.inbox_id).filter(|i| i.role >= Role::Drafter) else {
+            ctx.toast("You can read this mailbox but not write from it", None);
+            return;
+        };
+        ctx.compose.set(Some(ComposeInit { inbox_id: i.id.clone(), from: i.address.clone(), to: format!("{}, ", c.recipient()), ..Default::default() }));
+    };
+
+    let title = move || match ctx.inbox(&slug.get()) {
+        Some(i) => format!("Address book · {} — PoPosta", i.display_name),
+        None => "Address book · All inboxes — PoPosta".to_string(),
+    };
+
+    view! {
+        <Title text=title/>
+        <section class="address-book">
+            <div class="mail-controls">
+                <div class="toolbar">
+                    {move || match ctx.inbox(&slug.get()) {
+                        Some(i) => view! { <span class="list-scope"><MailboxChip inbox=i/></span> }.into_any(),
+                        None => view! { <span class="list-scope all-scope"><span class="mbx-mark">"All"</span>"All inboxes"</span> }.into_any(),
+                    }}
+                    <span class="list-heading">"Address book"</span>
+                    <span>{move || contacts.with(|c| c.as_ref().map(|c| format!("{} {}", c.len(), if c.len() == 1 { "contact" } else { "contacts" })).unwrap_or_default())}</span>
+                </div>
+                <div class="toolbar">
+                    <input class="book-search" type="search" placeholder="Search names and addresses" aria-label="Search the address book"
+                        prop:value=move || q.get() on:input=move |ev| q.set(event_target_value(&ev))/>
+                </div>
+            </div>
+            <div class="book-body">
+                <p class="hint">"Each mailbox has its own address book, shared by everyone in it. People you write to are added automatically, and suggested as you type in To, Cc and Bcc."</p>
+                <Show when=move || !writable().is_empty() && (all() || ctx.inbox(&slug.get()).map(|i| i.role >= Role::Drafter).unwrap_or(false))>
+                    <form class="inline-form book-add" on:submit=add>
+                        <input type="email" required=true placeholder="email@address" prop:value=move || new_email.get() on:input=move |ev| new_email.set(event_target_value(&ev))/>
+                        <input placeholder="Name (optional)" prop:value=move || new_name.get() on:input=move |ev| new_name.set(event_target_value(&ev))/>
+                        <Show when=all>
+                            <select aria-label="Mailbox" on:change=move |ev| new_inbox.set(event_target_value(&ev))>
+                                {move || writable().into_iter().map(|i| view! { <option value=i.id.clone()>{i.display_name.clone()}</option> }).collect_view()}
+                            </select>
+                        </Show>
+                        <button class="icon-text" type="submit"><i inner_html=icon("plus")></i>"Add contact"</button>
+                    </form>
+                </Show>
+                {move || match contacts.get() {
+                    None => view! { <div class="empty">"Loading…"</div> }.into_any(),
+                    Some(list) if list.is_empty() => view! {
+                        <div class="empty">{if q.with(|q| q.trim().is_empty()) { "No contacts yet. Send mail, or add someone above." } else { "Nobody matches your search." }}</div>
+                    }.into_any(),
+                    Some(list) => {
+                        let show_all = all();
+                        view! {
+                        <table class="book-table">
+                            <thead><tr>
+                                <th>"Name"</th><th>"Email"</th>
+                                <Show when=all><th>"Mailbox"</th></Show>
+                                <th>"Written to"</th><th></th>
+                            </tr></thead>
+                            <tbody>
+                                {list.into_iter().map(|c| {
+                                    let editable = can_edit(&c.inbox_id);
+                                    let name = RwSignal::new(c.name.clone());
+                                    let email = RwSignal::new(c.email.clone());
+                                    let (c1, c2, c3, c4) = (c.clone(), c.clone(), c.clone(), c.clone());
+                                    let chip = show_all.then(|| {
+                                        let chip = ctx.inbox(&c.inbox_id).map(|i| view! { <MailboxChip inbox=i/> });
+                                        view! { <td>{chip}</td> }
+                                    });
+                                    let color = poposta_core::display::avatar_color(&c.email);
+                                    let initials = poposta_core::display::initials(if c.name.is_empty() { &c.email } else { &c.name });
+                                    let used = match (c.use_count, c.auto) {
+                                        (0, _) => "—".to_string(),
+                                        (1, _) => "once".to_string(),
+                                        (n, _) => format!("{n} times"),
+                                    };
+                                    view! {
+                                        <tr>
+                                            <td class="book-name">
+                                                <span class=format!("avatar mini av-{color}")>{initials}</span>
+                                                <input placeholder="Add a name" prop:value=move || name.get() prop:readonly=!editable
+                                                    on:input=move |ev| name.set(event_target_value(&ev))
+                                                    on:change=move |_| save(c1.clone(), name.get_untracked().trim().to_string(), email.get_untracked().trim().to_string())/>
+                                            </td>
+                                            <td><input type="email" prop:value=move || email.get() prop:readonly=!editable
+                                                on:input=move |ev| email.set(event_target_value(&ev))
+                                                on:change=move |_| save(c2.clone(), name.get_untracked().trim().to_string(), email.get_untracked().trim().to_string())/></td>
+                                            {chip}
+                                            <td class="muted" title=if c.auto { "Added automatically from sent mail" } else { "Added or edited by hand" }>{used}</td>
+                                            <td class="book-actions">
+                                                <button class="icon" data-tip="Write to" aria-label="Write to" on:click=move |_| write_to(c3.clone())><i inner_html=icon("pen")></i></button>
+                                                {editable.then(|| view! {
+                                                    <button class="icon" data-tip="Remove" aria-label="Remove" on:click=move |_| remove(c4.clone())><i inner_html=icon("trash")></i></button>
+                                                })}
+                                            </td>
+                                        </tr>
+                                    }
+                                }).collect_view()}
+                            </tbody>
+                        </table>
+                    }.into_any()
+                    }
+                }}
+            </div>
+        </section>
+    }
+}

@@ -8,6 +8,7 @@
 mod admin;
 mod api;
 mod compose;
+mod contacts;
 mod dialogs;
 mod live;
 mod mailbox;
@@ -110,6 +111,7 @@ pub fn App() -> impl IntoView {
                 </ParentRoute>
                 <ParentRoute path=path!("/i/:inbox") view=shell::MailShell>
                     <Route path=path!("t/:thread") view=thread::ThreadPage/>
+                    <Route path=path!("contacts") view=contacts::AddressBook/>
                     <Route path=path!("label/:label") view=mailbox::MailboxPage/>
                     <Route path=path!("search") view=mailbox::MailboxPage/>
                     <Route path=path!(":folder") view=mailbox::MailboxPage/>

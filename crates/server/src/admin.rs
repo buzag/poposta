@@ -218,6 +218,68 @@ pub async fn create_inbox(State(s): State<AppState>, user: CurrentUser, Json(req
     Ok(Json(admin_inbox(&s.db, &inbox).await?))
 }
 
+/// `poposta-server create-mailbox <address> [--name "Display name"] [--manager <email>]`
+///
+/// Creates a mailbox from the command line (for example before anyone can
+/// sign in). The manager becomes a Manager at once if they have signed in
+/// before, otherwise they get an invitation that applies on first sign-in.
+pub async fn create_mailbox_cli(db: &PgPool, st: &Stalwart, args: &[String]) -> anyhow::Result<()> {
+    const USAGE: &str = "usage: poposta-server create-mailbox <address> [--name \"Display name\"] [--manager <email>]";
+    let mut address = None;
+    let (mut name, mut manager) = (String::new(), None::<String>);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--name" => name = it.next().ok_or_else(|| anyhow::anyhow!(USAGE))?.clone(),
+            "--manager" => manager = Some(it.next().ok_or_else(|| anyhow::anyhow!(USAGE))?.trim().to_lowercase()),
+            _ if address.is_none() && !a.starts_with("--") => address = Some(a.clone()),
+            _ => anyhow::bail!(USAGE),
+        }
+    }
+    let address = address.ok_or_else(|| anyhow::anyhow!(USAGE))?;
+    let (local, domain) = address.split_once('@').ok_or_else(|| anyhow::anyhow!("{address} is not an email address"))?;
+    if !st.domains().await?.iter().any(|(_, n)| n.eq_ignore_ascii_case(domain)) {
+        anyhow::bail!("{domain} is not a mail domain in Stalwart yet; add it under Admin → Mailboxes first");
+    }
+    let req = CreateInboxRequest {
+        local_part: local.to_string(),
+        domain: domain.to_string(),
+        display_name: name,
+        signature_name: String::new(),
+        signature_body: String::new(),
+    };
+    let inbox = provision_inbox(db, st, &req, None).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    println!("created {} ({})", inbox.address, inbox.display_name);
+    if let Some(email) = manager {
+        let uid: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1 AND kind = 'person'")
+            .bind(&email)
+            .fetch_optional(db)
+            .await?;
+        match uid {
+            Some((uid,)) => {
+                sqlx::query("INSERT INTO memberships (principal_id, inbox_id, role) VALUES ($1, $2, 'manager') ON CONFLICT DO NOTHING")
+                    .bind(uid)
+                    .bind(inbox.id)
+                    .execute(db)
+                    .await?;
+                println!("{email} is its Manager");
+            }
+            None => {
+                sqlx::query(
+                    "INSERT INTO invites (email, inbox_id, role, invited_by, expires_at) VALUES ($1, $2, 'manager', NULL, now() + interval '30 days')
+                     ON CONFLICT (email, inbox_id) DO UPDATE SET role = 'manager', expires_at = now() + interval '30 days'",
+                )
+                .bind(&email)
+                .bind(inbox.id)
+                .execute(db)
+                .await?;
+                println!("{email} is invited as Manager (applies on first sign-in)");
+            }
+        }
+    }
+    Ok(())
+}
+
 pub async fn update_inbox(
     State(s): State<AppState>,
     user: CurrentUser,
@@ -240,22 +302,43 @@ pub async fn update_inbox(
     Ok(Json(admin_inbox(&s.db, &inbox).await?))
 }
 
-pub async fn delete_inbox(State(s): State<AppState>, user: CurrentUser, Path(inbox_ref): Path<String>) -> ApiResult<Json<ActionResult>> {
+#[derive(Deserialize, Default)]
+pub struct DeleteInboxQuery {
+    /// Leave the Stalwart group and its mail in place; only remove the inbox from PoPosta.
+    /// Creating the same address again later picks the group up again.
+    #[serde(default)]
+    pub keep_stalwart: bool,
+}
+
+pub async fn delete_inbox(
+    State(s): State<AppState>,
+    user: CurrentUser,
+    Path(inbox_ref): Path<String>,
+    Query(q): Query<DeleteInboxQuery>,
+) -> ApiResult<Json<ActionResult>> {
     require_admin(&user)?;
     let inbox = access::inbox(&s.db, &inbox_ref).await?;
     let members: Vec<(Uuid,)> = sqlx::query_as("SELECT principal_id FROM memberships WHERE inbox_id = $1")
         .bind(inbox.id)
         .fetch_all(&s.db)
         .await?;
-    st_delete(&s.st, &inbox.stalwart_principal_id).await;
+    if !q.keep_stalwart {
+        st_delete(&s.st, &inbox.stalwart_principal_id).await;
+    }
     // Its bots belong to it alone and go with it.
     sqlx::query("DELETE FROM users WHERE id IN (SELECT id FROM bots WHERE inbox_id = $1)").bind(inbox.id).execute(&s.db).await?;
     sqlx::query("DELETE FROM inboxes WHERE id = $1").bind(inbox.id).execute(&s.db).await?;
-    audit(&s.db, Some(user.id), None, "inbox.deleted", None, Some(&inbox.address), "web").await?;
+    let detail = if q.keep_stalwart { format!("{} (kept in Stalwart)", inbox.address) } else { inbox.address.clone() };
+    audit(&s.db, Some(user.id), None, "inbox.deleted", None, Some(&detail), "web").await?;
     for (m,) in members {
         s.hub.to_user(m, ServerMsg::MembershipChanged).await;
     }
-    Ok(Json(ActionResult { undo_token: None, message: format!("{} deleted", inbox.address) }))
+    let message = if q.keep_stalwart {
+        format!("{} removed from PoPosta; its mail stays in Stalwart", inbox.address)
+    } else {
+        format!("{} deleted", inbox.address)
+    };
+    Ok(Json(ActionResult { undo_token: None, message }))
 }
 
 async fn st_delete(st: &Stalwart, principal: &str) {
@@ -470,9 +553,15 @@ pub async fn change_role(State(s): State<AppState>, user: CurrentUser, Path(inbo
 pub async fn add_alias(State(s): State<AppState>, user: CurrentUser, Path(inbox_ref): Path<String>, Json(req): Json<AliasRequest>) -> ApiResult<Json<AdminInbox>> {
     require_admin(&user)?;
     let inbox = access::inbox(&s.db, &inbox_ref).await?;
-    let address = req.address.trim().to_lowercase();
-    if !recipients::valid(&address) {
+    // Aliases live on the mailbox's own domain: "gabor" means gabor@<domain>.
+    let given = req.address.trim().to_lowercase();
+    let domain = inbox.address.rsplit_once('@').map(|(_, d)| d.to_string()).unwrap_or_else(|| inbox.domain.clone());
+    let address = if given.contains('@') { given } else { format!("{given}@{domain}") };
+    if !recipients::valid(&address) || address.split('@').next().is_some_and(|l| l.contains(char::is_whitespace)) {
         return Err(AppError::BadRequest("That is not a valid address".into()));
+    }
+    if !address.ends_with(&format!("@{domain}")) {
+        return Err(AppError::BadRequest(format!("Aliases must be on the mailbox's domain, {domain}")));
     }
     let mut aliases = access::aliases(&s.db, inbox.id).await?;
     if aliases.contains(&address) || address == inbox.address {

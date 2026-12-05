@@ -46,12 +46,25 @@ pub fn MailShell() -> impl IntoView {
         if let Some(n) = util::get_pref("nav") {
             ctx.nav_mode.set(n);
         }
+        if let Some(r) = util::get_pref("reading") {
+            ctx.reading.set(r);
+        }
+        if let Some(a) = util::get_pref("after_archive") {
+            ctx.after_archive.set(a);
+        }
     });
 
     let title = move || {
         let me = ctx.me.get();
         let (unread, name) = match (&me, current.get()) {
-            (_, Some(i)) => (i.counts.inbox_unread, format!("{}@", i.slug)),
+            (_, Some(i)) => {
+                let name = if i.display_name.trim().is_empty() || i.display_name.eq_ignore_ascii_case(&i.address) {
+                    i.address.clone()
+                } else {
+                    format!("{} · {}", i.display_name, i.address)
+                };
+                (i.counts.inbox_unread, name)
+            }
             (Some(m), None) => (m.inboxes.iter().map(|i| i.counts.inbox_unread).sum(), "All inboxes".to_string()),
             _ => (0, "Inbox".to_string()),
         };
@@ -204,6 +217,22 @@ fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoVie
     view! {
         <aside class="sidebar" aria-label="Mailboxes">
             <div class="brand"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span></div>
+            // The mailbox you are in, top left; unmistakable in the All view.
+            <div class="current-mailbox" class:all-mailboxes=move || current.with(|c| c.is_none())>
+                {move || match current.get() {
+                    Some(c) => view! {
+                        <MailboxMark mark=c.mark.clone() icon=c.icon.clone()/>
+                        <span class="workspace-copy"><b>{c.display_name.clone()}</b><small>{c.address.clone()}</small></span>
+                    }.into_any(),
+                    None => view! {
+                        <span class="workspace-mark">"All"</span>
+                        <span class="workspace-copy"><b>"All inboxes"</b><small>{move || {
+                            let n = ctx.me.with(|m| m.as_ref().map(|m| m.inboxes.len()).unwrap_or(0));
+                            format!("{n} mailbox{} together", if n == 1 { "" } else { "es" })
+                        }}</small></span>
+                    }.into_any(),
+                }}
+            </div>
             <ComposeButton current/>
             <nav><FolderLinks slug current/></nav>
             <Show when=move || current.get().is_some()>
@@ -218,6 +247,11 @@ fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoVie
                 </div>
                 <nav id="labels"><LabelLinks slug current/></nav>
             </Show>
+            <nav class="sidebar-foot">
+                <A href=move || format!("/i/{}/contacts", slug.get()) attr:class="nav-button">
+                    <i inner_html=icon("users")></i><span>"Address book"</span>
+                </A>
+            </nav>
         </aside>
     }
 }
@@ -435,6 +469,33 @@ fn AccountMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
                             }).collect_view()}
                         </div>
                     </div>
+                    <div class="menu-prefs">
+                        <span>"Reading"</span>
+                        <div class="segmented" role="group" aria-label="Reading layout">
+                            {[("page", "page", "Full page"), ("pane", "split", "Side pane")].into_iter().map(|(v, g, l)| view! {
+                                <button class:on=move || ctx.reading.get() == v
+                                    title=if v == "pane" { "Mail list on the left, the open conversation on the right" } else { "A conversation opens in place of the list" }
+                                    on:click=move |_| ctx.set_pref("reading", v)>
+                                    <i inner_html=icon(g)></i><span>{l}</span>
+                                </button>
+                            }).collect_view()}
+                        </div>
+                    </div>
+                    <div class="menu-prefs">
+                        <span class="pref-label">"After archiving"<small>"also trash, spam, send & archive"</small></span>
+                        <div class="segmented" role="group" aria-label="After archiving">
+                            {[("next", "chevron", "Next"), ("list", "list", "Back to list")].into_iter().map(|(v, g, l)| view! {
+                                <button class:on=move || ctx.after_archive.get() == v
+                                    title=if v == "next" { "Open the next conversation" } else { "Go back to the list you came from" }
+                                    on:click=move |_| ctx.set_pref("after_archive", v)>
+                                    <i inner_html=icon(g)></i><span>{l}</span>
+                                </button>
+                            }).collect_view()}
+                        </div>
+                    </div>
+                    <A href=move || format!("/i/{}/contacts", slug.get()) attr:class="menu-item" on:click=move |_| open.set(false)>
+                        <i inner_html=icon("users")></i>"Address book"
+                    </A>
                     <button class="menu-item" on:click=move |_| { open.set(false); ctx.dialog.set(Some(Dialog::Shortcuts)); }>
                         <i inner_html=icon("keyboard")></i>"Keyboard shortcuts"<kbd>"?"</kbd>
                     </button>
@@ -561,7 +622,8 @@ fn ComposeModal() -> impl IntoView {
     view! {
         {move || ctx.compose.get().map(|init| view! {
             <div class="compose-window" role="dialog" aria-label="New message">
-                <Composer init=init.clone() on_close=Callback::new(move |_| ctx.compose.set(None))/>
+                // Starts full screen; the shrink button (or Esc) makes it a window.
+                <Composer init=init.clone() start_full=true on_close=Callback::new(move |_| ctx.compose.set(None))/>
             </div>
         })}
     }

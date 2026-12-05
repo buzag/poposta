@@ -43,9 +43,18 @@
 <p>A missing, deleted or expired key gets <code>401</code>; a role that doesn't allow the action gets <code>403</code>. Errors are JSON: <code>{"error": "forbidden", "message": "…"}</code>.</p>
 
 <h2>3a. MCP (for AI agents)</h2>
-<p>Endpoint: <code>{{BASE}}/mcp</code>, Streamable HTTP transport (stateless, JSON responses). For example, in Claude Code:</p>
+<p>Endpoint: <code>{{BASE}}/mcp</code>, Streamable HTTP transport (stateless, JSON responses). In Claude Code:</p>
 <pre>claude mcp add --transport http poposta {{BASE}}/mcp \
   --header "Authorization: Bearer ppb_…"</pre>
+<p>In Codex (the key stays in an environment variable):</p>
+<pre>export POPOSTA_KEY=ppb_…
+codex mcp add poposta --url {{BASE}}/mcp --bearer-token-env-var POPOSTA_KEY</pre>
+<p>In Hermes Agent (<code>~/.hermes/config.yaml</code>, then <code>/reload-mcp</code>):</p>
+<pre>mcp_servers:
+  poposta:
+    url: "{{BASE}}/mcp"
+    headers:
+      Authorization: "Bearer ppb_…"</pre>
 <p>Or in a client's JSON configuration:</p>
 <pre>{
   "mcpServers": {
@@ -61,6 +70,7 @@
   <tr><td><code>list_mailboxes</code></td><td>Mailboxes, the bot's role in each and what it allows, unread counts, labels.</td></tr>
   <tr><td><code>list_threads</code></td><td>Conversations in a folder (inbox, starred, assigned, sent, drafts, all, spam, trash) or a label.</td></tr>
   <tr><td><code>search_threads</code></td><td>Gmail-style search: <code>from:</code>, <code>to:</code>, <code>subject:</code>, <code>has:attachment</code>, <code>is:unread</code>, <code>label:</code>, <code>before:</code>, <code>after:</code>.</td></tr>
+  <tr><td><code>find_contacts</code></td><td>Look up people in the mailbox's address book by name or email; recipients of sent mail are added automatically, most used first.</td></tr>
   <tr><td><code>get_thread</code></td><td>A conversation's messages as plain text, plus its shared drafts.</td></tr>
   <tr><td><code>create_draft</code></td><td>A new shared draft; with <code>reply_to_thread_id</code> a reply with recipients and subject filled in. Drafter or higher.</td></tr>
   <tr><td><code>update_draft</code></td><td>Change some fields of a draft the bot is editing.</td></tr>
@@ -68,6 +78,9 @@
   <tr><td><code>send_draft</code></td><td>Send a draft (User role; 6 second hold).</td></tr>
   <tr><td><code>update_thread</code></td><td>read, unread, archive, move_to_inbox, trash, untrash, spam, not_spam, star, unstar, add_label, remove_label, assign, unassign.</td></tr>
 </table>
+
+<h3>Admin keys</h3>
+<p>An admin key (<code>Authorization: Bearer ppa_…</code>) acts as the PoPosta admin who owns it. Over MCP it gets the tools above in that admin's mailboxes plus the admin tools: <code>server_info</code>, <code>list_domains</code>, <code>add_domain</code>, <code>delete_domain</code>, <code>list_all_mailboxes</code>, <code>create_mailbox</code>, <code>update_mailbox</code>, <code>delete_mailbox</code>, <code>add_alias</code>, <code>remove_alias</code>, <code>add_members</code>, <code>set_member_role</code>, <code>list_users</code>, <code>set_admin</code>, <code>create_bot</code>, <code>list_bots</code>, <code>new_bot_key</code>, <code>delete_bot</code>, <code>sign_in_settings</code>, <code>set_sign_in_provider</code>, <code>browser_sign_in_link</code>, <code>audit_log</code>, <code>list_admin_keys</code>, <code>manage_admin_key</code>. The first admin key is printed in the server log on first start; <code>poposta-server admin-key</code> makes another. <code>create_bot</code> returns the bot's key with setup commands for Claude Code, Codex and Hermes.</p>
 
 <h2>3b. JSON API</h2>
 <p>Base URL: <code>{{BASE}}/api/v1</code>. Times are Unix milliseconds. Mailboxes are referred to by slug (e.g. <code>support</code>), address or id.</p>
@@ -80,6 +93,9 @@
   <tr><td><code>POST /drafts</code></td><td>Create a shared draft. Body: <code>{"inbox_id", "thread_id", "in_reply_to", "from_address", "to", "cc", "bcc", "subject", "body"}</code>; <code>body</code> is HTML, <code>thread_id</code>/<code>in_reply_to</code> are null for new mail.</td></tr>
   <tr><td><code>GET / PUT / DELETE /drafts/{id}</code></td><td>Read, replace or discard a draft.</td></tr>
   <tr><td><code>POST /drafts/{id}/takeover</code></td><td>Become the draft's editor (only one at a time).</td></tr>
+  <tr><td><code>GET /contacts?inbox=&amp;q=&amp;suggest=</code></td><td>Address book entries: one mailbox (<code>inbox</code>) or all of yours; <code>q</code> matches name or email; <code>suggest=true</code> gives one entry per address, most used first.</td></tr>
+  <tr><td><code>POST /inboxes/{inbox}/contacts</code></td><td>Add someone. Body: <code>{"email", "name"}</code>.</td></tr>
+  <tr><td><code>PUT / DELETE /contacts/{id}</code></td><td>Change the name or email, or remove the entry.</td></tr>
   <tr><td><code>POST /messages</code></td><td>Send: <code>{"draft": {…draft fields…}, "draft_id": "…", "archive": false, "seen_latest": null, "force": false}</code>. User role.</td></tr>
   <tr><td><code>DELETE /messages/{pending_id}</code></td><td>Undo a send within its 6 second hold.</td></tr>
   <tr><td><code>POST /threads/actions</code></td><td><code>{"inbox_id", "thread_ids": […], "action": "archive"}</code>; also <code>read</code>, <code>unread</code>, <code>trash</code>, <code>star</code>, <code>add_label</code> + <code>label_id</code>, <code>assign</code> + <code>assignee_id</code>, …</td></tr>

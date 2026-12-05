@@ -192,6 +192,8 @@ async fn build_email(s: &AppState, user: &CurrentUser, inbox: &InboxRow, d: &Dra
     // The body is rich text from the composer; the signature is already in
     // it (copied in when the draft was started, editable by hand).
     let clean = crate::html::clean_compose(&d.body);
+    // Images pasted into the composer become inline parts of the message.
+    let (clean, inline) = inline_images(&clean, inbox);
     let text = display::html_to_text(&clean);
     let html = format!(
         "<div style=\"font-family:Inter,Arial,sans-serif;font-size:14px;line-height:1.5\">{clean}</div>"
@@ -226,11 +228,11 @@ async fn build_email(s: &AppState, user: &CurrentUser, inbox: &InboxRow, d: &Dra
         "textBody": [{"partId": "t", "type": "text/plain"}],
         "htmlBody": [{"partId": "h", "type": "text/html"}],
     });
-    if !d.attachments.is_empty() {
+    if !d.attachments.is_empty() || !inline.is_empty() {
         email["attachments"] = Value::Array(
-            d.attachments
-                .iter()
-                .map(|a| json!({"blobId": a.blob_id, "type": a.mime_type, "name": a.name, "disposition": "attachment"}))
+            inline
+                .into_iter()
+                .chain(d.attachments.iter().map(|a| json!({"blobId": a.blob_id, "type": a.mime_type, "name": a.name, "disposition": "attachment"})))
                 .collect(),
         );
     }
@@ -250,6 +252,73 @@ async fn build_email(s: &AppState, user: &CurrentUser, inbox: &InboxRow, d: &Dra
         email["header:X-Sent-By:asText"] = json!(user.name);
     }
     Ok(Built { email })
+}
+
+/// The composer shows a pasted image from this mailbox's attachment URL
+/// (`/api/v1/attachments/{inbox}/{blob}/{name}?mime=…`). In the mail itself
+/// it becomes an inline part: the src turns into `cid:…`, and the part goes
+/// into `attachments` with that cid (the server nests it as multipart/related).
+fn inline_images(html: &str, inbox: &InboxRow) -> (String, Vec<Value>) {
+    const P: &str = "src=\"/api/v1/attachments/";
+    let (mut out, mut parts, mut rest) = (String::new(), Vec::new(), html);
+    while let Some(i) = rest.find(P) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + P.len()..];
+        let Some(end) = after.find('"') else {
+            out.push_str(&rest[i..]);
+            rest = "";
+            break;
+        };
+        let url = &after[..end];
+        let (path, query) = url.split_once('?').unwrap_or((url, ""));
+        let segs: Vec<&str> = path.splitn(3, '/').collect();
+        if segs.len() == 3 && (segs[0] == inbox.id.to_string() || segs[0] == inbox.slug) {
+            let blob = pct_decode(segs[1]);
+            let name = pct_decode(segs[2]);
+            let mime = query
+                .replace("&amp;", "&")
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("mime=").map(pct_decode))
+                .filter(|m| m.starts_with("image/"))
+                .unwrap_or_else(|| image_type(&name).to_string());
+            let cid = format!("img{}.{}@poposta", parts.len() + 1, &Uuid::new_v4().simple().to_string()[..12]);
+            out.push_str(&format!("src=\"cid:{cid}\""));
+            parts.push(json!({"blobId": blob, "type": mime, "name": name, "disposition": "inline", "cid": cid}));
+        } else {
+            out.push_str(&rest[i..i + P.len() + end + 1]);
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    (out, parts)
+}
+
+fn image_type(name: &str) -> &'static str {
+    match name.rsplit('.').next().map(str::to_lowercase).as_deref() {
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("svg") => "image/svg+xml",
+        _ => "image/png",
+    }
+}
+
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn s_(v: &Value) -> String {
@@ -530,7 +599,7 @@ async fn mirror_one(s: &AppState, id: Uuid, inbox_id: Uuid, editor: Uuid, old: O
             .fetch_optional(&s.db)
             .await?;
         let Some((name, email)) = user else { return Ok(()) };
-        let cu = CurrentUser { id: editor, email, name, is_admin: false, session_id: String::new(), is_bot: false };
+        let cu = CurrentUser { id: editor, email, name, is_admin: false, session_id: String::new(), is_bot: false, admin_key: false };
         let input = DraftInput {
             inbox_id: d.inbox_id.clone(),
             thread_id: d.thread_id.clone(),
@@ -594,4 +663,39 @@ pub async fn upload(
         .replace(['/', '\\', '\r', '\n'], "_");
     let (blob_id, size) = s.st.upload(inbox.account()?, &mime, body.to_vec()).await?;
     Ok(Json(OutgoingAttachment { blob_id, name, mime_type: mime, size }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inbox() -> InboxRow {
+        InboxRow {
+            id: Uuid::nil(),
+            slug: "info".into(),
+            address: "info@example.com".into(),
+            display_name: "Info".into(),
+            domain: "example.com".into(),
+            stalwart_principal_id: String::new(),
+            stalwart_account_id: Some("a".into()),
+            autolabel_mode: "existing".into(),
+            label_cap: 200,
+            icon: None,
+        }
+    }
+
+    #[test]
+    fn pasted_images_become_inline_parts() {
+        let html = r#"<p>Hi <img src="/api/v1/attachments/info/Bxyz/my%20logo.png?mime=image%2Fpng" alt="x"> and <img src="/api/v1/attachments/other/B1/a.png"> <img src="https://e.com/a.png"></p>"#;
+        let (out, parts) = inline_images(html, &inbox());
+        assert_eq!(parts.len(), 1);
+        let cid = parts[0]["cid"].as_str().unwrap();
+        assert!(out.contains(&format!("src=\"cid:{cid}\"")));
+        assert!(out.contains("/api/v1/attachments/other/B1/a.png"));
+        assert!(out.contains("https://e.com/a.png"));
+        assert_eq!(parts[0]["blobId"], "Bxyz");
+        assert_eq!(parts[0]["name"], "my logo.png");
+        assert_eq!(parts[0]["type"], "image/png");
+        assert_eq!(parts[0]["disposition"], "inline");
+    }
 }

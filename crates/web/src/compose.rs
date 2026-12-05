@@ -25,6 +25,8 @@ pub fn Composer(
     #[prop(optional)] inline: bool,
     #[prop(optional)] start_full: bool,
     on_close: Callback<()>,
+    /// Called once a send is accepted, with whether it also archives.
+    #[prop(optional)] on_sent: Option<Callback<bool>>,
 ) -> impl IntoView {
     let ctx = ctx();
     let in_thread = init.thread_id.is_some();
@@ -47,12 +49,17 @@ pub fn Composer(
     let status = RwSignal::new(String::new());
     let conflict = RwSignal::new(None::<SendConflict>);
     let sending = RwSignal::new(false);
+    // Set by Discard: a save still on its way must not bring the draft back.
+    let discarded = RwSignal::new(false);
     let edit_gen = RwSignal::new(0u64);
     let full = RwSignal::new(start_full);
     let dragging = RwSignal::new(false);
     let palette = RwSignal::new(false);
     let editor = NodeRef::<leptos::html::Div>::new();
     let file_input = NodeRef::<leptos::html::Input>::new();
+    let image_input = NodeRef::<leptos::html::Input>::new();
+    // Where an image goes once uploaded: the caret when it was asked for.
+    let saved_range = StoredValue::new_local(None::<SavedRange>);
     let thread_id = init.thread_id.clone();
     let in_reply_to = init.in_reply_to.clone();
     let seen_latest = init.seen_latest.clone();
@@ -172,6 +179,13 @@ pub fn Composer(
                     None => api::post::<_, DraftInfo>("/drafts", &data).await,
                     Some(id) => api::put::<_, DraftInfo>(&format!("/drafts/{id}"), &data).await,
                 };
+                if discarded.get_untracked() {
+                    if let Ok(d) = res {
+                        let _ = api::delete::<ActionResult>(&format!("/drafts/{}", d.id)).await;
+                        ctx.bump_mail();
+                    }
+                    return;
+                }
                 match res {
                     Ok(d) => {
                         draft_id.set(Some(d.id));
@@ -250,6 +264,10 @@ pub fn Composer(
                     Ok(acc) => {
                         ctx.toast(if archive { "Sending and archiving…" } else { "Sending…" }, Some(Undo::Send(acc.pending_id)));
                         ctx.bump_mail();
+                        // Before closing: closing drops the reply box and its callbacks.
+                        if let Some(cb) = on_sent {
+                            cb.run(archive);
+                        }
                         on_close.run(());
                     }
                     Err(e) => {
@@ -300,12 +318,17 @@ pub fn Composer(
     };
 
     let discard = move || {
+        discarded.set(true);
         edit_gen.update(|g| *g += 1);
         if let Some(id) = draft_id.get_untracked() {
             if read_only.get_untracked().is_none() {
                 spawn_local(async move {
-                    let _ = api::delete::<ActionResult>(&format!("/drafts/{id}")).await;
+                    match api::delete::<ActionResult>(&format!("/drafts/{id}")).await {
+                        Ok(r) => ctx.toast(r.message, None),
+                        Err(e) => ctx.error(&e),
+                    }
                     ctx.bump_mail();
+                    ctx.refresh_me();
                 });
             }
         }
@@ -330,6 +353,48 @@ pub fn Composer(
                         Ok(a) => {
                             attachments.update(|l| l.push(a));
                             changed();
+                        }
+                        Err(e) => ctx.error(&e),
+                    }
+                    uploading.update(|n| *n = n.saturating_sub(1));
+                });
+            }
+        }
+    };
+
+    // Images in the text: uploaded like attachments, shown from the mailbox's
+    // attachment URL; sending turns them into inline (cid:) parts.
+    let add_images = {
+        let inbox_id = inbox_id.clone();
+        let sync_editor = sync_editor.clone();
+        move |files: Vec<FileHandle>| {
+            for f in files {
+                if !f.is_image() {
+                    ctx.toast(format!("{} is not an image; attach it instead", f.name), None);
+                    continue;
+                }
+                if f.size > MAX_FILE {
+                    ctx.toast(format!("{} is larger than 25 MB", f.name), None);
+                    continue;
+                }
+                uploading.update(|n| *n += 1);
+                let inbox_id = inbox_id.clone();
+                let sync_editor = sync_editor.clone();
+                spawn_local(async move {
+                    match upload(&inbox_id, f).await {
+                        Ok(a) => {
+                            let src = format!(
+                                "/api/v1/attachments/{}/{}/{}?mime={}",
+                                api::enc(&inbox_id), api::enc(&a.blob_id), api::enc(&a.name), api::enc(&a.mime_type)
+                            );
+                            let html = format!(
+                                "<img src=\"{src}\" alt=\"{}\" style=\"max-width:100%;height:auto\">",
+                                poposta_core::display::escape_html(&a.name)
+                            );
+                            if let Some(el) = editor.get_untracked() {
+                                insert_html_at(&el, saved_range.get_value(), &html);
+                            }
+                            sync_editor();
                         }
                         Err(e) => ctx.error(&e),
                     }
@@ -397,6 +462,8 @@ pub fn Composer(
     };
 
     let c_to = changed.clone();
+    let inbox_id_cc = inbox_id.clone();
+    let inbox_id_bcc = inbox_id.clone();
     let c_cc = changed.clone();
     let c_bcc = changed.clone();
     let c_subj = changed.clone();
@@ -407,6 +474,8 @@ pub fn Composer(
     let send_archive_btn = send.clone();
     let send_force = send.clone();
     let add_from_picker = add_files.clone();
+    let add_images_picker = add_images.clone();
+    let add_images_paste = add_images.clone();
     let add_from_drop = add_files.clone();
 
     view! {
@@ -482,15 +551,14 @@ pub fn Composer(
                 }
             </label>
             <label>"To"
-                <input id="compose-to" type="text" autocomplete="off" prop:value=move || to.get() prop:readonly=move || read_only.get().is_some()
-                    on:input=move |ev| { to.set(event_target_value(&ev)); c_to(); }/>
+                <RecipientInput value=to inbox_id=inbox_id.clone() read_only input_id="compose-to" on_change=Callback::new(move |_| c_to())/>
                 <Show when=move || !show_cc.get()>
                     <button type="button" class="link" on:click=move |_| show_cc.set(true)>"Cc/Bcc"</button>
                 </Show>
             </label>
             <Show when=move || show_cc.get()>
-                <label>"Cc"<input type="text" prop:value=move || cc.get() prop:readonly=move || read_only.get().is_some() on:input={ let c = c_cc.clone(); move |ev| { cc.set(event_target_value(&ev)); c(); } }/></label>
-                <label>"Bcc"<input type="text" prop:value=move || bcc.get() prop:readonly=move || read_only.get().is_some() on:input={ let c = c_bcc.clone(); move |ev| { bcc.set(event_target_value(&ev)); c(); } }/></label>
+                <label>"Cc"<RecipientInput value=cc inbox_id=inbox_id_cc.clone() read_only on_change=Callback::new({ let c = c_cc.clone(); move |_| c() })/></label>
+                <label>"Bcc"<RecipientInput value=bcc inbox_id=inbox_id_bcc.clone() read_only on_change=Callback::new({ let c = c_bcc.clone(); move |_| c() })/></label>
             </Show>
             <Show when=move || !in_thread || edit_subject.get()>
                 <label>"Subject"<input id="compose-subject" type="text" prop:value=move || subject.get() prop:readonly=move || read_only.get().is_some() on:input={ let c = c_subj.clone(); move |ev| { subject.set(event_target_value(&ev)); c(); } }/></label>
@@ -582,6 +650,13 @@ pub fn Composer(
                     {tool("createLink", "link", "Insert link")}
                     {tool("removeFormat", "clear", "Remove formatting")}
                     <span class="toolbar-separator"></span>
+                    <button type="button" class="tool" data-tip="Insert image" aria-label="Insert image"
+                        on:mousedown=move |ev| { ev.prevent_default(); if let Some(el) = editor.get_untracked() { saved_range.set_value(save_range(&el)); } }
+                        on:click=move |_| if let Some(i) = image_input.get_untracked() { i.click(); }>
+                        <i inner_html=icon("image")></i>
+                    </button>
+                    <input type="file" accept="image/*" multiple=true hidden=true node_ref=image_input
+                        on:change={ let add = add_images_picker.clone(); move |ev| { add(picked_files(&ev)); clear_input(&ev); } }/>
                     <button type="button" class="tool" data-tip="Attach files" aria-label="Attach files"
                         on:click=move |_| if let Some(i) = file_input.get_untracked() { i.click(); }>
                         <i inner_html=icon("clip")></i>
@@ -592,7 +667,16 @@ pub fn Composer(
             </Show>
             <div class="rte" id="compose-body" node_ref=editor role="textbox" aria-multiline="true" aria-label="Message"
                 contenteditable=move || if read_only.get().is_some() { "false" } else { "true" }
-                on:input=move |_| sync_input()></div>
+                on:input=move |_| sync_input()
+                on:paste=move |ev: leptos::ev::ClipboardEvent| {
+                    // A pasted image (screenshot, copied picture) goes into the text.
+                    let files = pasted_images(&ev);
+                    if !files.is_empty() {
+                        ev.prevent_default();
+                        if let Some(el) = editor.get_untracked() { saved_range.set_value(save_range(&el)); }
+                        add_images_paste(files);
+                    }
+                }></div>
             {move || {
                 let list = attachments.get();
                 (!list.is_empty()).then(|| view! {
@@ -638,8 +722,14 @@ pub fn Composer(
                         on:click={ let s = send_archive_btn.clone(); move |_| s(true, false) }>"Send & archive"</button>
                 </Show>
                 <span class="drop-hint">"Drop files here to attach"</span>
-                <button class="icon-text push-right" on:click=move |_| if read_only.get_untracked().is_some() { on_close.run(()) } else { discard() }>
-                    {move || if read_only.get().is_some() { "Close" } else { "Discard" }}
+                <button class="icon-text push-right discard" class:danger=move || read_only.get().is_none()
+                    title=move || if read_only.get().is_some() { "Close" } else { "Delete this draft" }
+                    on:click=move |_| if read_only.get_untracked().is_some() { on_close.run(()) } else { discard() }>
+                    {move || if read_only.get().is_some() {
+                        view! { "Close" }.into_any()
+                    } else {
+                        view! { <i inner_html=icon("trash")></i>"Discard draft" }.into_any()
+                    }}
                 </button>
             </div>
         </div>
@@ -656,6 +746,80 @@ pub struct FileHandle {
     pub size: f64,
     #[cfg(feature = "hydrate")]
     file: web_sys::File,
+}
+
+impl FileHandle {
+    fn is_image(&self) -> bool {
+        #[cfg(feature = "hydrate")]
+        {
+            self.file.type_().starts_with("image/")
+        }
+        #[cfg(not(feature = "hydrate"))]
+        {
+            false
+        }
+    }
+}
+
+#[cfg(feature = "hydrate")]
+type SavedRange = web_sys::Range;
+#[cfg(not(feature = "hydrate"))]
+type SavedRange = ();
+
+/// The selection, if it is inside `editor`.
+fn save_range(editor: &leptos::web_sys::HtmlDivElement) -> Option<SavedRange> {
+    #[cfg(feature = "hydrate")]
+    {
+        let sel = web_sys::window()?.get_selection().ok()??;
+        if sel.range_count() == 0 {
+            return None;
+        }
+        let r = sel.get_range_at(0).ok()?;
+        let node = r.common_ancestor_container().ok()?;
+        editor.contains(Some(&node)).then_some(r)
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = editor;
+        None
+    }
+}
+
+/// Inserts HTML at a saved caret position in the editor (or at its end).
+fn insert_html_at(editor: &leptos::web_sys::HtmlDivElement, range: Option<SavedRange>, html: &str) {
+    #[cfg(feature = "hydrate")]
+    {
+        let _ = editor.focus();
+        if let (Some(w), Some(doc)) = (web_sys::window(), web_sys::window().and_then(|w| w.document())) {
+            if let Ok(Some(sel)) = w.get_selection() {
+                let r = range.or_else(|| {
+                    let r = doc.create_range().ok()?;
+                    r.select_node_contents(editor).ok()?;
+                    r.collapse_with_to_start(false);
+                    Some(r)
+                });
+                if let Some(r) = r {
+                    let _ = sel.remove_all_ranges();
+                    let _ = sel.add_range(&r);
+                }
+            }
+        }
+        exec("insertHTML", Some(html));
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = (editor, range, html);
+}
+
+fn pasted_images(ev: &leptos::ev::ClipboardEvent) -> Vec<FileHandle> {
+    #[cfg(feature = "hydrate")]
+    {
+        from_list(ev.clipboard_data().and_then(|d| d.files())).into_iter().filter(|f| f.is_image()).collect()
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = ev;
+        vec![]
+    }
 }
 
 const COLORS: [&str; 16] = [
@@ -797,5 +961,116 @@ async fn upload(inbox_id: &str, f: FileHandle) -> api::ApiResult<OutgoingAttachm
     {
         let _ = (inbox_id, f);
         std::future::pending().await
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Recipient fields with address book suggestions
+// ---------------------------------------------------------------------------
+
+/// A To/Cc/Bcc field: comma-separated addresses, with suggestions from the
+/// address book for the part being typed (↑/↓ to choose, Enter or Tab to take).
+#[component]
+fn RecipientInput(
+    value: RwSignal<String>,
+    #[prop(into)] inbox_id: String,
+    read_only: RwSignal<Option<Person>>,
+    on_change: Callback<()>,
+    #[prop(optional)] input_id: Option<&'static str>,
+) -> impl IntoView {
+    let suggestions = RwSignal::new(Vec::<Contact>::new());
+    let active = RwSignal::new(0usize);
+    let seq = RwSignal::new(0u64);
+    let inbox_id = StoredValue::new(inbox_id);
+    let close = move || {
+        seq.update(|g| *g += 1);
+        suggestions.set(vec![]);
+    };
+    let lookup = move || {
+        let v = value.get_untracked();
+        let token = v.rsplit([',', ';']).next().unwrap_or("").trim().to_string();
+        let g = seq.get_untracked() + 1;
+        seq.set(g);
+        if token.is_empty() || token.contains('>') {
+            suggestions.set(vec![]);
+            return;
+        }
+        util::after(120, move || {
+            if seq.get_untracked() != g {
+                return;
+            }
+            spawn_local(async move {
+                let url = format!("/contacts?suggest=true&limit=8&inbox={}&q={}", api::enc(&inbox_id.get_value()), api::enc(&token));
+                if let Ok(list) = api::get::<Vec<Contact>>(&url).await {
+                    if seq.get_untracked() != g {
+                        return;
+                    }
+                    // Leave out people already in the field.
+                    let v = value.get_untracked().to_lowercase();
+                    let mut parts: Vec<&str> = v.split([',', ';']).collect();
+                    parts.pop();
+                    let list: Vec<Contact> = list.into_iter().filter(|c| !parts.iter().any(|p| p.contains(&c.email))).collect();
+                    active.set(0);
+                    suggestions.set(list);
+                }
+            });
+        });
+    };
+    let pick = move |c: Contact| {
+        let v = value.get_untracked();
+        let head = match v.rfind([',', ';']) {
+            Some(i) => format!("{}, ", v[..i].trim_end()),
+            None => String::new(),
+        };
+        value.set(format!("{head}{}, ", c.recipient()));
+        close();
+        on_change.run(());
+    };
+    view! {
+        <span class="recipient-field">
+            <input id=input_id type="text" autocomplete="off" spellcheck="false" role="combobox"
+                aria-autocomplete="list" aria-expanded=move || (!suggestions.with(|s| s.is_empty())).to_string()
+                prop:value=move || value.get() prop:readonly=move || read_only.get().is_some()
+                on:input=move |ev| { value.set(event_target_value(&ev)); on_change.run(()); lookup(); }
+                on:blur=move |_| close()
+                on:keydown=move |ev| {
+                    let n = suggestions.with_untracked(|s| s.len());
+                    if n == 0 {
+                        return;
+                    }
+                    match ev.key().as_str() {
+                        "ArrowDown" => { ev.prevent_default(); active.update(|a| *a = (*a + 1) % n); }
+                        "ArrowUp" => { ev.prevent_default(); active.update(|a| *a = (*a + n - 1) % n); }
+                        "Enter" | "Tab" if !ev.ctrl_key() && !ev.meta_key() && !ev.shift_key() => {
+                            ev.prevent_default();
+                            ev.stop_propagation();
+                            if let Some(c) = suggestions.with_untracked(|s| s.get(active.get_untracked()).cloned()) {
+                                pick(c);
+                            }
+                        }
+                        "Escape" => { ev.prevent_default(); ev.stop_propagation(); close(); }
+                        _ => {}
+                    }
+                }/>
+            <Show when=move || !suggestions.with(|s| s.is_empty())>
+                <ul class="suggest" role="listbox">
+                    {move || suggestions.get().into_iter().enumerate().map(|(i, c)| {
+                        let color = poposta_core::display::avatar_color(&c.email);
+                        let initials = poposta_core::display::initials(if c.name.is_empty() { &c.email } else { &c.name });
+                        let label = if c.name.is_empty() { c.email.clone() } else { c.name.clone() };
+                        let email = c.email.clone();
+                        let has_name = !c.name.is_empty();
+                        view! {
+                            <li role="option" class:active=move || active.get() == i aria-selected=move || (active.get() == i).to_string()
+                                on:mouseenter=move |_| active.set(i)
+                                on:mousedown=move |ev| { ev.prevent_default(); pick(c.clone()); }>
+                                <span class=format!("avatar mini av-{color}")>{initials}</span>
+                                <span class="suggest-copy"><b>{label}</b>{has_name.then(|| view! { <small>{email}</small> })}</span>
+                            </li>
+                        }
+                    }).collect_view()}
+                </ul>
+            </Show>
+        </span>
     }
 }

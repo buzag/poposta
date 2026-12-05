@@ -6,7 +6,7 @@ use crate::state::{ctx, label_style, Cmd, ComposeInit};
 use crate::util::{self, icon};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use leptos_router::hooks::{use_navigate, use_params_map};
+use leptos_router::hooks::{use_location, use_navigate, use_params_map};
 use poposta_api_types::*;
 
 fn frame_doc(html: &str) -> String {
@@ -15,13 +15,24 @@ fn frame_doc(html: &str) -> String {
     )
 }
 
+/// A conversation on its own page (/i/:inbox/t/:thread).
 #[component]
 pub fn ThreadPage() -> impl IntoView {
-    let ctx = ctx();
     let params = use_params_map();
+    let inbox_slug = Signal::derive(move || params.read().get("inbox").unwrap_or_default());
+    let thread_id = Signal::derive(move || params.read().get("thread").unwrap_or_default());
+    view! { <ThreadView inbox_slug thread_id/> }
+}
+
+/// One conversation. `pane`: shown beside the mail list (reading pane), where
+/// Back closes the pane and moving on opens the next conversation in place.
+#[component]
+pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread_id: Signal<String>, #[prop(optional)] pane: bool) -> impl IntoView {
+    let ctx = ctx();
     let navigate = use_navigate();
-    let inbox_slug = Memo::new(move |_| params.read().get("inbox").unwrap_or_default());
-    let thread_id = Memo::new(move |_| params.read().get("thread").unwrap_or_default());
+    let location = use_location();
+    let inbox_slug = Memo::new(move |_| inbox_slug.get());
+    let thread_id = Memo::new(move |_| thread_id.get());
 
     let detail = RwSignal::new(None::<ThreadDetail>);
     let error = RwSignal::new(None::<String>);
@@ -85,7 +96,11 @@ pub fn ThreadPage() -> impl IntoView {
             show_images.set(false);
             detail.set(None);
         }
-        util::scroll_top();
+        if pane {
+            util::scroll_el_top("reading-pane");
+        } else {
+            util::scroll_top();
+        }
         t
     });
     // Live: refetch when this thread changes.
@@ -131,7 +146,14 @@ pub fn ThreadPage() -> impl IntoView {
     on_cleanup(move || ctx.my_presence.set(None));
 
     let role = move || ctx.inbox(&inbox_slug.get()).map(|i| i.role).unwrap_or(Role::Viewer);
-    let back_href = move || ctx.last_list.get().unwrap_or_else(|| format!("/i/{}/inbox", inbox_slug.get()));
+    let back_href = move || {
+        if pane {
+            // The list this pane sits in, without the open conversation.
+            util::with_param(&location.pathname.get_untracked(), &location.search.get_untracked(), "open", None)
+        } else {
+            ctx.last_list.get().unwrap_or_else(|| format!("/i/{}/inbox", inbox_slug.get()))
+        }
+    };
     let go_back = {
         let navigate = navigate.clone();
         move || navigate(&back_href(), Default::default())
@@ -156,8 +178,34 @@ pub fn ThreadPage() -> impl IntoView {
                 let j = i as i64 + delta;
                 if j >= 0 && (j as usize) < order.len() {
                     let (slug, tid) = &order[j as usize];
-                    navigate(&format!("/i/{slug}/t/{tid}"), Default::default());
+                    let target = if pane {
+                        util::with_param(&location.pathname.get_untracked(), &location.search.get_untracked(), "open", Some(&format!("{slug}/{tid}")))
+                    } else {
+                        format!("/i/{slug}/t/{tid}")
+                    };
+                    navigate(&target, Default::default());
                 }
+            }
+        }
+    };
+    // After archive, trash, spam, mark unread or send & archive: on to the
+    // next conversation, or back to the list (the "After archiving" setting).
+    let leave = {
+        let go_back = go_back.clone();
+        let navigate = navigate.clone();
+        move || {
+            if ctx.after_archive.get_untracked() == "list" {
+                return go_back();
+            }
+            let order = ctx.thread_order.get_untracked();
+            let t = thread_id.get_untracked();
+            let next = order.iter().position(|(_, x)| *x == t).and_then(|i| order.get(i + 1).or_else(|| i.checked_sub(1).and_then(|p| order.get(p))));
+            match next {
+                Some((slug, tid)) => navigate(
+                    &util::with_param(&location.pathname.get_untracked(), &location.search.get_untracked(), "open", Some(&format!("{slug}/{tid}"))),
+                    Default::default(),
+                ),
+                None => go_back(),
             }
         }
     };
@@ -224,9 +272,22 @@ pub fn ThreadPage() -> impl IntoView {
     };
     let forward = move || forward_msg(None);
 
+    // Send & archive from the reply box: move on like Archive does.
+    let leave_after_send = RwSignal::new(0u64);
+    {
+        let leave = leave.clone();
+        Effect::new(move |prev: Option<u64>| {
+            let n = leave_after_send.get();
+            if prev.is_some() && n > 0 {
+                leave();
+            }
+            n
+        });
+    }
     // Keyboard commands.
     {
         let go_back = go_back.clone();
+        let leave = leave.clone();
         let step = step.clone();
         Effect::new(move |seen: Option<u64>| {
             let (n, cmd) = ctx.command.get();
@@ -236,24 +297,25 @@ pub fn ThreadPage() -> impl IntoView {
             let Some(d) = detail.get_untracked() else { return n };
             match cmd {
                 Some(Cmd::Back) => go_back(),
-                Some(Cmd::Next) => step(1),
-                Some(Cmd::Prev) => step(-1),
+                // In the reading pane the list moves the cursor (and opens).
+                Some(Cmd::Next) if !pane => step(1),
+                Some(Cmd::Prev) if !pane => step(-1),
                 Some(Cmd::ReplyAll) => reply(true),
                 Some(Cmd::ReplySender) => reply(false),
                 Some(Cmd::Forward) => forward(),
                 Some(Cmd::Archive) if role() >= Role::User => {
                     act(if d.in_inbox { ThreadAction::Archive } else { ThreadAction::MoveToInbox });
-                    go_back();
+                    leave();
                 }
                 Some(Cmd::MarkUnread) => {
                     act(ThreadAction::Unread);
-                    go_back();
+                    leave();
                 }
                 Some(Cmd::MarkRead) => act(ThreadAction::Read),
                 Some(Cmd::Star) if role() >= Role::User => act(if d.starred { ThreadAction::Unstar } else { ThreadAction::Star }),
                 Some(Cmd::Trash) if role() >= Role::User => {
                     act(ThreadAction::Trash);
-                    go_back();
+                    leave();
                 }
                 _ => {}
             }
@@ -273,9 +335,9 @@ pub fn ThreadPage() -> impl IntoView {
     };
 
     let back_btn = go_back.clone();
-    let after_action = go_back.clone();
-    let after_action2 = go_back.clone();
-    let after_action3 = go_back.clone();
+    let after_action = leave.clone();
+    let after_action2 = leave.clone();
+    let after_action3 = leave.clone();
     let step_prev = step.clone();
     let step_next = step.clone();
 
@@ -283,7 +345,12 @@ pub fn ThreadPage() -> impl IntoView {
         <section id="conversation">
             <div class="thread-toolbar">
                 <div>
-                    <button class="icon-text" data-tip="Back (u)" on:click=move |_| back_btn()><i inner_html=icon("back")></i><span>"Back"</span></button>
+                    {if pane {
+                        let back_btn = back_btn.clone();
+                        view! { <button class="icon-text" data-tip="Close (u)" on:click=move |_| back_btn()><i inner_html=icon("close")></i><span>"Close"</span></button> }.into_any()
+                    } else {
+                        view! { <button class="icon-text" data-tip="Back (u)" on:click=move |_| back_btn()><i inner_html=icon("back")></i><span>"Back"</span></button> }.into_any()
+                    }}
                     <Show when=move || { role() >= Role::User && detail.with(|d| d.is_some()) }>
                         {
                             let after_action = after_action.clone();
@@ -315,7 +382,7 @@ pub fn ThreadPage() -> impl IntoView {
                         }
                     </Show>
                     <button class="icon-text" data-tip="Mark unread (Shift+U)" on:click={
-                        let gb = go_back.clone();
+                        let gb = leave.clone();
                         move |_| { act(ThreadAction::Unread); gb(); }
                     }><i inner_html=icon("mail")></i><span>"Mark unread"</span></button>
                     <Show when=move || { role() >= Role::User }>
@@ -507,7 +574,8 @@ pub fn ThreadPage() -> impl IntoView {
             <div class="thread-content reply-zone">
                 {move || match composer.get() {
                     Some(init) => view! {
-                        <Composer init=init inline=true on_close=Callback::new(move |_| { close_composer(); load(); })/>
+                        <Composer init=init inline=true on_close=Callback::new(move |_| { close_composer(); load(); })
+                            on_sent=Callback::new(move |archived: bool| if archived { leave_after_send.update(|n| *n += 1) })/>
                     }.into_any(),
                     None => view! {
                         <Show when=move || { detail.with(|d| d.is_some()) && role() >= Role::Drafter }>

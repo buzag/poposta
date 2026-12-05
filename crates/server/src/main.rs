@@ -8,6 +8,8 @@
 mod access;
 mod actions;
 mod admin;
+mod adminkeys;
+mod contacts;
 mod auth;
 mod bots;
 mod config;
@@ -16,6 +18,7 @@ mod html;
 mod live;
 mod mailindex;
 mod mcp;
+mod mcp_admin;
 mod readstate;
 mod seed;
 mod send;
@@ -74,6 +77,13 @@ async fn main() -> anyhow::Result<()> {
         seed::run(&db, &st, &cfg).await?;
         return Ok(());
     }
+    if args.get(1).map(String::as_str) == Some("create-mailbox") {
+        return admin::create_mailbox_cli(&db, &st, &args[2..]).await;
+    }
+    if args.get(1).map(String::as_str) == Some("admin-key") {
+        return adminkeys::cli(&db, &cfg, &args[2..]).await;
+    }
+    adminkeys::first_start(&db, &cfg).await.map_err(|e| anyhow::anyhow!("first admin key: {e}"))?;
 
     let hub = live::Hub::new(db.clone());
     let (settings, source) = auth::startup_settings(&cfg, &db).await?;
@@ -137,6 +147,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/inboxes/{inbox}/signature", get(signatures::get))
         .route("/inboxes/{inbox}/signature/mine", put(signatures::put_mine))
         .route("/me/preferences", put(threads::put_preferences))
+        .route("/contacts", get(contacts::list))
+        .route("/contacts/{id}", put(contacts::update).delete(contacts::delete))
+        .route("/inboxes/{inbox}/contacts", post(contacts::create))
         .route("/admin/inboxes/{inbox}/signature", put(admin::set_mailbox_signature))
         .route("/admin/inboxes/{inbox}/aliases/{address}/name", put(admin::update_alias))
         .route("/admin/users/{id}/memberships", put(admin::set_user_membership))
@@ -176,6 +189,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/auth/test", get(auth::test_login))
         .route("/auth/logout", post(auth::logout).get(auth::logout))
         .route("/setup/{token}", get(auth::setup_login))
+        .route("/auth/link/{token}", get(auth::link_login))
         .route("/healthz", get(|| async { "ok" }))
         .route("/mcp", post(mcp::handle).get(mcp::get))
         .route("/api/docs", get(api_docs))

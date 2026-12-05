@@ -122,6 +122,10 @@ pub struct Ctx {
     pub theme: RwSignal<String>,
     /// "side" (rail) | "top" (horizontal tab bar)
     pub nav_mode: RwSignal<String>,
+    /// "page" (a conversation replaces the list) | "pane" (list left, conversation right)
+    pub reading: RwSignal<String>,
+    /// After archive, trash, spam or send & archive: "next" conversation | "list"
+    pub after_archive: RwSignal<String>,
     pub confirm: RwSignal<Option<ConfirmReq>>,
 }
 
@@ -147,6 +151,8 @@ impl Ctx {
             thread_order: RwSignal::new(vec![]),
             theme: RwSignal::new("system".into()),
             nav_mode: RwSignal::new("side".into()),
+            reading: RwSignal::new("page".into()),
+            after_archive: RwSignal::new("next".into()),
         }
     }
 
@@ -200,6 +206,8 @@ impl Ctx {
     pub fn set_pref(&self, key: &str, value: &str) {
         match key {
             "theme" => self.theme.set(value.to_string()),
+            "reading" => self.reading.set(value.to_string()),
+            "after_archive" => self.after_archive.set(value.to_string()),
             _ => self.nav_mode.set(value.to_string()),
         }
         crate::util::set_pref(key, value);

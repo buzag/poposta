@@ -1,9 +1,14 @@
-//! MCP (Model Context Protocol) server for bots: POST /mcp, Streamable HTTP
-//! transport answering with plain JSON (no SSE), stateless. Authenticated
-//! with the bot's key ("Authorization: Bearer ppb_…").
+//! MCP (Model Context Protocol) server: POST /mcp, Streamable HTTP transport
+//! answering with plain JSON (no SSE), stateless.
 //!
-//! Every tool calls the same handlers as the web app, so a bot can do
-//! exactly what its role in each mailbox allows and nothing more.
+//! - Bot keys ("Authorization: Bearer ppb_…") get the mailbox tools for the
+//!   bot's one mailbox.
+//! - Admin keys ("ppa_…") get the mailbox tools for the mailboxes their admin
+//!   belongs to, plus the admin tools in `mcp_admin` (domains, mailboxes,
+//!   people, bots, sign-in, audit log).
+//!
+//! Every tool calls the same handlers as the web app, so a key can do
+//! exactly what its role allows and nothing more.
 
 use crate::auth::CurrentUser;
 use crate::error::AppError;
@@ -24,8 +29,9 @@ pub async fn get() -> Response {
 }
 
 pub async fn handle(State(s): State<AppState>, user: CurrentUser, Json(body): Json<Value>) -> Response {
-    if !user.is_bot {
-        return AppError::Forbidden("The MCP endpoint is for bots: send a bot key as \"Authorization: Bearer ppb_…\"".into()).into_response();
+    if !user.is_bot && !user.admin_key {
+        return AppError::Forbidden("The MCP endpoint needs a key: send \"Authorization: Bearer ppb_…\" (bot) or \"ppa_…\" (admin)".into())
+            .into_response();
     }
     match body {
         Value::Array(batch) => {
@@ -57,21 +63,42 @@ async fn one(s: &AppState, user: &CurrentUser, msg: Value) -> Option<Value> {
         "initialize" => {
             let asked = params["protocolVersion"].as_str().unwrap_or_default();
             let version = PROTOCOLS.iter().find(|v| **v == asked).copied().unwrap_or(PROTOCOLS[0]);
+            let instructions = if user.admin_key {
+                crate::mcp_admin::INSTRUCTIONS
+            } else {
+                "PoPosta shared mailboxes. Start with list_mailboxes to see the mailboxes and your role in each \
+                    (Viewer reads; Drafter also writes shared drafts; User also sends and organizes). Replies: create_draft with \
+                    reply_to_thread_id fills recipients and subject. Drafts are visible to the whole mailbox team."
+            };
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {"listChanged": false}},
                 "serverInfo": {"name": "poposta", "title": "PoPosta", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "PoPosta shared mailboxes. Start with list_mailboxes to see the mailboxes and your role in each \
-                    (Viewer reads; Drafter also writes shared drafts; User also sends and organizes). Replies: create_draft with \
-                    reply_to_thread_id fills recipients and subject. Drafts are visible to the whole mailbox team.",
+                "instructions": instructions,
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(json!({"tools": tools()})),
+        "tools/list" => {
+            let mut list = match tools() {
+                Value::Array(a) => a,
+                _ => Vec::new(),
+            };
+            if user.admin_key {
+                if let Value::Array(a) = crate::mcp_admin::tools() {
+                    list.extend(a);
+                }
+            }
+            Ok(json!({"tools": list}))
+        }
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default().to_string();
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            Ok(match call(s, user, &name, &args).await {
+            let result = if user.admin_key && crate::mcp_admin::is_admin_tool(&name) {
+                crate::mcp_admin::call(s, user, &name, &args).await
+            } else {
+                call(s, user, &name, &args).await
+            };
+            Ok(match result {
                 Ok(v) => json!({
                     "content": [{"type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default()}],
                     "structuredContent": v,
@@ -88,7 +115,7 @@ async fn one(s: &AppState, user: &CurrentUser, msg: Value) -> Option<Value> {
     })
 }
 
-fn message(e: AppError) -> String {
+pub(crate) fn message(e: AppError) -> String {
     match e {
         AppError::ConflictJson(v) => v["message"].as_str().unwrap_or("Conflict").to_string(),
         AppError::Db(_) | AppError::Stalwart(_) | AppError::Other(_) => {
@@ -132,6 +159,16 @@ fn tools() -> Value {
                 "mailbox": {"type": "string", "description": "Mailbox slug or address; default all mailboxes"},
                 "cursor": {"type": "string"},
             }, "required": ["query"]},
+            "annotations": {"readOnlyHint": true},
+        },
+        {
+            "name": "find_contacts",
+            "title": "Find contacts",
+            "description": "Look up people in the mailbox's address book by name or email (recipients of sent mail are added automatically). People written to most often come first.",
+            "inputSchema": {"type": "object", "properties": {
+                "query": {"type": "string", "description": "Part of a name or email; empty lists the most used"},
+                "mailbox": {"type": "string", "description": "Mailbox slug or address; default all mailboxes"},
+            }},
             "annotations": {"readOnlyHint": true},
         },
         {
@@ -205,15 +242,15 @@ fn tools() -> Value {
 
 type ToolResult = Result<Value, AppError>;
 
-fn arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
     args.get(key).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty())
 }
 
-fn need<'a>(args: &'a Value, key: &str) -> Result<&'a str, AppError> {
+pub(crate) fn need<'a>(args: &'a Value, key: &str) -> Result<&'a str, AppError> {
     arg(args, key).ok_or_else(|| AppError::BadRequest(format!("Missing argument: {key}")))
 }
 
-fn query<T: serde::de::DeserializeOwned>(v: Value) -> Result<Query<T>, AppError> {
+pub(crate) fn query<T: serde::de::DeserializeOwned>(v: Value) -> Result<Query<T>, AppError> {
     serde_json::from_value(v).map(Query).map_err(|e| AppError::BadRequest(e.to_string()))
 }
 
@@ -243,7 +280,7 @@ fn page(p: ThreadPage) -> Value {
     json!({"threads": p.threads.iter().map(slim_thread).collect::<Vec<_>>(), "total": p.total, "next_cursor": p.next_cursor})
 }
 
-fn iso(ms: i64) -> String {
+pub(crate) fn iso(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms).map(|t| t.to_rfc3339()).unwrap_or_default()
 }
 
@@ -307,6 +344,18 @@ async fn call(s: &AppState, user: &CurrentUser, name: &str, args: &Value) -> Too
         "search_threads" => {
             let q = query(json!({"q": need(args, "query")?, "inbox": arg(args, "mailbox"), "cursor": arg(args, "cursor")}))?;
             Ok(page(threads::search(st(), user.clone(), q).await?.0))
+        }
+        "find_contacts" => {
+            let q = crate::contacts::ContactQuery {
+                inbox: arg(args, "mailbox").map(str::to_string),
+                q: arg(args, "query").map(str::to_string),
+                suggest: true,
+                limit: Some(20),
+            };
+            let found = crate::contacts::find(&s.db, user, q).await?;
+            Ok(json!({"contacts": found.iter().map(|c| json!({
+                "name": c.name, "email": c.email, "recipient": c.recipient(), "mailbox": c.inbox_slug, "times_written_to": c.use_count,
+            })).collect::<Vec<_>>()}))
         }
         "get_thread" => {
             let read = args.get("mark_read").and_then(Value::as_bool).unwrap_or(false);

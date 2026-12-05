@@ -1,0 +1,35 @@
+# PoPosta host firewall example: from the public interface (eth0) only SMTP
+# (25) and a WireGuard VPN port (51820/udp, e.g. NetBird or plain WireGuard)
+# are open. Everything else (web app and MCP, SSH, Stalwart management) is
+# reached over the VPN only. Adjust the interface name and VPN port.
+# Lives in its own table so Docker and VPN clients never rewrite it.
+#
+# Install:  sudo install -m 644 poposta-firewall.nft /etc/poposta-firewall.nft
+#           sudo install -m 644 poposta-firewall.service /etc/systemd/system/
+#           sudo systemctl daemon-reload && sudo systemctl enable --now poposta-firewall
+# Make sure you can still reach the machine over the VPN (or a console) first.
+table inet poposta
+delete table inet poposta
+
+table inet poposta {
+	chain public_in {
+		ct state established,related accept
+		ct state invalid drop
+		meta l4proto { icmp, ipv6-icmp } accept
+		tcp dport 25 accept
+		udp dport 51820 accept
+		counter drop
+	}
+
+	chain input {
+		type filter hook input priority filter - 5; policy accept;
+		iifname "eth0" jump public_in
+	}
+
+	# Docker-published ports are DNATed and go through FORWARD, not INPUT.
+	chain forward {
+		type filter hook forward priority filter - 5; policy accept;
+		iifname "eth0" ct state established,related accept
+		iifname "eth0" oifname != "eth0" counter drop
+	}
+}
