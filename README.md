@@ -267,6 +267,7 @@ docker compose up -d                       # postgres, stalwart, dex, mailpit
 cp poposta.example.env poposta.env         # then fill in the secrets
 ./run.sh seed                              # mailboxes, labels, invites, sample mail
 ./run.sh                                   # build + serve on :3000
+./run.sh release                           # optimized build for an instance people use
 ```
 
 Open http://poposta.netbird.local:3000 and sign in through Dex as one of the
