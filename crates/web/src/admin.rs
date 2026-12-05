@@ -772,7 +772,7 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
                                                     </A>
                                                 }.into_any()
                                             }
-                                            (Some(p), None) => view! { <span class="person"><span class=format!("avatar av-{}", p.color)>{p.initials.clone()}</span><span><b>{p.name.clone()}</b><small>{p.email.clone()}</small></span></span> }.into_any(),
+                                            (Some(p), None) => view! { <span class="person"><crate::ui::Avatar person=p.clone()/><span><b>{p.name.clone()}</b><small>{p.email.clone()}</small></span></span> }.into_any(),
                                             (None, None) => view! { <span class="person"><span class="avatar">"?"</span><span><b>{m.email.clone()}</b><small>"Invited — joins on first sign-in"</small></span></span> }.into_any(),
                                         }}
                                     </td>
@@ -830,7 +830,7 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
                                         <li role="option" class:active=move || highlight.get() == n
                                             on:mouseenter=move |_| highlight.set(n)
                                             on:mousedown=move |ev| { ev.prevent_default(); pick(email.clone()); }>
-                                            <span class=format!("avatar mini av-{}", u.color)>{u.initials.clone()}</span>
+                                            <crate::ui::Avatar person=u.clone() class="mini"/>
                                             <b>{u.name.clone()}</b>
                                             <small>{u.email.clone()}</small>
                                         </li>
@@ -1212,7 +1212,7 @@ pub fn UserDetail() -> impl IntoView {
                 let delete_user = delete_user.clone();
                 view! {
                     <div class="page-head">
-                        <span class=format!("avatar big-avatar av-{}", u.person.color)>{u.person.initials.clone()}</span>
+                        <crate::ui::Avatar person=u.person.clone() class="big-avatar"/>
                         <div><h1>{u.person.name.clone()}</h1><small>{u.person.email.clone()}</small></div>
                         <span class="muted">{u.last_login.map(|t| format!("Last sign-in {}", util::full_time(t))).unwrap_or_else(|| "Never signed in".into())}</span>
                     </div>

@@ -76,6 +76,9 @@ pub struct Person {
     pub initials: String,
     /// One of the avatar palette names: blue, lilac, peach, green, gold, rose.
     pub color: String,
+    /// Profile picture URL (signed-in users only), when they set one.
+    #[serde(default)]
+    pub avatar: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -974,4 +977,31 @@ pub struct ContactInput {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ContactIds {
     pub ids: Vec<String>,
+}
+
+/// One line of a mailbox's activity feed: mail coming in, mail going out,
+/// and what people and bots did.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ActivityItem {
+    pub at: Millis,
+    /// "received", "sent" or an action such as "thread.archived".
+    pub kind: String,
+    /// Who did it (none for incoming mail).
+    pub actor: Option<Person>,
+    pub actor_is_bot: bool,
+    /// What happened, e.g. "Archived" or "Labeled Invoices".
+    pub text: String,
+    /// The other side: the sender of incoming mail, the recipients of sent mail.
+    pub who: String,
+    pub subject: String,
+    pub preview: String,
+    pub thread_id: Option<String>,
+    /// Sent mail: minutes since the last message that came in on the thread.
+    pub response_minutes: Option<i64>,
+}
+
+/// A cropped profile picture from the browser (a JPEG data URL).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AvatarUpload {
+    pub data_url: String,
 }

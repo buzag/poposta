@@ -5,7 +5,9 @@
 // Release builds of the large view trees need more than the default 128.
 #![recursion_limit = "256"]
 
+mod activity;
 mod admin;
+mod avatar;
 mod api;
 mod compose;
 mod contacts;
@@ -121,6 +123,8 @@ pub fn App() -> impl IntoView {
             </Routes>
             <shell::ComposeModal/>
             <ui::LoadingIndicator/>
+            <ui::NewMailBlink/>
+            {move || ctx.avatar_editor.get().then(|| view! { <avatar::AvatarEditor/> })}
         </Router>
     }
 }

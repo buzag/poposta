@@ -175,7 +175,36 @@ pub fn person(id: Uuid, name: &str, email: &str) -> Person {
         email: email.to_string(),
         initials: poposta_core::display::initials(if name.is_empty() { email } else { name }),
         color: poposta_core::display::avatar_color(email).to_string(),
+        avatar: avatar_url(id),
     }
+}
+
+// Who has a profile picture (and its version, for cache-busting URLs). Kept
+// in memory so building a Person never needs the database.
+fn avatars() -> &'static std::sync::RwLock<std::collections::HashMap<Uuid, i64>> {
+    static A: std::sync::OnceLock<std::sync::RwLock<std::collections::HashMap<Uuid, i64>>> = std::sync::OnceLock::new();
+    A.get_or_init(Default::default)
+}
+
+pub fn avatar_url(id: Uuid) -> Option<String> {
+    avatars().read().ok()?.get(&id).map(|v| format!("/api/v1/users/{id}/avatar?v={v}"))
+}
+
+pub fn set_avatar(id: Uuid, version: Option<i64>) {
+    if let Ok(mut m) = avatars().write() {
+        match version {
+            Some(v) => m.insert(id, v),
+            None => m.remove(&id),
+        };
+    }
+}
+
+pub async fn load_avatars(db: &PgPool) -> ApiResult<()> {
+    let rows: Vec<(Uuid, i64)> = sqlx::query_as("SELECT id, avatar_version FROM users WHERE avatar IS NOT NULL").fetch_all(db).await?;
+    for (id, v) in rows {
+        set_avatar(id, Some(v));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

@@ -391,6 +391,9 @@ pub async fn search(State(s): State<AppState>, user: CurrentUser, Query(p): Quer
         for t in &q.text {
             conds.push(json!({"text": t}));
         }
+        for t in &q.not_text {
+            conds.push(json!({"operator": "NOT", "conditions": [{"text": t}]}));
+        }
         for t in &q.from {
             conds.push(json!({"from": t}));
         }
@@ -716,6 +719,24 @@ fn build_message(inbox: &InboxRow, _account: &str, e: &Value, unread: bool, is_s
 // Attachments (signed URL or member session)
 // ---------------------------------------------------------------------------
 
+/// GET /api/v1/messages/{inbox}/{email}/original — the message as received
+/// (headers and MIME source), shown as plain text in a new tab.
+pub async fn original(State(s): State<AppState>, user: CurrentUser, Path((inbox_ref, email_id)): Path<(String, String)>) -> ApiResult<Response> {
+    let (inbox, _) = access::require(&s.db, &user, &inbox_ref, Role::Viewer).await?;
+    let account = inbox.account()?;
+    let r = s.st.jmap(vec![json!(["Email/get", {"accountId": account, "ids": [email_id], "properties": ["blobId"]}, "0"])]).await?;
+    let blob = jlist(r.get("0")?).into_iter().next().map(|e| sv(&e["blobId"])).filter(|b| !b.is_empty())
+        .ok_or_else(|| AppError::NotFound("Message not found".into()))?;
+    let resp = s.st.download(account, &blob, "original.eml", "message/rfc822").await?;
+    let mut out = Body::from_stream(resp.bytes_stream()).into_response();
+    let h = out.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain; charset=utf-8"));
+    h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("inline; filename=\"original.eml\""));
+    h.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    Ok(out)
+}
+
 #[derive(Deserialize)]
 pub struct AttachmentQuery {
     #[serde(rename = "type")]
@@ -743,7 +764,13 @@ pub async fn attachment(
     let mime = q.mime.unwrap_or_else(|| "application/octet-stream".into());
     let resp = s.st.download(inbox.account()?, &blob, &name, &mime).await?;
     let length = resp.content_length();
-    let inline = !q.download.unwrap_or(false) && (mime.starts_with("image/") || mime == "application/pdf");
+    // What a browser shows by itself opens inline; never HTML or SVG (they
+    // could run script on this origin).
+    let m = mime.to_ascii_lowercase();
+    let viewable = matches!(m.as_str(), "application/pdf" | "text/plain" | "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif" | "image/bmp")
+        || m.starts_with("audio/")
+        || m.starts_with("video/");
+    let inline = !q.download.unwrap_or(false) && viewable;
     let disposition = format!(
         "{}; filename=\"{}\"",
         if inline { "inline" } else { "attachment" },

@@ -9,6 +9,7 @@ mod access;
 mod actions;
 mod admin;
 mod adminkeys;
+mod activity;
 mod contacts;
 mod auth;
 mod bots;
@@ -118,6 +119,9 @@ async fn main() -> anyhow::Result<()> {
 
     // Background work: Postgres LISTEN fan-out, presence expiry, Stalwart sync,
     // held sends, IdP session checks, reconciler and retention.
+    if let Err(e) = access::load_avatars(&state.db).await {
+        tracing::warn!(error = %e, "could not load profile pictures");
+    }
     live::spawn(state.clone());
     mailindex::spawn(state.clone());
     send::spawn_sender(state.clone());
@@ -140,6 +144,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/drafts/{id}", put(send::save_draft).delete(send::delete_draft).get(send::get_draft))
         .route("/drafts/{id}/takeover", post(send::take_over))
         .route("/attachments/{inbox}/{blob}/{name}", get(threads::attachment))
+        .route("/messages/{inbox}/{email}/original", get(threads::original))
         .route("/image-proxy", get(html::image_proxy))
         .route("/inboxes/{inbox}/labels", post(actions::create_label))
         .route("/inboxes/{inbox}/labels/{label}", delete(actions::delete_label).put(actions::update_label))
@@ -147,6 +152,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/inboxes/{inbox}/signature", get(signatures::get))
         .route("/inboxes/{inbox}/signature/mine", put(signatures::put_mine))
         .route("/me/preferences", put(threads::put_preferences))
+        .route("/me/avatar", put(activity::set_avatar).delete(activity::remove_avatar))
+        .route("/users/{id}/avatar", get(activity::avatar))
+        .route("/inboxes/{inbox}/activity", get(activity::feed))
         .route("/contacts", get(contacts::list))
         .route("/contacts/automatic", post(contacts::make_automatic))
         .route("/contacts/{id}", put(contacts::update).delete(contacts::delete))

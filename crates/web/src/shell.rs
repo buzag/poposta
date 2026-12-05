@@ -52,6 +52,9 @@ pub fn MailShell() -> impl IntoView {
         if let Some(a) = util::get_pref("after_archive") {
             ctx.after_archive.set(a);
         }
+        if util::get_pref("activity").as_deref() == Some("1") {
+            ctx.activity_open.set(true);
+        }
     });
 
     let title = move || {
@@ -77,7 +80,7 @@ pub fn MailShell() -> impl IntoView {
 
     view! {
         <Title text=title/>
-        <div class="shell" class:menu-open=move || menu_open.get()>
+        <div class="shell" class:menu-open=move || menu_open.get() class:with-activity=move || ctx.activity_open.get()>
             <Sidebar slug current/>
             <Show when=move || menu_open.get()>
                 <div class="menu-scrim" on:click=move |_| menu_open.set(false)></div>
@@ -87,6 +90,9 @@ pub fn MailShell() -> impl IntoView {
                 <TabBar slug current/>
                 <Outlet/>
             </main>
+            <Show when=move || ctx.activity_open.get()>
+                <crate::activity::ActivityPanel slug current/>
+            </Show>
             // Phones: the rail is hidden behind the menu button, so Compose
             // floats over the mail list instead (hidden in a conversation,
             // which has its own Reply buttons).
@@ -198,14 +204,9 @@ fn LabelLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Into
                     <A href=href attr:class=move || if pathname.get() == href2 { "nav-button active label-link" } else { "nav-button label-link" } attr:style=label_style(label.color)>
                         <i class="label-icon" inner_html=icon("tag")></i>
                         <span class="label-name">{label.name.clone()}</span>
-                        {(label.total > 0).then(|| view! {
-                            <span class="count" class:has-unread={label.unread > 0}
-                                title=format!("{} conversation{}, {} unread", label.total, if label.total == 1 { "" } else { "s" }, label.unread)>
-                                {label.total}
-                            </span>
-                        })}
+
                         <Show when=move || current.get().map(|c| c.role >= Role::User).unwrap_or(false)>
-                            <button class="label-edit" data-tip="Edit or delete label" aria-label="Edit label"
+                            <button class="label-edit" title="Edit or delete label" aria-label="Edit label"
                                 on:click={ let label_id = label_id.clone(); move |ev| {
                                     ev.prevent_default();
                                     ev.stop_propagation();
@@ -214,6 +215,12 @@ fn LabelLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Into
                                 <i inner_html=icon("pen")></i>
                             </button>
                         </Show>
+                        {(label.total > 0).then(|| view! {
+                            <span class="count" class:has-unread={label.unread > 0}
+                                title=format!("{} conversation{}, {} unread", label.total, if label.total == 1 { "" } else { "s" }, label.unread)>
+                                {label.total}
+                            </span>
+                        })}
                     </A>
                 }
             }
@@ -272,6 +279,7 @@ fn TabBar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoView
 
 #[component]
 fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSignal<bool>) -> impl IntoView {
+    let ctx = ctx();
     let navigate = use_navigate();
     let query = use_query_map();
     let pathname = use_location().pathname;
@@ -293,6 +301,22 @@ fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSig
         }
         nav_submit(&format!("/i/{}/search?q={}", slug.get_untracked(), crate::api::enc(text.trim())), Default::default());
     };
+    // The detailed search form fills `q` and bumps `go` to run it.
+    let advanced = RwSignal::new(false);
+    let go = RwSignal::new(0u64);
+    {
+        let navigate = navigate.clone();
+        Effect::new(move |prev: Option<u64>| {
+            let n = go.get();
+            if prev.is_some_and(|p| p != n) {
+                let text = q.get_untracked();
+                if !text.trim().is_empty() {
+                    navigate(&format!("/i/{}/search?q={}", slug.get_untracked(), crate::api::enc(text.trim())), Default::default());
+                }
+            }
+            n
+        });
+    }
     // Phones: search is an icon until tapped; then the box covers the bar.
     let search_open = RwSignal::new(false);
     let close_search = {
@@ -341,12 +365,169 @@ fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSig
                         <i inner_html=icon("close")></i>
                     </button>
                 </Show>
+                <button type="button" class="icon search-advanced" title="Detailed search" aria-label="Detailed search"
+                    aria-expanded=move || advanced.get().to_string() on:click=move |_| advanced.update(|a| *a = !*a)>
+                    <i inner_html=icon("sliders")></i>
+                </button>
             </form>
+            <Show when=move || advanced.get()>
+                <AdvancedSearch current q open=advanced go/>
+            </Show>
             <div class="top-actions">
+                <button class="icon activity-toggle" class:on=move || ctx.activity_open.get() aria-label="Mailbox activity"
+                    title="Activity: what is happening in this mailbox" aria-pressed=move || ctx.activity_open.get().to_string()
+                    on:click=move |_| {
+                        let on = !ctx.activity_open.get_untracked();
+                        ctx.activity_open.set(on);
+                        util::set_pref("activity", if on { "1" } else { "0" });
+                    }>
+                    <i inner_html=icon("activity")></i>
+                </button>
                 <OnlineButton/>
                 <AccountMenu slug menu_open/>
             </div>
         </header>
+    }
+}
+
+/// Detailed search: a form for every search option, filled in from the
+/// current query; searching writes the query text and runs it.
+#[component]
+fn AdvancedSearch(current: Memo<Option<InboxInfo>>, q: RwSignal<String>, open: RwSignal<bool>, go: RwSignal<u64>) -> impl IntoView {
+    use poposta_core::search::{parse, Location};
+    let p = parse(&q.get_untracked());
+    let join = |v: &[String]| v.join(" ");
+    let from = RwSignal::new(join(&p.from));
+    let to = RwSignal::new(join(&p.to));
+    let subject = RwSignal::new(join(&p.subject));
+    let words = RwSignal::new(p.text.iter().map(|t| if t.contains(' ') { format!("\"{t}\"") } else { t.clone() }).collect::<Vec<_>>().join(" "));
+    let without = RwSignal::new(join(&p.not_text));
+    let label = RwSignal::new(p.labels.first().cloned().unwrap_or_default());
+    let place = RwSignal::new(match p.location {
+        Some(Location::Inbox) => "inbox",
+        Some(Location::Sent) => "sent",
+        Some(Location::Drafts) => "drafts",
+        Some(Location::Spam) => "spam",
+        Some(Location::Trash) => "trash",
+        _ => "",
+    }.to_string());
+    let attachment = RwSignal::new(p.has_attachment);
+    let unread = RwSignal::new(p.unread == Some(true));
+    let starred = RwSignal::new(p.starred == Some(true));
+    let after = RwSignal::new(p.after.clone().unwrap_or_default());
+    let before = RwSignal::new(p.before.clone().unwrap_or_default());
+    // op:"value" for each entry (comma or space separated for addresses).
+    let quote = |v: &str| if v.contains(' ') { format!("\"{v}\"") } else { v.to_string() };
+    let build = move || -> String {
+        let mut parts: Vec<String> = Vec::new();
+        for (op, sig) in [("from", from), ("to", to)] {
+            for a in sig.get_untracked().split([',', ';', ' ']).map(str::trim).filter(|a| !a.is_empty()) {
+                parts.push(format!("{op}:{a}"));
+            }
+        }
+        let s = subject.get_untracked();
+        if !s.trim().is_empty() {
+            parts.push(format!("subject:{}", quote(s.trim())));
+        }
+        let w = words.get_untracked();
+        if !w.trim().is_empty() {
+            parts.push(w.trim().to_string());
+        }
+        for x in without.get_untracked().split_whitespace() {
+            parts.push(format!("-{}", x.trim_start_matches('-')));
+        }
+        let l = label.get_untracked();
+        if !l.is_empty() {
+            parts.push(format!("label:{}", quote(&l)));
+        }
+        let pl = place.get_untracked();
+        if !pl.is_empty() {
+            parts.push(format!("in:{pl}"));
+        }
+        if attachment.get_untracked() {
+            parts.push("has:attachment".into());
+        }
+        if unread.get_untracked() {
+            parts.push("is:unread".into());
+        }
+        if starred.get_untracked() {
+            parts.push("is:starred".into());
+        }
+        if !after.get_untracked().is_empty() {
+            parts.push(format!("after:{}", after.get_untracked()));
+        }
+        if !before.get_untracked().is_empty() {
+            parts.push(format!("before:{}", before.get_untracked()));
+        }
+        parts.join(" ")
+    };
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let text = build();
+        if text.trim().is_empty() {
+            return;
+        }
+        q.set(text);
+        open.set(false);
+        go.update(|n| *n += 1);
+    };
+    let reset = move |_| {
+        for s in [from, to, subject, words, without, label, place, after, before] {
+            s.set(String::new());
+        }
+        attachment.set(false);
+        unread.set(false);
+        starred.set(false);
+    };
+    let field = move |label_text: &'static str, sig: RwSignal<String>, ph: &'static str| view! {
+        <label><span>{label_text}</span><input type="text" placeholder=ph prop:value=move || sig.get() on:input=move |ev| sig.set(event_target_value(&ev))/></label>
+    };
+    let labels = move || current.get().map(|c| c.labels).unwrap_or_default();
+    view! {
+        <div class="menu-backdrop" on:click=move |_| open.set(false)></div>
+        <form class="advanced-search" role="search" aria-label="Detailed search" on:submit=submit
+            on:keydown=move |ev| if ev.key() == "Escape" { open.set(false) }>
+            <div class="adv-grid">
+                {field("From", from, "name or address")}
+                {field("To", to, "name or address")}
+                {field("Subject", subject, "words in the subject")}
+                {field("Has the words", words, "anywhere in the mail")}
+                {field("Doesn't have", without, "words to leave out")}
+                <label><span>"Label"</span>
+                    <select on:change=move |ev| label.set(event_target_value(&ev))>
+                        <option value="" selected=move || label.get().is_empty()>"Any"</option>
+                        {move || labels().into_iter().map(|l| {
+                            let (n, n2, n3) = (l.name.clone(), l.name.clone(), l.name.clone());
+                            view! { <option value=n selected=move || label.get().eq_ignore_ascii_case(&n2)>{n3}</option> }
+                        }).collect_view()}
+                    </select>
+                </label>
+                <label><span>"Search in"</span>
+                    <select on:change=move |ev| place.set(event_target_value(&ev))>
+                        {[("", "Everywhere but Spam and Trash"), ("inbox", "Inbox"), ("sent", "Sent"), ("drafts", "Drafts"), ("spam", "Spam"), ("trash", "Trash")].into_iter().map(|(v, l)| view! {
+                            <option value=v selected=move || place.get() == v>{l}</option>
+                        }).collect_view()}
+                    </select>
+                </label>
+                <label><span>"Date"</span>
+                    <span class="adv-dates">
+                        <input type="date" aria-label="After" prop:value=move || after.get() on:input=move |ev| after.set(event_target_value(&ev))/>
+                        <small>"to"</small>
+                        <input type="date" aria-label="Before" prop:value=move || before.get() on:input=move |ev| before.set(event_target_value(&ev))/>
+                    </span>
+                </label>
+            </div>
+            <div class="adv-checks">
+                <label><input type="checkbox" prop:checked=move || attachment.get() on:change=move |ev| attachment.set(event_target_checked(&ev))/>"Has attachment"</label>
+                <label><input type="checkbox" prop:checked=move || unread.get() on:change=move |ev| unread.set(event_target_checked(&ev))/>"Unread"</label>
+                <label><input type="checkbox" prop:checked=move || starred.get() on:change=move |ev| starred.set(event_target_checked(&ev))/>"Starred"</label>
+            </div>
+            <div class="adv-actions">
+                <button type="button" class="icon-text" on:click=reset>"Clear"</button>
+                <button type="button" class="icon-text" on:click=move |_| open.set(false)>"Cancel"</button>
+                <button type="submit" class="primary"><i inner_html=icon("search")></i>"Search"</button>
+            </div>
+        </form>
     }
 }
 
@@ -389,7 +570,7 @@ fn OnlineButton() -> impl IntoView {
                 on:click=move |_| open.update(|o| *o = !*o)>
                 <span class="stack">
                     {move || ctx.online_people.get().into_iter().take(4).map(|p| view! {
-                        <span class=format!("avatar av-{}", p.color)>{p.initials.clone()}</span>
+                        <crate::ui::Avatar person=p.clone()/>
                     }).collect_view()}
                 </span>
                 <span class="presence" class:offline=move || !ctx.online.get()></span>
@@ -411,7 +592,7 @@ fn OnlineButton() -> impl IntoView {
                                 let what = doing(&p.id);
                                 view! {
                                     <div class="menu-user online-person">
-                                        <span class=format!("avatar av-{}", p.color)>{p.initials.clone()}<span class="presence"></span></span>
+                                        <span class="avatar-wrap"><crate::ui::Avatar person=p.clone()/><span class="presence"></span></span>
                                         <span class="menu-copy"><b>{p.name.clone()}</b><small>{what}</small></span>
                                     </div>
                                 }
@@ -553,7 +734,7 @@ fn AccountMenu(slug: Memo<String>, menu_open: RwSignal<bool>) -> impl IntoView {
             // Phones: opening this closes the slide-in menu, so it shows on top.
             <button class="account-button" aria-haspopup="menu" aria-expanded=move || open.get().to_string()
                 on:click=move |_| { menu_open.set(false); open.update(|o| *o = !*o) } title="Account and settings">
-                {move || ctx.me.get().map(|m| view! { <span class=format!("avatar av-{}", m.user.color)>{m.user.initials.clone()}</span> })}
+                {move || ctx.me.get().map(|m| view! { <crate::ui::Avatar person=m.user.clone()/> })}
                 <span class="account-copy">
                     <b>{move || ctx.me.with(|m| m.as_ref().map(|m| m.user.name.clone()).unwrap_or_default())}</b>
                     <small>{move || ctx.me.with(|m| m.as_ref().map(|m| m.user.email.clone()).unwrap_or_default())}</small>
@@ -565,7 +746,11 @@ fn AccountMenu(slug: Memo<String>, menu_open: RwSignal<bool>) -> impl IntoView {
                 <div class="account-menu" role="menu" on:keydown=move |ev| if ev.key() == "Escape" { open.set(false) }>
                     {move || ctx.me.get().map(|m| view! {
                         <div class="menu-user">
-                            <span class=format!("avatar av-{}", m.user.color)>{m.user.initials.clone()}</span>
+                            <button class="avatar-edit" title="Change your picture (shown only inside PoPosta)" aria-label="Change your picture"
+                                on:click=move |_| { open.set(false); ctx.avatar_editor.set(true); }>
+                                <crate::ui::Avatar person=m.user.clone() class="big"/>
+                                <span class="avatar-pen"><i inner_html=icon("pen")></i></span>
+                            </button>
                             <span class="menu-copy"><b>{m.user.name.clone()}</b><small>{m.user.email.clone()}</small></span>
                         </div>
                     })}

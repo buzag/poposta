@@ -316,9 +316,50 @@ pub fn MailboxPage() -> impl IntoView {
         ctx.inbox(inbox_id).and_then(|i| i.labels.into_iter().find(|l| l.id == label))
     };
 
+    // Reading pane: the list's width, dragged by the splitter (280px to 70%).
+    let list_w = RwSignal::new(None::<f64>);
+    let dragging = RwSignal::new(false);
+    Effect::new(move |_| {
+        if let Some(w) = util::get_pref("list_w").and_then(|v| v.parse::<f64>().ok()) {
+            list_w.set(Some(w));
+        }
+    });
+    let drag_to = move |x: f64| {
+        #[cfg(feature = "hydrate")]
+        {
+            let split = web_sys::window().and_then(|w| w.document()).and_then(|d| d.query_selector(".split.pane").ok().flatten());
+            if let Some(el) = split {
+                let r = el.get_bounding_client_rect();
+                let w = (x - r.left()).clamp(280.0, (r.width() * 0.7).max(280.0));
+                list_w.set(Some(w.round()));
+            }
+        }
+        #[cfg(not(feature = "hydrate"))]
+        let _ = x;
+    };
+    let mv = window_event_listener(leptos::ev::mousemove, move |ev| {
+        if dragging.get_untracked() {
+            ev.prevent_default();
+            drag_to(ev.client_x() as f64);
+        }
+    });
+    let up = window_event_listener(leptos::ev::mouseup, move |_| {
+        if dragging.get_untracked() {
+            dragging.set(false);
+            if let Some(w) = list_w.get_untracked() {
+                util::set_pref("list_w", &w.to_string());
+            }
+        }
+    });
+    on_cleanup(move || {
+        mv.remove();
+        up.remove();
+    });
+    let split_style = move || list_w.get().map(|w| format!("--list-w: {w}px")).unwrap_or_default();
+
     let open_row = open.clone();
     view! {
-        <div class="split" class:pane=pane class:has-open=pane_open>
+        <div class="split" class:pane=pane class:has-open=pane_open class:dragging=move || dragging.get() style=split_style>
         <section id="mailbox" aria-label=heading>
             <div class="mail-controls" class:has-selection=move || !selected.with(|s| s.is_empty())>
                 <div class="toolbar">
@@ -465,13 +506,21 @@ pub fn MailboxPage() -> impl IntoView {
                                 </div>
                                 <div class="summary">
                                     {move || replying().map(|r| view! { <span class="replying">{r}" · "</span> })}
+                                    {(!labels.is_empty()).then(|| {
+                                        let more = labels.len().saturating_sub(3);
+                                        view! {
+                                            <span class="row-tags">
+                                                {labels.iter().take(3).map(|l| view! { <span class="tag" style=label_style(l.color)>{l.name.clone()}</span> }).collect_view()}
+                                                {(more > 0).then(|| view! { <span class="tag more">{format!("+{more}")}</span> })}
+                                            </span>
+                                        }
+                                    })}
                                     <strong>{t.subject.clone()}</strong>
                                     <span class="snippet">{format!(" · {}", t.snippet)}</span>
                                 </div>
                                 <div class="tag-wrap">
-                                    {labels.into_iter().take(2).map(|l| view! { <span class="tag" style=label_style(l.color)>{l.name}</span> }).collect_view()}
                                     {t.has_attachment.then(|| view! { <i class="clip" inner_html=icon("clip")></i> })}
-                                    {t.assignee.clone().map(|a| view! { <span class=format!("avatar mini av-{}", a.color) title=format!("Assigned to {}", a.name)>{a.initials}</span> })}
+                                    {t.assignee.clone().map(|a| { let t = format!("Assigned to {}", a.name); view! { <crate::ui::Avatar person=a class="mini" title=t/> } })}
                                 </div>
                                 <time>{util::list_time(t.latest_at)}</time>
                             </article>
@@ -481,6 +530,9 @@ pub fn MailboxPage() -> impl IntoView {
             </div>
         </section>
         <Show when=pane>
+            <div class="splitter" role="separator" aria-orientation="vertical" aria-label="Resize the list" title="Drag to resize; double-click to reset"
+                on:mousedown=move |ev| { ev.prevent_default(); dragging.set(true); }
+                on:dblclick=move |_| { list_w.set(None); util::set_pref("list_w", ""); }></div>
             <div id="reading-pane" class="reading-pane">
                 <Show when=move || open_param.get().is_some()
                     fallback=|| view! { <div class="empty pane-empty"><i inner_html=icon("mail")></i><p>"Select a conversation to read it here."</p></div> }>

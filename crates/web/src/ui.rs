@@ -126,3 +126,122 @@ pub fn LoadingIndicator() -> impl IntoView {
         </Show>
     }
 }
+
+/// New mail while this tab is in the background: the tab title alternates
+/// with "✉ 2 new messages" until you come back. Nothing else (no sound, no
+/// pop-ups).
+#[component]
+pub fn NewMailBlink() -> impl IntoView {
+    let ctx = crate::state::ctx();
+    let unread = Memo::new(move |_| ctx.me.with(|m| m.as_ref().map(|m| m.inboxes.iter().map(|i| i.counts.inbox_unread).sum::<i64>())));
+    Effect::new(move |prev: Option<Option<i64>>| {
+        let now = unread.get();
+        if let (Some(Some(p)), Some(n)) = (prev, now) {
+            if n > p {
+                blink::start(n - p);
+            }
+        }
+        now
+    });
+    #[cfg(feature = "hydrate")]
+    blink::stop_on_return();
+}
+
+#[cfg(feature = "hydrate")]
+mod blink {
+    use std::cell::RefCell;
+    use wasm_bindgen::prelude::*;
+
+    struct State {
+        new: i64,
+        saved: String,
+        _timer: gloo_timers::callback::Interval,
+    }
+    thread_local! {
+        static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+        static HOOKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn doc() -> Option<web_sys::Document> {
+        web_sys::window()?.document()
+    }
+    fn text(n: i64) -> String {
+        format!("✉ {n} new message{}", if n == 1 { "" } else { "s" })
+    }
+
+    pub fn start(added: i64) {
+        let Some(d) = doc() else { return };
+        if !d.hidden() {
+            return;
+        }
+        STATE.with(|s| {
+            let mut s = s.borrow_mut();
+            if let Some(st) = s.as_mut() {
+                st.new += added;
+                return;
+            }
+            let timer = gloo_timers::callback::Interval::new(1500, || {
+                let Some(d) = doc() else { return };
+                STATE.with(|s| {
+                    if let Some(st) = s.borrow_mut().as_mut() {
+                        let cur = d.title();
+                        let blink = text(st.new);
+                        if cur == blink {
+                            d.set_title(&st.saved);
+                        } else {
+                            // The app may have changed the title meanwhile.
+                            st.saved = cur;
+                            d.set_title(&blink);
+                        }
+                    }
+                });
+            });
+            *s = Some(State { new: added, saved: d.title(), _timer: timer });
+        });
+    }
+
+    fn stop() {
+        STATE.with(|s| {
+            if let Some(st) = s.borrow_mut().take() {
+                if let Some(d) = doc() {
+                    if d.title().starts_with('✉') {
+                        d.set_title(&st.saved);
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn stop_on_return() {
+        if HOOKED.with(|h| h.replace(true)) {
+            return;
+        }
+        let Some(w) = web_sys::window() else { return };
+        let cb = Closure::<dyn FnMut()>::new(move || {
+            if doc().map(|d| !d.hidden()).unwrap_or(true) {
+                stop();
+            }
+        });
+        let _ = w.add_event_listener_with_callback("focus", cb.as_ref().unchecked_ref());
+        if let Some(d) = doc() {
+            let _ = d.add_event_listener_with_callback("visibilitychange", cb.as_ref().unchecked_ref());
+        }
+        cb.forget();
+    }
+}
+
+#[cfg(not(feature = "hydrate"))]
+mod blink {
+    pub fn start(_: i64) {}
+}
+
+/// A person's round avatar: their profile picture if they set one, else
+/// initials on their colour. `class` adds classes ("mini", "typing", …).
+#[component]
+pub fn Avatar(person: poposta_api_types::Person, #[prop(optional, into)] class: String, #[prop(optional, into)] title: Option<String>) -> impl IntoView {
+    let title = title.unwrap_or_else(|| person.name.clone());
+    match person.avatar.clone() {
+        Some(src) => view! { <img class=format!("avatar photo {class}") src=src alt="" title=title/> }.into_any(),
+        None => view! { <span class=format!("avatar av-{} {class}", person.color) title=title>{person.initials.clone()}</span> }.into_any(),
+    }
+}

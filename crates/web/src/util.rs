@@ -68,6 +68,10 @@ pub fn icon(name: &str) -> String {
         "indent" => r#"<path d="M10 6h10M10 12h10M10 18h10M4 9l3 3-3 3"/>"#,
         "outdent" => r#"<path d="M10 6h10M10 12h10M10 18h10M7 9l-3 3 3 3"/>"#,
         "eye" => r#"<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>"#,
+        "dots" => r#"<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>"#,
+        "activity" => r#"<path d="M3 12h4l3-8 4 16 3-8h4"/>"#,
+        "sliders" => r#"<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>"#,
+        "camera" => r#"<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>"#,
         _ => r#"<circle cx="12" cy="12" r="2"/>"#,
     };
     format!(
@@ -391,4 +395,24 @@ pub fn get_pref(key: &str) -> Option<String> {
 /// Plain text (signature templates) to simple HTML.
 pub fn text_html(text: &str) -> String {
     poposta_core::display::escape_html(text).replace('\n', "<br>")
+}
+
+/// This site's origin, e.g. "https://mail.example.com" (for shareable links).
+pub fn origin() -> String {
+    #[cfg(feature = "hydrate")]
+    {
+        if let Some(o) = web_sys::window().and_then(|w| w.location().origin().ok()) {
+            return o;
+        }
+    }
+    String::new()
+}
+
+/// Attachment types a browser shows by itself (opened in a new tab).
+/// Must match what the server serves inline.
+pub fn viewable_inline(mime: &str) -> bool {
+    let m = mime.to_ascii_lowercase();
+    matches!(m.as_str(), "application/pdf" | "text/plain" | "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif" | "image/bmp")
+        || m.starts_with("audio/")
+        || m.starts_with("video/")
 }

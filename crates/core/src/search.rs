@@ -5,6 +5,8 @@
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SearchQuery {
     pub text: Vec<String>,
+    /// Words that must not appear ("-word").
+    pub not_text: Vec<String>,
     pub from: Vec<String>,
     pub to: Vec<String>,
     pub subject: Vec<String>,
@@ -69,6 +71,10 @@ fn date(v: &str) -> Option<String> {
 pub fn parse(q: &str) -> SearchQuery {
     let mut s = SearchQuery::default();
     for tok in tokens(q) {
+        if let Some(word) = tok.strip_prefix('-').filter(|w| !w.is_empty() && !w.contains(':')) {
+            s.not_text.push(word.to_string());
+            continue;
+        }
         let Some((op, val)) = tok.split_once(':') else {
             s.text.push(tok);
             continue;
@@ -135,5 +141,12 @@ mod tests {
         assert_eq!(q.text, vec!["foo:bar", "hello"]);
         assert_eq!(q.labels, vec!["invoices"]);
         assert!(parse("  ").is_empty());
+    }
+
+    #[test]
+    fn excluded_words() {
+        let q = parse("invoice -draft -\"old offer\"");
+        assert_eq!(q.text, vec!["invoice"]);
+        assert_eq!(q.not_text, vec!["draft", "old offer"]);
     }
 }

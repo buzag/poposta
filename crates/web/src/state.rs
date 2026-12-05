@@ -119,6 +119,10 @@ pub struct Ctx {
     pub new_contact: RwSignal<u64>,
     /// Others signed in with the app open (who share a mailbox with me).
     pub online_people: RwSignal<Vec<Person>>,
+    /// The profile-picture editor is open.
+    pub avatar_editor: RwSignal<bool>,
+    /// The mailbox activity log is shown (remembered as pref "activity").
+    pub activity_open: RwSignal<bool>,
     pub command: RwSignal<(u64, Option<Cmd>)>,
     pub taken_over: RwSignal<Option<(String, Person)>>,
     pub dialog: RwSignal<Option<Dialog>>,
@@ -151,6 +155,8 @@ impl Ctx {
             loading: RwSignal::new(0),
             new_contact: RwSignal::new(0),
             online_people: RwSignal::new(vec![]),
+            avatar_editor: RwSignal::new(false),
+            activity_open: RwSignal::new(false),
             toast_seq: RwSignal::new(0),
             compose: RwSignal::new(None),
             command: RwSignal::new((0, None)),

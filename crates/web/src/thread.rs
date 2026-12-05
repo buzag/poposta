@@ -414,10 +414,6 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
                         move |_| { act(ThreadAction::Unread); gb(); }
                     }><i inner_html=icon("mail")></i><span>"Mark unread"</span></button>
                     <Show when=move || { role() >= Role::User }>
-                        <button class="icon star" class:on=move || detail.with(|d| d.as_ref().map(|d| d.starred).unwrap_or(false)) data-tip="Star (s)" aria-label="Star"
-                            on:click=move |_| if let Some(d) = detail.get_untracked() { act(if d.starred { ThreadAction::Unstar } else { ThreadAction::Star }) }>
-                            <i inner_html=icon("star")></i>
-                        </button>
                         <label class="thread-label">
                             <i inner_html=icon("assign")></i>
                             <select aria-label="Assign" on:change=move |ev| {
@@ -437,6 +433,11 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
                     </Show>
                 </div>
                 <div>
+                    <button class="icon" data-tip="Copy link to share" aria-label="Copy link to this conversation" on:click=move |_| {
+                        let url = format!("{}/i/{}/t/{}", util::origin(), inbox_slug.get_untracked(), thread_id.get_untracked());
+                        crate::ui::copy_text(&url);
+                        ctx.toast("Link copied — colleagues with access to this mailbox can open it", None);
+                    }><i inner_html=icon("link")></i></button>
                     <span class="thread-position">{move || match position() { (Some(i), n) => format!("{} of {n}", i + 1), _ => String::new() }}</span>
                     <button class="icon" aria-label="Previous conversation (k)" data-tip="Newer conversation (k)" prop:disabled=move || !matches!(position(), (Some(i), _) if i > 0)
                         on:click=move |_| step_prev(-1)><i inner_html=icon("left")></i></button>
@@ -461,6 +462,13 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
                 view! {
                     <div class="thread-content">
                         <div class="thread-heading">
+                            <Show when=move || { role() >= Role::User }>
+                                <button class="icon star heading-star" class:on=move || detail.with(|d| d.as_ref().map(|d| d.starred).unwrap_or(false))
+                                    data-tip="Star (s)" aria-label="Star this conversation"
+                                    on:click=move |_| if let Some(d) = detail.get_untracked() { act(if d.starred { ThreadAction::Unstar } else { ThreadAction::Star }) }>
+                                    <i inner_html=icon("star")></i>
+                                </button>
+                            </Show>
                             <h1 id="thread-subject" tabindex="-1">{poposta_core::display::base_subject(&d.subject)}</h1>
                             {labels.into_iter().map(|l| {
                                 let id = l.id.clone();
@@ -471,17 +479,15 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
                                 }
                             }).collect_view()}
                             {removable.then(|| view! { <LabelPicker inbox_id=d.inbox_id.clone() thread_id=d.thread_id.clone() have=d.labels.clone() open=labels_open/> })}
-                            {assignee.map(|a| view! { <span class="assignee"><span class=format!("avatar mini av-{}", a.color)>{a.initials.clone()}</span>{format!("Assigned to {}", a.name)}</span> })}
+                            {assignee.map(|a| view! { <span class="assignee"><crate::ui::Avatar person=a.clone() class="mini"/>{format!("Assigned to {}", a.name)}</span> })}
                         </div>
                         <div class="live-row">
                             {move || {
                                 let p = presence();
                                 (!p.is_empty()).then(|| view! {
                                     <span class="stack">{p.iter().map(|e| view! {
-                                        <span class=format!("avatar av-{}", e.person.color) class:typing=e.activity == Activity::Typing
-                                            title=format!("{} is {}", e.person.name, match e.activity { Activity::Viewing => "viewing", Activity::Replying => "replying", Activity::Typing => "typing" })>
-                                            {e.person.initials.clone()}
-                                        </span>
+                                        <crate::ui::Avatar person=e.person.clone() class=if e.activity == Activity::Typing { "typing" } else { "" }
+                                            title=format!("{} is {}", e.person.name, match e.activity { Activity::Viewing => "viewing", Activity::Replying => "replying", Activity::Typing => "typing" })/>
                                     }).collect_view()}</span>
                                     <span class="live-text">
                                         {util::presence_text(&p).unwrap_or_else(|| format!("{} viewing", p.iter().map(|e| e.person.name.split_whitespace().next().unwrap_or("").to_string()).collect::<Vec<_>>().join(", ")))}
@@ -507,6 +513,8 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
                             let cc_line: Vec<String> = m.cc.iter().map(|a| a.email.clone()).collect();
                             let initials = poposta_core::display::initials(&m.from.display());
                             let color = poposta_core::display::avatar_color(&m.from.email);
+                            let original = format!("/api/v1/messages/{}/{}/original", api::enc(&d.inbox_slug), api::enc(&m.id));
+                            let menu_open = RwSignal::new(false);
                             view! {
                                 <details class="thread-item" open=open on:toggle=move |ev| fit_frames_in(&ev)>
                                     <summary>
@@ -528,6 +536,20 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
                                                     on:click=move |ev| { ev.prevent_default(); ev.stop_propagation(); forward_msg(Some(i)) }>
                                                     <i inner_html=icon("forward")></i></button>
                                             </Show>
+                                            <span class="msg-menu-wrap">
+                                                <button class="icon" data-tip="More" aria-label="More actions for this message" aria-haspopup="menu"
+                                                    on:click=move |ev| { ev.prevent_default(); ev.stop_propagation(); menu_open.update(|o| *o = !*o) }>
+                                                    <i inner_html=icon("dots")></i></button>
+                                                <Show when=move || menu_open.get()>
+                                                    <div class="menu-backdrop" on:click=move |ev| { ev.prevent_default(); ev.stop_propagation(); menu_open.set(false) }></div>
+                                                    <div class="account-menu msg-menu" role="menu">
+                                                        <a class="menu-item" href=original.clone() target="_blank" rel="external noopener"
+                                                            on:click=move |ev| { ev.stop_propagation(); menu_open.set(false) }>
+                                                            <i inner_html=icon("file")></i>"Show original"<small>"opens in a new tab"</small>
+                                                        </a>
+                                                    </div>
+                                                </Show>
+                                            </span>
                                         </span>
                                         <i class="msg-chev" inner_html=icon("chevron")></i>
                                     </summary>
@@ -541,15 +563,23 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
                                             <div class="attachments">
                                                 {m.attachments.iter().map(|a| {
                                                     let dl = format!("{}&download=true", a.url);
+                                                    let ext = a.name.rsplit_once('.').map(|(_, e)| format!(".{}", e.to_lowercase())).filter(|e| e.len() <= 8).unwrap_or_default();
+                                                    // Files the browser can show open in a new tab; others download.
+                                                    let viewable = util::viewable_inline(&a.mime_type);
+                                                    let open_href = if viewable { a.url.clone() } else { dl.clone() };
                                                     view! {
-                                                        <a class="attachment" href=dl rel="external" download=a.name.clone()>
-                                                            {if a.is_image {
-                                                                view! { <img src=a.url.clone() alt=a.name.clone() loading="lazy"/> }.into_any()
-                                                            } else {
-                                                                view! { <i inner_html=icon("file")></i> }.into_any()
-                                                            }}
-                                                            <span><b>{a.name.clone()}</b><small>{util::human_size(a.size)}</small></span>
-                                                        </a>
+                                                        <div class="attachment">
+                                                            <a class="attachment-open" href=open_href rel="external noopener" target=viewable.then_some("_blank")
+                                                                download=(!viewable).then(|| a.name.clone()) title=if viewable { "Open in a new tab" } else { "Download" }>
+                                                                {if a.is_image {
+                                                                    view! { <img src=a.url.clone() alt=a.name.clone() loading="lazy"/> }.into_any()
+                                                                } else {
+                                                                    view! { <i inner_html=icon("file")></i> }.into_any()
+                                                                }}
+                                                                <span><b>{a.name.clone()}</b><small>{util::human_size(a.size)}{(!ext.is_empty()).then(|| format!(" · {ext}"))}</small></span>
+                                                            </a>
+                                                            <a class="attachment-dl" href=dl rel="external" download=a.name.clone()>"Download"</a>
+                                                        </div>
                                                     }
                                                 }).collect_view()}
                                             </div>
@@ -566,7 +596,7 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
                             view! {
                                 <div class="draft-preview">
                                     <div class="draft-head">
-                                        <span class=format!("avatar mini av-{}", dr.editor.color)>{dr.editor.initials.clone()}</span>
+                                        <crate::ui::Avatar person=dr.editor.clone() class="mini"/>
                                         <b>{format!("{} is drafting a reply", dr.editor.name)}</b>
                                         <small>{format!("updated {}", util::list_time(dr.updated_at))}</small>
                                         {can_take.then(|| view! {
