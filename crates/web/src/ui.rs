@@ -95,3 +95,34 @@ pub fn copy_text(text: &str) {
     #[cfg(not(feature = "hydrate"))]
     let _ = text;
 }
+
+/// A bar across the top and a "Loading…" note while data takes a moment
+/// (after a short delay, so quick loads don't flicker). After a few
+/// seconds it says the connection is slow.
+#[component]
+pub fn LoadingIndicator() -> impl IntoView {
+    let ctx = crate::state::ctx();
+    let busy = Memo::new(move |_| ctx.loading.get() > 0);
+    let shown = RwSignal::new(0u8); // 0 hidden, 1 loading, 2 slow
+    let seq = StoredValue::new(0u64);
+    Effect::new(move |_| {
+        let b = busy.get();
+        let g = seq.get_value() + 1;
+        seq.set_value(g);
+        if !b {
+            shown.set(0);
+            return;
+        }
+        crate::util::after(350, move || if seq.get_value() == g { shown.set(1) });
+        crate::util::after(5000, move || if seq.get_value() == g { shown.set(2) });
+    });
+    view! {
+        <div class="loading-bar" class:on=move || { shown.get() > 0 } aria-hidden="true"></div>
+        <Show when=move || { shown.get() > 0 }>
+            <div class="loading-pill" role="status" aria-live="polite">
+                <span class="spinner"></span>
+                {move || if shown.get() == 2 { "Still loading — the connection is slow…" } else { "Loading…" }}
+            </div>
+        </Show>
+    }
+}

@@ -446,7 +446,7 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
             </div>
 
             {move || error.get().map(|e| view! { <div class="empty">{e}</div> })}
-            {move || detail.with(|d| d.is_none() && error.with(|e| e.is_none())).then(|| view! { <div class="empty">"Loading conversation…"</div> })}
+            {move || detail.with(|d| d.is_none() && error.with(|e| e.is_none())).then(|| view! { <div class="loading-state"><span class="spinner"></span>"Loading conversation…"</div> })}
 
             {move || detail.get().map(|d| {
                 let labels = labels_of(&d);

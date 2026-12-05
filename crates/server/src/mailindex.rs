@@ -352,6 +352,15 @@ async fn upsert(state: &AppState, inbox: Uuid, boxes: &Boxes, e: &Value) -> ApiR
             tracing::warn!(%err, "address book update failed");
         }
     }
+    // Newly received mail (a reply, typically): fill in or refresh the
+    // sender's name in the address book.
+    if inserted && !is_sent && !is_draft && !has(&boxes.junk) {
+        let email = from["email"].as_str().unwrap_or("").to_lowercase();
+        let name = from["name"].as_str().unwrap_or("");
+        if let Err(err) = crate::contacts::record_received(&state.db, inbox, &email, name).await {
+            tracing::warn!(%err, "address book update failed");
+        }
+    }
     Ok(())
 }
 

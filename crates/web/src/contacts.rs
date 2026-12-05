@@ -48,6 +48,17 @@ pub fn AddressBook() -> impl IntoView {
     };
     let can_edit = move |inbox_id: &str| ctx.inbox(inbox_id).map(|i| i.role >= Role::Drafter).unwrap_or(false);
 
+    // The New contact form opens from the main button (sidebar, tab bar or
+    // the round button on phones).
+    let adding = RwSignal::new(false);
+    Effect::new(move |prev: Option<u64>| {
+        let n = ctx.new_contact.get();
+        if prev.is_some_and(|p| p != n) {
+            adding.set(true);
+            crate::util::after(30, || crate::util::focus("new-contact-email"));
+        }
+        n
+    });
     let new_email = RwSignal::new(String::new());
     let new_name = RwSignal::new(String::new());
     let new_inbox = RwSignal::new(String::new());
@@ -66,6 +77,7 @@ pub fn AddressBook() -> impl IntoView {
                     ctx.toast(format!("{} added", c.email), None);
                     new_email.set(String::new());
                     new_name.set(String::new());
+                    adding.set(false);
                     reload.update(|r| *r += 1);
                 }
                 Err(e) => ctx.error(&e),
@@ -134,23 +146,25 @@ pub fn AddressBook() -> impl IntoView {
                 </div>
             </div>
             <div class="book-body">
-                <p class="hint">"Each mailbox has its own address book, shared by everyone in it. People you write to are added automatically, and suggested as you type in To, Cc and Bcc."</p>
-                <Show when=move || !writable().is_empty() && (all() || ctx.inbox(&slug.get()).map(|i| i.role >= Role::Drafter).unwrap_or(false))>
-                    <form class="inline-form book-add" on:submit=add>
-                        <input type="email" required=true placeholder="email@address" prop:value=move || new_email.get() on:input=move |ev| new_email.set(event_target_value(&ev))/>
+                <p class="hint">"People you write to are added automatically, and their names are filled in when they reply. They are suggested as you type in To, Cc and Bcc."</p>
+                <Show when=move || adding.get() && !writable().is_empty() && (all() || ctx.inbox(&slug.get()).map(|i| i.role >= Role::Drafter).unwrap_or(false))>
+                    <form class="book-add card" on:submit=add on:keydown=move |ev| if ev.key() == "Escape" { adding.set(false) }>
+                        <b>"New contact"</b>
+                        <input id="new-contact-email" type="email" required=true placeholder="email@address" prop:value=move || new_email.get() on:input=move |ev| new_email.set(event_target_value(&ev))/>
                         <input placeholder="Name (optional)" prop:value=move || new_name.get() on:input=move |ev| new_name.set(event_target_value(&ev))/>
                         <Show when=all>
                             <select aria-label="Mailbox" on:change=move |ev| new_inbox.set(event_target_value(&ev))>
                                 {move || writable().into_iter().map(|i| view! { <option value=i.id.clone()>{i.display_name.clone()}</option> }).collect_view()}
                             </select>
                         </Show>
-                        <button class="icon-text" type="submit"><i inner_html=icon("plus")></i>"Add contact"</button>
+                        <button class="primary" type="submit">"Add"</button>
+                        <button type="button" class="icon-text" on:click=move |_| adding.set(false)>"Cancel"</button>
                     </form>
                 </Show>
                 {move || match contacts.get() {
-                    None => view! { <div class="empty">"Loading…"</div> }.into_any(),
+                    None => view! { <div class="loading-state"><span class="spinner"></span>"Loading contacts…"</div> }.into_any(),
                     Some(list) if list.is_empty() => view! {
-                        <div class="empty">{if q.with(|q| q.trim().is_empty()) { "No contacts yet. Send mail, or add someone above." } else { "Nobody matches your search." }}</div>
+                        <div class="empty">{if q.with(|q| q.trim().is_empty()) { "No contacts yet. Send mail, or use New contact." } else { "Nobody matches your search." }}</div>
                     }.into_any(),
                     Some(list) => {
                         let show_all = all();

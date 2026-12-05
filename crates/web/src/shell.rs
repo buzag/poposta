@@ -103,7 +103,14 @@ pub fn MailShell() -> impl IntoView {
 #[component]
 fn ComposeButton(current: Memo<Option<InboxInfo>>, #[prop(optional)] compact: bool, #[prop(optional)] fab: bool) -> impl IntoView {
     let ctx = ctx();
+    // In the address book the main button adds a contact instead.
+    let pathname = use_location().pathname;
+    let on_contacts = move || pathname.get().ends_with("/contacts");
     let compose = move |_| {
+        if on_contacts() {
+            ctx.new_contact.update(|n| *n += 1);
+            return;
+        }
         let me = ctx.me.get_untracked();
         let Some(me) = me else { return };
         let options = crate::sendable(&me);
@@ -118,7 +125,11 @@ fn ComposeButton(current: Memo<Option<InboxInfo>>, #[prop(optional)] compact: bo
     };
     view! {
         <button class=if fab { "primary compose-fab" } else if compact { "primary compose compact" } else { "primary compose" } on:click=compose>
-            <i inner_html=icon("pen")></i>"Compose"
+            {move || if on_contacts() {
+                view! { <i inner_html=icon("plus")></i>"New contact" }.into_any()
+            } else {
+                view! { <i inner_html=icon("pen")></i>"Compose" }.into_any()
+            }}
         </button>
     }
 }
@@ -283,6 +294,18 @@ fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSig
         }
         nav_submit(&format!("/i/{}/search?q={}", slug.get_untracked(), crate::api::enc(text.trim())), Default::default());
     };
+    // Phones: search is an icon until tapped; then the box covers the bar.
+    let search_open = RwSignal::new(false);
+    let close_search = {
+        let navigate = navigate.clone();
+        move |_| {
+            search_open.set(false);
+            q.set(String::new());
+            if on_search() {
+                navigate(&format!("/i/{}/inbox", slug.get_untracked()), Default::default());
+            }
+        }
+    };
     // Clear the box; when showing results, also leave the search.
     let clear = move |_| {
         q.set(String::new());
@@ -309,15 +332,22 @@ fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSig
         })
     };
     view! {
-        <header class="topbar">
+        <header class="topbar" class:searching=move || search_open.get() || on_search()>
             <div class="brand top-brand"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span></div>
             <div class="top-switch"><MailboxSwitcher slug current compact=true/></div>
+            <button class="icon search-toggle" aria-label="Search mail" data-tip="Search"
+                on:click=move |_| { search_open.set(true); util::after(30, || util::focus("search")); }>
+                <i inner_html=icon("search")></i>
+            </button>
             <button class="icon mobile-menu" aria-label="Menu" on:click=move |_| menu_open.update(|m| *m = !*m)><i inner_html=icon("menu")></i></button>
             <form class="search" role="search" on:submit=submit>
                 <i inner_html=icon("search")></i>
                 <input id="search" type="text" autocomplete="off" placeholder="Search mail — from:, has:attachment, label:, is:unread"
                     prop:value=move || q.get() on:input=move |ev| q.set(event_target_value(&ev)) aria-label="Search mail"
-                    on:keydown=move |ev| if ev.key() == "Escape" { q.set(String::new()); }/>
+                    on:keydown=move |ev| if ev.key() == "Escape" { q.set(String::new()); search_open.set(false); }/>
+                <button type="button" class="icon search-close" aria-label="Close search" on:click=close_search>
+                    <i inner_html=icon("close")></i>
+                </button>
                 <Show when=move || !q.get().is_empty() || on_search() fallback=|| view! { <kbd>"/"</kbd> }>
                     <button type="button" class="icon search-clear" title="Clear search" aria-label="Clear search" on:click=clear.clone()>
                         <i inner_html=icon("close")></i>
@@ -364,7 +394,10 @@ fn MailboxSwitcher(slug: Memo<String>, current: Memo<Option<InboxInfo>>, #[prop(
             use wasm_bindgen::JsCast;
             if let Some(el) = _ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) {
                 let r = el.get_bounding_client_rect();
-                pos.set((r.left(), r.bottom() + 6.0));
+                // Keep the list on screen (it is up to 400px wide).
+                let vw = web_sys::window().and_then(|w| w.inner_width().ok()).and_then(|v| v.as_f64()).unwrap_or(1024.0);
+                let w = 400f64.min(vw - 16.0);
+                pos.set((r.left().min(vw - w - 8.0).max(8.0), r.bottom() + 6.0));
             }
         }
         open.update(|o| *o = !*o);

@@ -401,7 +401,7 @@ pub fn ManageMailbox() -> impl IntoView {
                 None if d.overview.with(|o| o.is_some()) => view! {
                     <div class="admin-body"><div class="empty">"Mailbox not found, or you can't manage it."</div></div>
                 }.into_any(),
-                None => view! { <div class="admin-body"><div class="empty">"Loading…"</div></div> }.into_any(),
+                None => view! { <div class="admin-body"><div class="loading-state"><span class="spinner"></span>"Loading…"</div></div> }.into_any(),
             }
         }}
     }

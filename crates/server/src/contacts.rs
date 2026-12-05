@@ -175,6 +175,33 @@ pub async fn delete(State(s): State<AppState>, user: CurrentUser, Path(id): Path
 }
 
 /// Mail sent from the mailbox: its recipients go into the address book.
+/// Clean display name from a mail header: no quotes, not just the address.
+pub fn header_name(name: &str, email: &str) -> String {
+    let n = name.trim().trim_matches(['"', '\'', ' ']).trim();
+    if n.is_empty() || n.contains('@') || n.eq_ignore_ascii_case(email) {
+        String::new()
+    } else {
+        n.to_string()
+    }
+}
+
+/// Mail from someone already in the address book: an entry without a name
+/// gets theirs, and entries kept automatically follow name changes. Entries
+/// someone named by hand are only filled in, never renamed.
+pub async fn record_received(db: &PgPool, inbox: Uuid, email: &str, name: &str) -> ApiResult<()> {
+    let name = header_name(name, email);
+    if name.is_empty() || !recipients::valid(email) {
+        return Ok(());
+    }
+    sqlx::query("UPDATE contacts SET name = $3 WHERE inbox_id = $1 AND email = $2 AND name <> $3 AND (name = '' OR auto)")
+        .bind(inbox)
+        .bind(email)
+        .bind(&name)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 pub async fn record_sent(db: &PgPool, inbox: Uuid, to: &serde_json::Value, cc: &serde_json::Value, at: DateTime<Utc>) -> ApiResult<()> {
     // Never the mailbox's own addresses.
     let own: Vec<(String,)> = sqlx::query_as(
@@ -189,7 +216,11 @@ pub async fn record_sent(db: &PgPool, inbox: Uuid, to: &serde_json::Value, cc: &
         .into_iter()
         .chain(cc.as_array())
         .flatten()
-        .map(|p| (p["email"].as_str().unwrap_or("").trim().to_lowercase(), p["name"].as_str().unwrap_or("").trim().to_string()))
+        .map(|p| {
+            let email = p["email"].as_str().unwrap_or("").trim().to_lowercase();
+            let name = header_name(p["name"].as_str().unwrap_or(""), &email);
+            (email, name)
+        })
         .collect();
     for (email, name) in people {
         if !recipients::valid(&email) || own.iter().any(|o| o.eq_ignore_ascii_case(&email)) {

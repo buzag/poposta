@@ -59,6 +59,7 @@ pub fn App() -> impl IntoView {
     provide_meta_context();
     let ctx = Ctx::new();
     provide_context(ctx);
+    api::track_loading(ctx.loading);
 
     // Load /me on the client, again whenever counts or memberships change
     // (debounced: bursts of live events coalesce into one request).
@@ -119,6 +120,7 @@ pub fn App() -> impl IntoView {
                 </ParentRoute>
             </Routes>
             <shell::ComposeModal/>
+            <ui::LoadingIndicator/>
         </Router>
     }
 }

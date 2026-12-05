@@ -689,7 +689,6 @@ tbody.loading { opacity: .5; }
   .mobile-menu { display: inline-flex; }
   :root[data-nav="top"] .mobile-menu { display: none; }
   .top-brand span:last-child { display: none; }
-  .mbx-switch.compact .workspace-copy { display: none; }
   .topbar { min-height: 53px; padding: 0 8px; gap: 6px; }
   .search { width: auto; flex: 1; }
   .search kbd { display: none; }
@@ -892,4 +891,44 @@ pre.ai-prompt { max-height: 260px; overflow: auto; white-space: pre-wrap; overfl
   .book-table td { border: 0; padding: 2px 4px; }
   .book-table td:nth-child(n+3):not(.book-actions) { display: none; }
   .book-actions { grid-row: 1 / 3; grid-column: 2; align-self: center; }
+}
+
+/* Loading: bar across the top, a note under the header, and in-place states. */
+.loading-bar { position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 60; pointer-events: none; opacity: 0; transition: opacity .2s; background: linear-gradient(90deg, transparent 0, var(--accent) 35%, var(--accent) 65%, transparent 100%); background-size: 50% 100%; background-repeat: no-repeat; animation: loading-slide 1.1s ease-in-out infinite; }
+.loading-bar.on { opacity: 1; }
+@keyframes loading-slide { from { background-position: -50% 0; } to { background-position: 150% 0; } }
+.loading-pill { position: fixed; top: 70px; left: 50%; transform: translateX(-50%); z-index: 60; display: inline-flex; align-items: center; gap: 10px; padding: 9px 16px; border-radius: 999px; background: var(--ink); color: var(--surface); font-size: .9rem; font-weight: 650; box-shadow: 0 10px 30px var(--shadow); pointer-events: none; white-space: nowrap; }
+.spinner { width: 16px; height: 16px; flex: none; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: spin .7s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.loading-state { display: flex; align-items: center; justify-content: center; gap: 12px; padding: 60px 15px; color: var(--ink-2); font-size: 1rem; font-weight: 600; }
+.loading-state .spinner { width: 22px; height: 22px; color: var(--accent); }
+@media (prefers-reduced-motion: reduce) { .loading-bar, .spinner { animation-duration: 3s; } }
+
+/* Address book */
+.book-add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; padding: 14px; }
+.book-add b { width: 100%; }
+.book-add input { flex: 1 1 200px; min-width: 0; }
+.address-book .mail-controls { padding: 6px 0; row-gap: 6px; }
+.address-book .mail-controls .toolbar { min-height: 36px; }
+
+/* Header search: phones get an icon that opens the box over the bar. */
+.search-toggle, .search-close { display: none; }
+@media (max-width: 660px) {
+  .address-book .mail-controls { flex-direction: column; align-items: stretch; padding: 10px 0; }
+  .address-book .mail-controls .toolbar { padding: 2px 14px; }
+  .address-book .toolbar input { margin-inline: 0; }
+  .book-search { width: 100%; padding: 9px 11px; font-size: 1rem; }
+  .book-body { padding: 6px 14px 96px; }
+
+  .topbar { position: sticky; }
+  .top-brand { display: none !important; }
+  .top-switch, :root[data-nav="top"] .top-switch { display: block; flex: 1; min-width: 0; margin: 0; }
+  .mbx-switch.compact .current-mailbox { max-width: 100%; }
+  .mbx-switch.compact .workspace-copy { display: grid; min-width: 0; }
+  .mbx-switch.compact .workspace-copy small { display: none; }
+  .search-toggle { display: inline-flex; }
+  .topbar .search { display: none; }
+  .topbar.searching .search { display: flex; position: absolute; inset: 8px; width: auto; height: auto; z-index: 3; background: var(--surface); }
+  .topbar.searching .search-close { display: inline-flex; width: 28px; height: 28px; }
+  .topbar.searching .search-clear { display: none; }
 }

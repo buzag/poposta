@@ -404,6 +404,9 @@ pub fn MailboxPage() -> impl IntoView {
             <div id="message-list">
                 {move || {
                     let list = threads();
+                    if page.with(|p| p.is_none()) && error.with(|e| e.is_none()) {
+                        return view! { <div class="loading-state"><span class="spinner"></span>"Loading mail…"</div> }.into_any();
+                    }
                     if page.with(|p| p.is_some()) && list.is_empty() {
                         let msg = if is_search() { "No conversations match your search." } else { "No conversations here." };
                         return view! { <div class="empty">{msg}</div> }.into_any();
@@ -530,7 +533,7 @@ fn DraftPane(draft_id: String, close_href: Signal<String>) -> impl IntoView {
         <div class="draft-pane">
             {move || match init.get() {
                 Some(i) => view! { <Composer init=i inline=true on_close=Callback::new(move |_| closed.update(|n| *n += 1))/> }.into_any(),
-                None => view! { <div class="empty">"Loading draft…"</div> }.into_any(),
+                None => view! { <div class="loading-state"><span class="spinner"></span>"Loading draft…"</div> }.into_any(),
             }}
         </div>
     }

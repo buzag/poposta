@@ -22,6 +22,37 @@ pub type ApiResult<T> = Result<T, ApiErr>;
 
 pub const BASE: &str = "/api/v1";
 
+thread_local! {
+    static LOADING: std::cell::Cell<Option<leptos::prelude::RwSignal<u32>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Counts GET requests in flight into `sig` (shown as the loading indicator).
+pub fn track_loading(sig: leptos::prelude::RwSignal<u32>) {
+    LOADING.with(|l| l.set(Some(sig)));
+}
+
+/// Keeps the loading count up while a request runs, even if it is dropped.
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+struct Busy;
+#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+impl Busy {
+    fn start() -> Busy {
+        use leptos::prelude::*;
+        if let Some(s) = LOADING.with(|l| l.get()) {
+            s.try_update(|n| *n += 1);
+        }
+        Busy
+    }
+}
+impl Drop for Busy {
+    fn drop(&mut self) {
+        use leptos::prelude::*;
+        if let Some(s) = LOADING.with(|l| l.get()) {
+            s.try_update(|n| *n = n.saturating_sub(1));
+        }
+    }
+}
+
 pub fn enc(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
@@ -70,6 +101,7 @@ mod imp {
     }
 
     pub async fn get<T: DeserializeOwned>(path: &str) -> ApiResult<T> {
+        let _busy = Busy::start();
         finish(Request::get(&format!("{BASE}{path}")).send().await).await
     }
     pub async fn post<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> ApiResult<T> {
