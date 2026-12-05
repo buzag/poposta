@@ -94,7 +94,6 @@ pub fn MailShell() -> impl IntoView {
                 <ComposeButton current fab=true/>
             </Show>
         </div>
-        <ComposeModal/>
         <Toasts/>
         <Dialogs/>
     }
@@ -659,14 +658,17 @@ fn StartPageRow() -> impl IntoView {
     }
 }
 
+/// The New message window. Mounted once at the app root (not in a page
+/// layout), so moving between mail and admin pages keeps it open with
+/// whatever you were writing.
 #[component]
-fn ComposeModal() -> impl IntoView {
+pub fn ComposeModal() -> impl IntoView {
     let ctx = ctx();
     view! {
         {move || ctx.compose.get().map(|init| view! {
             <div class="compose-window" role="dialog" aria-label="New message">
                 // Starts full screen; the shrink button (or Esc) makes it a window.
-                <Composer init=init.clone() start_full=true on_close=Callback::new(move |_| ctx.compose.set(None))/>
+                <Composer init=init.clone() start_full=!init.windowed on_close=Callback::new(move |_| ctx.compose.set(None))/>
             </div>
         })}
     }

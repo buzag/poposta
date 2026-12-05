@@ -118,6 +118,7 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("") view=mailbox::MailboxPage/>
                 </ParentRoute>
             </Routes>
+            <shell::ComposeModal/>
         </Router>
     }
 }

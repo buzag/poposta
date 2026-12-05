@@ -1,6 +1,7 @@
 //! Thread list for a folder, a label or a search.
 
 use crate::api;
+use crate::compose::Composer;
 use crate::state::{ctx, label_style, Cmd, ComposeInit};
 use crate::thread::ThreadView;
 use crate::ui::MailboxChip;
@@ -56,6 +57,8 @@ pub fn MailboxPage() -> impl IntoView {
     let open_slug = Signal::derive(move || open_param.get().and_then(|o| o.split_once('/').map(|(a, _)| a.to_string())).unwrap_or_default());
     let open_thread = Signal::derive(move || open_param.get().and_then(|o| o.split_once('/').map(|(_, b)| b.to_string())).unwrap_or_default());
     let pane_open = move || pane() && open_param.get().is_some();
+    // A draft open in the pane (its row id is "draft:<id>").
+    let open_draft = Memo::new(move |_| open_thread.get().strip_prefix("draft:").map(String::from));
     let view_key = Memo::new(move |_| {
         let p = params.read();
         let inbox = p.get("inbox").unwrap_or_else(|| "all".into());
@@ -145,10 +148,25 @@ pub fn MailboxPage() -> impl IntoView {
         move |t: &ThreadSummary| {
             if let Some(draft_id) = t.thread_id.strip_prefix("draft:") {
                 let id = draft_id.to_string();
+                // Already open in the New message window: just go back to it.
+                let open_now = ctx.compose.with_untracked(|c| c.as_ref().and_then(|c| c.draft_id.clone()));
+                if open_now.as_deref() == Some(id.as_str()) {
+                    util::focus("compose-body");
+                    return;
+                }
+                // With the reading pane on, the draft opens there, beside the list.
+                if ctx.reading.get_untracked() == "pane" {
+                    let target = util::with_param(&pathname.get_untracked(), &search_str.get_untracked(), "open", Some(&format!("{}/{}", t.inbox_slug, t.thread_id)));
+                    navigate(&target, Default::default());
+                    return;
+                }
+                // Another draft already in the small window: keep it small.
+                let windowed = ctx.compose.with_untracked(|c| c.is_some());
                 spawn_local(async move {
                     match api::get::<DraftInfo>(&format!("/drafts/{id}")).await {
                         Ok(d) => {
                             let mut init = ComposeInit::from_draft(&d);
+                            init.windowed = windowed;
                             if d.editor.id != ctx.me_id() {
                                 init.read_only_editor = Some(d.editor.clone());
                             }
@@ -467,10 +485,53 @@ pub fn MailboxPage() -> impl IntoView {
             <div id="reading-pane" class="reading-pane">
                 <Show when=move || open_param.get().is_some()
                     fallback=|| view! { <div class="empty pane-empty"><i inner_html=icon("mail")></i><p>"Select a conversation to read it here."</p></div> }>
-                    <ThreadView inbox_slug=open_slug thread_id=open_thread pane=true/>
+                    {move || match open_draft.get() {
+                        Some(id) => view! { <DraftPane draft_id=id close_href=Signal::derive(move || util::with_param(&pathname.get(), &search_str.get(), "open", None))/> }.into_any(),
+                        None => view! { <ThreadView inbox_slug=open_slug thread_id=open_thread pane=true/> }.into_any(),
+                    }}
                 </Show>
             </div>
         </Show>
+        </div>
+    }
+}
+
+/// A draft opened from the list while the reading pane is on: edited right
+/// there, beside the list. Closing, sending or discarding empties the pane.
+#[component]
+fn DraftPane(draft_id: String, close_href: Signal<String>) -> impl IntoView {
+    let ctx = ctx();
+    let navigate = use_navigate();
+    let init = RwSignal::new(None::<ComposeInit>);
+    {
+        let id = draft_id.clone();
+        spawn_local(async move {
+            match api::get::<DraftInfo>(&format!("/drafts/{}", api::enc(&id))).await {
+                Ok(d) => {
+                    let mut i = ComposeInit::from_draft(&d);
+                    if d.editor.id != ctx.me_id() {
+                        i.read_only_editor = Some(d.editor.clone());
+                    }
+                    init.set(Some(i));
+                }
+                Err(e) => ctx.error(&e),
+            }
+        });
+    }
+    // Callbacks must be Send, so closing goes through a signal.
+    let closed = RwSignal::new(0u32);
+    Effect::new(move |_| {
+        if closed.get() > 0 {
+            ctx.bump_mail();
+            navigate(&close_href.get_untracked(), Default::default());
+        }
+    });
+    view! {
+        <div class="draft-pane">
+            {move || match init.get() {
+                Some(i) => view! { <Composer init=i inline=true on_close=Callback::new(move |_| closed.update(|n| *n += 1))/> }.into_any(),
+                None => view! { <div class="empty">"Loading draft…"</div> }.into_any(),
+            }}
         </div>
     }
 }

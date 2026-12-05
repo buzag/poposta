@@ -67,7 +67,9 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
             return;
         }
         let Some(d) = detail.get() else { return };
-        if let Some(mine) = d.drafts.iter().find(|x| x.editor.id == me && !dismissed.with_untracked(|s| s.contains(&x.id))) {
+        // A draft already open in the New message window stays there.
+        let in_window = ctx.compose.with(|c| c.as_ref().and_then(|c| c.draft_id.clone()));
+        if let Some(mine) = d.drafts.iter().find(|x| x.editor.id == me && in_window.as_deref() != Some(x.id.as_str()) && !dismissed.with_untracked(|s| s.contains(&x.id))) {
             let mut init = ComposeInit::from_draft(mine);
             init.seen_latest = d.messages.last().map(|m| m.id.clone());
             composer.set(Some(init));

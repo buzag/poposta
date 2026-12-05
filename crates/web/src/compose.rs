@@ -188,6 +188,13 @@ pub fn Composer(
                 }
                 match res {
                     Ok(d) => {
+                        // The New message window remembers which draft it
+                        // holds (without re-rendering), so opening that draft
+                        // from the list again doesn't start a second editor.
+                        if !inline {
+                            let id = d.id.clone();
+                            ctx.compose.update_untracked(|c| if let Some(c) = c { c.draft_id = Some(id) });
+                        }
                         draft_id.set(Some(d.id));
                         status.set("Draft saved".into());
                     }

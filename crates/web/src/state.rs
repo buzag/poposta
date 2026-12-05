@@ -64,6 +64,8 @@ pub struct ComposeInit {
     pub attachments: Vec<OutgoingAttachment>,
     /// Quoted original appended under the signature (replies and forwards).
     pub quote: Option<String>,
+    /// Open as a small window instead of full screen (the list stays usable).
+    pub windowed: bool,
 }
 
 impl ComposeInit {
@@ -83,6 +85,7 @@ impl ComposeInit {
             read_only_editor: None,
             attachments: d.attachments.clone(),
             quote: None,
+            windowed: false,
         }
     }
 }

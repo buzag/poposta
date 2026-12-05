@@ -820,6 +820,8 @@ pre.ai-prompt { max-height: 260px; overflow: auto; white-space: pre-wrap; overfl
 /* ---------- Reading pane (list left, conversation right) ---------- */
 .split:not(.pane) { display: contents; }
 .reading-pane { min-width: 0; background: var(--surface); }
+.draft-pane { padding: 16px; }
+.draft-pane .reply-form.inline { margin: 0; }
 .pane-empty { display: grid; place-items: center; gap: 6px; padding-top: 22vh; }
 .pane-empty i svg { width: 38px; height: 38px; opacity: .45; }
 .message.open { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent-strong); }
