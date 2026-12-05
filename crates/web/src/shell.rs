@@ -198,7 +198,7 @@ fn LabelLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Into
     let ctx = ctx();
     let pathname = use_location().pathname;
     view! {
-        <For each=move || current.get().map(|c| c.labels).unwrap_or_default() key=|l| (l.id.clone(), l.name.clone(), l.unread, l.total, l.color) let:label>
+        <For each=move || current.get().map(|c| c.labels).unwrap_or_default() key=|l| (l.id.clone(), l.name.clone(), l.open, l.open_unread, l.color) let:label>
             {
                 let href = format!("/i/{}/label/{}", slug.get_untracked(), label.id);
                 let href2 = href.clone();
@@ -218,10 +218,12 @@ fn LabelLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Into
                                 <i inner_html=icon("pen")></i>
                             </button>
                         </Show>
-                        {(label.total > 0).then(|| view! {
-                            <span class="count" class:has-unread={label.unread > 0}
-                                title=format!("{} conversation{}, {} unread", label.total, if label.total == 1 { "" } else { "s" }, label.unread)>
-                                {label.total}
+                        // Conversations still to handle (in the Inbox); bold
+                        // when some of them are unread for me.
+                        {(label.open > 0).then(|| view! {
+                            <span class="count" class:has-unread={label.open_unread > 0}
+                                title=format!("{} to handle ({} unread), {} in all", label.open, label.open_unread, label.total)>
+                                {label.open}
                             </span>
                         })}
                     </A>

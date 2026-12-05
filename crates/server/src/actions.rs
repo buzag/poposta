@@ -398,7 +398,7 @@ pub async fn create_label(
     crate::mailindex::sync_inbox(&s, &inbox).await?;
     audit(&s.db, Some(user.id), Some(inbox.id), "label.created", None, Some(name), "web").await?;
     s.hub.threads_changed(inbox.id, vec![], vec![]).await;
-    Ok(Json(poposta_api_types::LabelInfo { id, name: name.to_string(), color: req.color.rem_euclid(4), unread: 0, total: 0 }))
+    Ok(Json(poposta_api_types::LabelInfo { id, name: name.to_string(), color: req.color.rem_euclid(4), unread: 0, total: 0, open: 0, open_unread: 0 }))
 }
 
 fn s_(v: &Value) -> String {

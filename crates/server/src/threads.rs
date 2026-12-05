@@ -39,23 +39,33 @@ pub async fn labels_for(db: &sqlx::PgPool, user: Uuid, inbox: Uuid) -> ApiResult
     .bind(inbox)
     .fetch_all(db)
     .await?;
-    let counts: Vec<(String, i64, i64)> = sqlx::query_as(&format!(
-        "SELECT l, count(DISTINCT m.thread_id), count(DISTINCT m.thread_id) FILTER (WHERE {})
-         FROM mail_index m, unnest(m.labels) l
+    // A conversation is open while any of its messages is in the Inbox
+    // (archiving is "done"); the label may sit on any of its messages.
+    let counts: Vec<(String, i64, i64, i64, i64)> = sqlx::query_as(&format!(
+        "WITH th AS (
+            SELECT thread_id, bool_or(in_inbox) AS open FROM mail_index
+            WHERE inbox_id = $2 AND NOT is_draft GROUP BY thread_id)
+         SELECT l, count(DISTINCT m.thread_id), count(DISTINCT m.thread_id) FILTER (WHERE {unread}),
+                count(DISTINCT m.thread_id) FILTER (WHERE th.open),
+                count(DISTINCT m.thread_id) FILTER (WHERE th.open AND {unread})
+         FROM mail_index m JOIN th ON th.thread_id = m.thread_id, unnest(m.labels) l
          WHERE m.inbox_id = $2 AND NOT m.in_trash AND NOT m.in_spam AND NOT m.is_draft GROUP BY l",
-        unread_sql("$1")
+        unread = unread_sql("$1")
     ))
     .bind(user)
     .bind(inbox)
     .fetch_all(db)
     .await?;
-    let counts: HashMap<String, (i64, i64)> = counts.into_iter().map(|(l, total, unread)| (l, (total, unread))).collect();
+    let counts: HashMap<String, (i64, i64, i64, i64)> =
+        counts.into_iter().map(|(l, total, unread, open, open_unread)| (l, (total, unread, open, open_unread))).collect();
     Ok(rows
         .into_iter()
         .enumerate()
         .map(|(i, (id, name, color))| LabelInfo {
             unread: counts.get(&id).map(|c| c.1).unwrap_or(0),
             total: counts.get(&id).map(|c| c.0).unwrap_or(0),
+            open: counts.get(&id).map(|c| c.2).unwrap_or(0),
+            open_unread: counts.get(&id).map(|c| c.3).unwrap_or(0),
             id,
             name,
             color: color.unwrap_or(i as i32 % 4),

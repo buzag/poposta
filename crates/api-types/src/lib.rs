@@ -92,6 +92,13 @@ pub struct LabelInfo {
     /// All conversations carrying this label (outside Trash and Spam).
     #[serde(default)]
     pub total: i64,
+    /// Conversations carrying this label that still wait in the Inbox (not
+    /// archived, i.e. not done yet). The menu shows this number.
+    #[serde(default)]
+    pub open: i64,
+    /// Of those, the ones unread for me.
+    #[serde(default)]
+    pub open_unread: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
