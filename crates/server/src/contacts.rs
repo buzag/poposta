@@ -262,6 +262,7 @@ pub async fn record_sent(db: &PgPool, inbox: Uuid, to: &serde_json::Value, cc: &
             (email, name)
         })
         .collect();
+    let people_emails: Vec<String> = people.iter().map(|(e, _)| e.clone()).collect();
     for (email, name) in people {
         if !recipients::valid(&email) || own.iter().any(|o| o.eq_ignore_ascii_case(&email)) {
             continue;
@@ -281,6 +282,23 @@ pub async fn record_sent(db: &PgPool, inbox: Uuid, to: &serde_json::Value, cc: &
         .execute(db)
         .await?;
     }
+    // Replies address people by email only; a name they used when writing
+    // to the mailbox fills in what is missing.
+    sqlx::query(
+        "UPDATE contacts c SET name = s.name
+         FROM (
+             SELECT DISTINCT ON (lower(from_email)) lower(from_email) AS email, btrim(from_name, ' \"''') AS name
+             FROM mail_index
+             WHERE inbox_id = $1 AND NOT is_sent AND NOT is_draft AND NOT in_spam
+               AND COALESCE(from_name, '') <> '' AND lower(from_email) = ANY($2)
+             ORDER BY lower(from_email), received_at DESC
+         ) s
+         WHERE c.inbox_id = $1 AND c.email = s.email AND c.name = '' AND s.name <> '' AND position('@' in s.name) = 0",
+    )
+    .bind(inbox)
+    .bind(&people_emails)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
