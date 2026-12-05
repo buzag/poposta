@@ -175,6 +175,46 @@ pub async fn delete(State(s): State<AppState>, user: CurrentUser, Path(id): Path
 }
 
 /// Mail sent from the mailbox: its recipients go into the address book.
+/// A delivery failure notice ("bounce") from a mail server.
+pub fn is_bounce(from_email: &str, subject: &str) -> bool {
+    let local = from_email.split('@').next().unwrap_or("");
+    let s = subject.to_lowercase();
+    matches!(local, "mailer-daemon" | "postmaster")
+        || s.starts_with("undeliver")
+        || s.contains("delivery status notification (failure)")
+        || ((s.contains("delivery") || s.contains("deliver ")) && (s.contains("fail") || s.contains("returned")))
+}
+
+/// Email addresses mentioned in a text, lowercase and once each.
+pub fn addresses_in(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in text.split(|c: char| c.is_whitespace() || "<>()[]\"',;:".contains(c)) {
+        let a = raw.trim_matches(|c: char| c == '.' || c == '\'').to_lowercase();
+        let a = a.strip_prefix("mailto").unwrap_or(&a).to_string();
+        if a.contains('@') && recipients::valid(&a) && !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    out
+}
+
+/// Addresses that bounced: automatic entries go (they were only there
+/// because someone wrote to them); entries added or edited by hand stay.
+pub async fn forget_failed(db: &PgPool, inbox: Uuid, addresses: &[String]) -> ApiResult<()> {
+    if addresses.is_empty() {
+        return Ok(());
+    }
+    let r = sqlx::query("DELETE FROM contacts WHERE inbox_id = $1 AND email = ANY($2) AND auto")
+        .bind(inbox)
+        .bind(addresses)
+        .execute(db)
+        .await?;
+    if r.rows_affected() > 0 {
+        tracing::info!(removed = r.rows_affected(), "bounced addresses left the address book");
+    }
+    Ok(())
+}
+
 /// Clean display name from a mail header: no quotes, not just the address.
 pub fn header_name(name: &str, email: &str) -> String {
     let n = name.trim().trim_matches(['"', '\'', ' ']).trim();
@@ -242,4 +282,25 @@ pub async fn record_sent(db: &PgPool, inbox: Uuid, to: &serde_json::Value, cc: &
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounces_and_their_addresses() {
+        assert!(is_bounce("mailer-daemon@poposta.com", "Failed to deliver message"));
+        assert!(is_bounce("x@y.com", "Undelivered Mail Returned to Sender"));
+        assert!(is_bounce("mailer-daemon@googlemail.com", "Delivery Status Notification (Failure)"));
+        assert!(!is_bounce("anna@example.com", "Re: delivery of the chairs"));
+        let text = "Your message could not be delivered to the following recipients:\n\n<michdora1129@gmail.com> (host 'gmail-smtp-in.l.google.com' rejected command 'RCPT TO:<michdora1129@gmail.com>' with code 550)";
+        assert_eq!(addresses_in(text), vec!["michdora1129@gmail.com".to_string()]);
+    }
+
+    #[test]
+    fn names_from_headers() {
+        assert_eq!(header_name("\"Anna Kovacs\"", "anna@x.com"), "Anna Kovacs");
+        assert_eq!(header_name("anna@x.com", "anna@x.com"), "");
+    }
 }

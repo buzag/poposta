@@ -203,7 +203,7 @@ pub async fn sync_inbox(state: &AppState, inbox: &InboxRow) -> ApiResult<()> {
                                 created.push(e.clone());
                             }
                             changed_threads.insert(tid);
-                            upsert(state, inbox.id, &boxes, e).await?;
+                            upsert(state, inbox.id, &account, &boxes, e).await?;
                         }
                     }
                 }
@@ -277,7 +277,7 @@ async fn full_sync(
     for chunk in all_ids.chunks(200) {
         for e in get_emails(state, account, chunk).await? {
             changed.insert(s(&e["threadId"]));
-            upsert(state, inbox.id, boxes, &e).await?;
+            upsert(state, inbox.id, account, boxes, &e).await?;
         }
     }
     let stale: Vec<(String,)> = sqlx::query_as(
@@ -300,7 +300,7 @@ fn addresses(v: &Value) -> Value {
     )
 }
 
-async fn upsert(state: &AppState, inbox: Uuid, boxes: &Boxes, e: &Value) -> ApiResult<()> {
+async fn upsert(state: &AppState, inbox: Uuid, account: &str, boxes: &Boxes, e: &Value) -> ApiResult<()> {
     let mailbox_ids: Vec<String> = e["mailboxIds"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
     let keywords: Vec<String> = e["keywords"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
     let has = |id: &str| !id.is_empty() && mailbox_ids.iter().any(|m| m == id);
@@ -352,9 +352,17 @@ async fn upsert(state: &AppState, inbox: Uuid, boxes: &Boxes, e: &Value) -> ApiR
             tracing::warn!(%err, "address book update failed");
         }
     }
+    // A bounce: addresses that could not be delivered leave the address book.
+    let from_email = from["email"].as_str().unwrap_or("").to_lowercase();
+    let bounce = crate::contacts::is_bounce(&from_email, e["subject"].as_str().unwrap_or(""));
+    if inserted && !is_sent && !is_draft && bounce {
+        if let Err(err) = forget_bounced(state, inbox, account, &s(&e["id"])).await {
+            tracing::warn!(%err, "address book bounce check failed");
+        }
+    }
     // Newly received mail (a reply, typically): fill in or refresh the
     // sender's name in the address book.
-    if inserted && !is_sent && !is_draft && !has(&boxes.junk) {
+    if inserted && !is_sent && !is_draft && !bounce && !has(&boxes.junk) {
         let email = from["email"].as_str().unwrap_or("").to_lowercase();
         let name = from["name"].as_str().unwrap_or("");
         if let Err(err) = crate::contacts::record_received(&state.db, inbox, &email, name).await {
@@ -362,6 +370,26 @@ async fn upsert(state: &AppState, inbox: Uuid, boxes: &Boxes, e: &Value) -> ApiR
         }
     }
     Ok(())
+}
+
+/// Reads a bounce's text and drops the failed addresses from the address book.
+async fn forget_bounced(state: &AppState, inbox: Uuid, account: &str, email_id: &str) -> ApiResult<()> {
+    let r = state
+        .st
+        .jmap(vec![json!(["Email/get", {
+            "accountId": account, "ids": [email_id], "properties": ["textBody", "bodyValues"],
+            "fetchTextBodyValues": true, "maxBodyValueBytes": 100_000
+        }, "0"])])
+        .await?;
+    let e = list(r.get("0")?).into_iter().next().unwrap_or_default();
+    let mut text = String::new();
+    for part in e["textBody"].as_array().into_iter().flatten() {
+        if let Some(v) = part["partId"].as_str().and_then(|id| e["bodyValues"][id]["value"].as_str()) {
+            text.push_str(v);
+            text.push('\n');
+        }
+    }
+    crate::contacts::forget_failed(&state.db, inbox, &crate::contacts::addresses_in(&text)).await
 }
 
 /// sales+invoices@ -> label "invoices". By default only existing labels are
