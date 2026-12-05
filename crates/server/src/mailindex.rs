@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 pub const EMAIL_PROPS: &[&str] = &[
     "id", "threadId", "mailboxIds", "keywords", "receivedAt", "from", "to", "cc", "subject", "preview",
-    "hasAttachment", "messageId",
+    "hasAttachment", "messageId", "header:Authentication-Results:asText:all",
 ];
 
 fn locks() -> &'static std::sync::Mutex<HashMap<Uuid, Arc<Mutex<()>>>> {
@@ -315,13 +315,18 @@ async fn upsert(state: &AppState, inbox: Uuid, account: &str, boxes: &Boxes, e: 
     let is_draft = has(&boxes.drafts) || keywords.iter().any(|k| k == "$draft");
     let to = addresses(&e["to"]);
     let cc = addresses(&e["cc"]);
+    // Did our MTA verify the sender (DMARC)? Only for mail that came in.
+    let auth = (!is_sent && !is_draft).then(|| {
+        crate::sender_avatars::auth_from_headers(&e["header:Authentication-Results:asText:all"], from["email"].as_str().unwrap_or(""))
+    });
     let (inserted,): (bool,) = sqlx::query_as(
         "INSERT INTO mail_index (inbox_id, email_id, thread_id, received_at, mailbox_ids, keywords, from_name, from_email,
-            to_json, cc_json, subject, preview, has_attachment, message_id, is_sent, is_draft, in_inbox, in_trash, in_spam, labels)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+            to_json, cc_json, subject, preview, has_attachment, message_id, is_sent, is_draft, in_inbox, in_trash, in_spam, labels, auth)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
          ON CONFLICT (inbox_id, email_id) DO UPDATE SET thread_id = EXCLUDED.thread_id, mailbox_ids = EXCLUDED.mailbox_ids,
             keywords = EXCLUDED.keywords, is_sent = EXCLUDED.is_sent, is_draft = EXCLUDED.is_draft, in_inbox = EXCLUDED.in_inbox,
-            in_trash = EXCLUDED.in_trash, in_spam = EXCLUDED.in_spam, labels = EXCLUDED.labels, preview = EXCLUDED.preview
+            in_trash = EXCLUDED.in_trash, in_spam = EXCLUDED.in_spam, labels = EXCLUDED.labels, preview = EXCLUDED.preview,
+            auth = COALESCE(EXCLUDED.auth, mail_index.auth)
          RETURNING (xmax = 0)",
     )
     .bind(inbox)
@@ -344,6 +349,7 @@ async fn upsert(state: &AppState, inbox: Uuid, account: &str, boxes: &Boxes, e: 
     .bind(has(&boxes.trash))
     .bind(has(&boxes.junk))
     .bind(&labels)
+    .bind(auth)
     .fetch_one(&state.db)
     .await?;
     // Newly seen sent mail: its recipients go into the address book.

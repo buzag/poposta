@@ -190,9 +190,9 @@ async fn summaries(s: &AppState, user: &CurrentUser, inboxes: &[InboxRow], f: Li
     // Second pass: the messages of just this page's threads.
     let page_inboxes: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
     let page_threads: Vec<String> = rows.iter().map(|r| r.1.clone()).collect();
-    type Row = (Uuid, String, Option<String>, String, sqlx::types::Json<Vec<Address>>, String, String, bool, bool, Vec<String>);
+    type Row = (Uuid, String, Option<String>, String, sqlx::types::Json<Vec<Address>>, String, String, bool, bool, Vec<String>, Option<String>);
     let msgs: Vec<Row> = sqlx::query_as(
-        "SELECT inbox_id, thread_id, from_name, from_email, to_json, subject, preview, has_attachment, is_sent, labels
+        "SELECT inbox_id, thread_id, from_name, from_email, to_json, subject, preview, has_attachment, is_sent, labels, auth
          FROM mail_index WHERE NOT is_draft AND (inbox_id, thread_id) IN (SELECT * FROM unnest($1::uuid[], $2::text[]))
          ORDER BY received_at ASC",
     )
@@ -239,6 +239,7 @@ async fn summaries(s: &AppState, user: &CurrentUser, inboxes: &[InboxRow], f: Li
         let lead = ms_.iter().rev().find(|m| !m.8).copied().unwrap_or(first);
         let lead_name = lead.2.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| lead.3.clone());
         let sent_to = ms_.iter().rev().find(|m| m.8).and_then(|m| m.4 .0.first().map(|a| a.email.clone()));
+        let sender_avatar = if lead.8 { None } else { crate::sender_avatars::resolve(&lead.3, lead.10.as_deref()).0 };
         threads.push(ThreadSummary {
             inbox_id: inbox_id.to_string(),
             inbox_slug: slug.to_string(),
@@ -257,6 +258,7 @@ async fn summaries(s: &AppState, user: &CurrentUser, inboxes: &[InboxRow], f: Li
             assignee: assignees.get(&(inbox_id, thread_id.clone())).cloned(),
             active: s.hub.active(inbox_id, &thread_id, Some(user.id)),
             sent_to: if f.folder == Some(Folder::Sent) { sent_to } else { None },
+            sender_avatar,
             thread_id,
         });
     }
@@ -307,6 +309,7 @@ async fn draft_summaries(s: &AppState, inboxes: &[InboxRow]) -> ApiResult<Thread
             assignee: None,
             active: vec![],
             sent_to: (!to.is_empty()).then_some(to),
+            sender_avatar: None,
         })
         .collect();
     let total = threads.len() as i64;
@@ -506,8 +509,8 @@ pub async fn detail(
         }
     }
 
-    let rows: Vec<(String, bool, bool)> = sqlx::query_as(&format!(
-        "SELECT m.email_id, {} AS unread, m.is_sent FROM mail_index m
+    let rows: Vec<(String, bool, bool, Option<String>)> = sqlx::query_as(&format!(
+        "SELECT m.email_id, {} AS unread, m.is_sent, m.auth FROM mail_index m
          WHERE m.inbox_id = $2 AND m.thread_id = $3 AND NOT m.is_draft ORDER BY m.received_at ASC",
         unread_sql("$1")
     ))
@@ -547,7 +550,7 @@ pub async fn detail(
     let mut messages = Vec::new();
     let mut labels: Vec<String> = Vec::new();
     let (mut in_inbox, mut in_trash, mut in_spam, mut starred) = (false, false, false, false);
-    for (id, unread, is_sent) in &rows {
+    for (id, unread, is_sent, auth) in &rows {
         let Some(e) = emails.remove(id) else { continue };
         let mb: Vec<String> = e["mailboxIds"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
         in_inbox |= mb.contains(&boxes.inbox);
@@ -559,7 +562,15 @@ pub async fn detail(
                 labels.push(m.clone());
             }
         }
-        messages.push(build_message(&inbox, &account, &e, *unread, *is_sent, show_images, sent_by.get(id).cloned()));
+        let mut m = build_message(&inbox, &account, &e, *unread, *is_sent, show_images, sent_by.get(id).cloned());
+        if !*is_sent {
+            let (avatar, brand) = crate::sender_avatars::resolve(&m.from.email, auth.as_deref());
+            m.sender_avatar = avatar;
+            m.sender_brand = brand;
+            m.sender_auth = auth.as_deref().map(|a| if a.starts_with("pass") { "pass".to_string() } else { a.to_string() }).filter(|a| a != "none");
+            m.sender_domain = m.from.email.rsplit_once('@').map(|(_, d)| d.to_lowercase()).unwrap_or_default();
+        }
+        messages.push(m);
     }
     let subject = messages.first().map(|m| m.subject.clone()).unwrap_or_default();
 
@@ -712,6 +723,10 @@ fn build_message(inbox: &InboxRow, _account: &str, e: &Value, unread: bool, is_s
         is_draft: e["keywords"].get("$draft").is_some(),
         reply_all: ReplyDefaults::default(),
         reply_sender: ReplyDefaults::default(),
+        sender_avatar: None,
+        sender_brand: false,
+        sender_auth: None,
+        sender_domain: String::new(),
     }
 }
 

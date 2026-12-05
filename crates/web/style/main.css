@@ -1099,3 +1099,10 @@ a.activity-item:hover { background: var(--hover); }
 .crop.camera > img, .crop.camera > .crop-initials { display: none; }
 .crop-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
 .account-button.drop-over, .avatar-edit.drop-over .avatar { outline: 3px dashed var(--accent); outline-offset: 2px; }
+
+/* Outside senders: public pictures and verification */
+img.avatar.brand { object-fit: contain; background: #fff; box-shadow: inset 0 0 0 1px var(--line); }
+.sender-verified, .sender-unverified { display: inline-flex; vertical-align: -2px; margin-left: 4px; cursor: help; }
+.sender-verified i, .sender-verified svg, .sender-unverified i, .sender-unverified svg { width: 14px; height: 14px; }
+.sender-verified { color: var(--accent); }
+.sender-unverified { color: var(--danger); }

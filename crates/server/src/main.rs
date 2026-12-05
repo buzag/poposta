@@ -23,6 +23,7 @@ mod mcp_admin;
 mod readstate;
 mod seed;
 mod send;
+mod sender_avatars;
 mod setup;
 mod signatures;
 mod threads;
@@ -123,6 +124,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!(error = %e, "could not load profile pictures");
     }
     live::spawn(state.clone());
+    sender_avatars::spawn(state.clone());
     mailindex::spawn(state.clone());
     send::spawn_sender(state.clone());
     auth::spawn_idp_refresh(state.clone());
@@ -154,6 +156,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/me/preferences", put(threads::put_preferences))
         .route("/me/avatar", put(activity::set_avatar).delete(activity::remove_avatar))
         .route("/users/{id}/avatar", get(activity::avatar))
+        .route("/sender-avatars/{key}", get(sender_avatars::serve))
         .route("/inboxes/{inbox}/activity", get(activity::feed))
         .route("/contacts", get(contacts::list))
         .route("/contacts/automatic", post(contacts::make_automatic))

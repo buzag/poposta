@@ -501,7 +501,7 @@ pub fn MailboxPage() -> impl IntoView {
                                     }><i inner_html=icon("star")></i></button>
                                 {mailbox_col}
                                 <div class="sender">
-                                    <span class=format!("avatar av-{}", t.sender_color)>{t.sender_initials.clone()}</span>
+                                    <crate::ui::SenderAvatar src=t.sender_avatar.clone() initials=t.sender_initials.clone() color=t.sender_color.clone()/>
                                     <span>{sender_line}</span>
                                 </div>
                                 <div class="summary">

@@ -84,7 +84,7 @@ pub struct ProxyQuery {
     sig: String,
 }
 
-fn forbidden_host(host: &str) -> bool {
+pub fn forbidden_host(host: &str) -> bool {
     let h = host.trim_matches(['[', ']']).to_lowercase();
     if h == "localhost" || h.ends_with(".local") || h.ends_with(".internal") {
         return true;

@@ -35,6 +35,7 @@ sha2 = "0.10"
 rand = "0.8"
 base64 = "0.22"
 url = "2"
+hickory-resolver = { version = "0.24", default-features = false, features = ["tokio-runtime", "system-config"] }
 time = "0.3"
 leptos = { workspace = true, features = ["ssr"] }
 leptos_axum = { workspace = true }

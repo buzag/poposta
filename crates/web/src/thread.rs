@@ -518,9 +518,9 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
                             view! {
                                 <details class="thread-item" open=open on:toggle=move |ev| fit_frames_in(&ev)>
                                     <summary>
-                                        <span class=format!("avatar av-{color}")>{initials}</span>
+                                        <crate::ui::SenderAvatar src=m.sender_avatar.clone() initials=initials color=color.to_string() brand=m.sender_brand/>
                                         <span class="thread-person">
-                                            <b>{m.from.display()}{m.unread.then(|| view! { <span class="unread-dot" title="Unread"></span> })}</b>
+                                            <b>{m.from.display()}{sender_mark(&m)}{m.unread.then(|| view! { <span class="unread-dot" title="Unread"></span> })}</b>
                                             <small>{m.preview.clone()}</small>
                                         </span>
                                         <time>{util::full_time(m.received_at)}</time>
@@ -791,5 +791,26 @@ fn LabelPicker(inbox_id: String, thread_id: String, have: Vec<String>, open: RwS
                 </div>
             </Show>
         </span>
+    }
+}
+
+/// After the sender's name: a check when our mail server verified the From
+/// domain (DMARC pass), a warning when the check failed.
+fn sender_mark(m: &Message) -> Option<AnyView> {
+    let domain = m.sender_domain.clone();
+    match m.sender_auth.as_deref() {
+        Some("pass") => {
+            let tip = if m.sender_brand {
+                format!("Verified sender: really from {domain}, with the logo {domain} publishes (BIMI)")
+            } else {
+                format!("Verified sender: really from {domain}")
+            };
+            Some(view! { <span class="sender-verified" title=tip.clone() aria-label=tip><i inner_html=icon("verified")></i></span> }.into_any())
+        }
+        Some("fail") => {
+            let tip = format!("Not verified: this message says it is from {domain}, but it failed our check (DMARC). Be careful with links, attachments and payment requests.");
+            Some(view! { <span class="sender-unverified" title=tip.clone() aria-label=tip><i inner_html=icon("alert")></i></span> }.into_any())
+        }
+        _ => None,
     }
 }

@@ -232,6 +232,9 @@ pub struct ThreadSummary {
     pub active: Vec<PresenceEntry>,
     /// Shown on Sent rows: "To: maya@…".
     pub sent_to: Option<String>,
+    /// The lead sender's public picture (brand logo or Gravatar), via our server.
+    #[serde(default)]
+    pub sender_avatar: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -291,6 +294,18 @@ pub struct Message {
     pub reply_all: ReplyDefaults,
     #[serde(default)]
     pub reply_sender: ReplyDefaults,
+    /// Outside sender's public picture (brand logo or Gravatar), via our server.
+    #[serde(default)]
+    pub sender_avatar: Option<String>,
+    /// The picture is the domain's verified brand logo (BIMI).
+    #[serde(default)]
+    pub sender_brand: bool,
+    /// Our mail server's check of the From domain: "pass", "fail" or none.
+    #[serde(default)]
+    pub sender_auth: Option<String>,
+    /// The From domain (what "verified" refers to).
+    #[serde(default)]
+    pub sender_domain: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

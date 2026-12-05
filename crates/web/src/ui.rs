@@ -245,3 +245,17 @@ pub fn Avatar(person: poposta_api_types::Person, #[prop(optional, into)] class: 
         None => view! { <span class=format!("avatar av-{} {class}", person.color) title=title>{person.initials.clone()}</span> }.into_any(),
     }
 }
+
+/// An outside sender: their public picture (brand logo or Gravatar, served
+/// by our server) or initials if there is none or it fails to load.
+#[component]
+pub fn SenderAvatar(src: Option<String>, initials: String, color: String, #[prop(optional)] brand: bool) -> impl IntoView {
+    let broken = RwSignal::new(false);
+    move || match (&src, broken.get()) {
+        (Some(s), false) => {
+            let class = if brand { "avatar photo brand" } else { "avatar photo" };
+            view! { <img class=class src=s.clone() alt="" loading="lazy" on:error=move |_| broken.set(true)/> }.into_any()
+        }
+        _ => view! { <span class=format!("avatar av-{color}")>{initials.clone()}</span> }.into_any(),
+    }
+}
