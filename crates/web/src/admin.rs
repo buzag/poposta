@@ -1693,6 +1693,14 @@ pub fn AuditLog() -> impl IntoView {
         });
     });
     let total = move || page.with(|p| p.as_ref().map(|p| p.total).unwrap_or(0));
+    let size = RwSignal::new(None::<AuditSize>);
+    Effect::new(move |_| {
+        spawn_local(async move {
+            if let Ok(s) = api::get::<AuditSize>("/admin/audit/size").await {
+                size.set(Some(s));
+            }
+        });
+    });
     let pager = move || {
         view! {
             <div class="pager">
@@ -1709,9 +1717,18 @@ pub fn AuditLog() -> impl IntoView {
         }
     };
     view! {
-        <div class="admin-body">
+        <div class="admin-body wide">
             <div class="page-head"><h1>"Audit log"</h1>{pager()}</div>
             <p class="hint">"Append-only. Sign-ins and sign-outs of every person, sends, deletes, membership and signature changes, and every thread action, from every client. Newest first, 100 per page."</p>
+            {move || size.get().map(|z| view! {
+                <p class="hint audit-size">
+                    {format!("{} entries, {} in the database{}. ",
+                        z.entries, util::human_size(z.bytes),
+                        z.since.map(|t| format!(", since {}", util::full_time(t))).unwrap_or_default())}
+                    {format!("Lately about {:.0} a day: at that rate it grows by roughly {} a year. It is never trimmed.",
+                        z.per_day, util::human_size(z.yearly_bytes))}
+                </p>
+            })}
             <section class="card">
                 <div class="table-wrap">
                 <table class="audit">

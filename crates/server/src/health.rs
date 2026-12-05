@@ -11,13 +11,13 @@ use crate::access;
 use crate::auth::CurrentUser;
 use crate::error::{ApiResult, AppError};
 use crate::AppState;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::Json;
 use chrono::{DateTime, Utc};
 use hickory_resolver::config::{NameServerConfigGroup, ResolverConfig, ResolverOpts};
 use hickory_resolver::error::ResolveErrorKind;
 use hickory_resolver::TokioAsyncResolver;
-use poposta_api_types::{ActionResult, Diagnostics, DiskUsage, HealthCheck, HealthNotice, HealthStatus};
+use poposta_api_types::{ActionResult, Diagnostics, DiskUsage, HealthCheck, HealthNotice, HealthStatus, MailboxHealth, MailboxHealthItem, Role};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -219,9 +219,10 @@ async fn server_checks(state: &AppState) -> Vec<Check> {
             .await;
         let pct = d.used as f64 * 100.0 / d.total().max(1) as f64;
         let left = days_left(&state.db, &d).await;
-        let status = if pct >= 95.0 || left.is_some_and(|l| l < 3.0) {
+        // Red when (nearly) full or full within a week; amber within a month.
+        let status = if pct >= 95.0 || left.is_some_and(|l| l <= 7.0) {
             Fail
-        } else if pct >= 85.0 || left.is_some_and(|l| l < 14.0) {
+        } else if pct >= 85.0 || left.is_some_and(|l| l < 31.0) {
             Warn
         } else {
             Good
@@ -236,7 +237,7 @@ async fn server_checks(state: &AppState) -> Vec<Check> {
                 format!("{pct:.0}% used, {} free of {}{forecast}", gb(d.avail), gb(d.total())),
             )
             .tell_users(match left {
-                Some(l) if l < 14.0 => format!("The server is running out of storage space ({pct:.0}% full, about {:.0} days left). When it is full, mail can no longer be received.", l.max(0.0)),
+                Some(l) if l < 31.0 => format!("The server is running out of storage space ({pct:.0}% full, about {:.0} days left). When it is full, mail can no longer be received.", l.max(0.0)),
                 _ => format!("The server is running out of storage space ({pct:.0}% full). When it is full, mail can no longer be received."),
             }),
         );
@@ -278,9 +279,10 @@ async fn queue_check(state: &AppState) -> Check {
         seen.values().min().copied()
     };
     let hours = oldest.map(|o| (now - o).num_minutes() as f64 / 60.0).unwrap_or(0.0);
-    let status = if hours >= 6.0 {
+    // Too old, or too many: a small team's queue is normally empty.
+    let status = if hours >= 6.0 || ids.len() >= 100 {
         Fail
-    } else if hours >= 1.0 {
+    } else if hours >= 1.0 || ids.len() >= 20 {
         Warn
     } else {
         Good
@@ -290,8 +292,12 @@ async fn queue_check(state: &AppState) -> Check {
     } else {
         format!("{} message(s) waiting, the oldest for at least {:.1} hours", ids.len(), hours)
     };
-    check("queue", None, status, "Outgoing mail queue", detail)
-        .tell_users("Some mail sent from here has been waiting over an hour to be delivered to its recipients.")
+    let tell = if hours >= 1.0 {
+        "Some mail sent from here has been waiting over an hour to be delivered to its recipients."
+    } else {
+        "Unusually much outgoing mail is waiting to be delivered."
+    };
+    check("queue", None, status, "Outgoing mail queue", detail).tell_users(tell)
 }
 
 // ---------------------------------------------------------------------------
@@ -709,6 +715,79 @@ pub async fn notices(State(s): State<AppState>, user: CurrentUser) -> ApiResult<
             })
             .collect(),
     ))
+}
+
+/// GET /api/v1/inboxes/{inbox}/health — the checks that matter to one
+/// mailbox, summed up in plain words for everyone using it (notes count as
+/// fine here; only warnings and problems change the colour).
+pub async fn mailbox(State(s): State<AppState>, user: CurrentUser, Path(inbox): Path<String>) -> ApiResult<Json<MailboxHealth>> {
+    let (inbox, _) = access::require(&s.db, &user, &inbox, Role::Viewer).await?;
+    let dom = inbox.domain.to_lowercase();
+    let rows: Vec<CheckRow> = sqlx::query_as(
+        "SELECT id, section, domain, status, title, detail, user_message, checked_at FROM health_checks
+         WHERE domain IS NULL OR domain = $1 ORDER BY section, position",
+    )
+    .bind(&dom)
+    .fetch_all(&s.db)
+    .await?;
+    let checks: Vec<HealthCheck> = rows.into_iter().map(to_check).collect();
+    let checked_at = checks.iter().map(|c| c.checked_at).max();
+    let user_status = |st: HealthStatus| if st == Note { Good } else { st };
+    let worst = |cs: &[&HealthCheck]| cs.iter().map(|c| user_status(c.status)).max().unwrap_or(Good);
+    let pick = |f: &dyn Fn(&HealthCheck) -> bool| checks.iter().filter(|c| f(c)).collect::<Vec<_>>();
+    let mut items = Vec::new();
+
+    let server = pick(&|c| c.id == "server:stalwart");
+    if let Some(c) = server.first() {
+        items.push(MailboxHealthItem {
+            key: "server".into(),
+            title: "Mail server".into(),
+            status: user_status(c.status),
+            detail: if c.status == Good { "Answering".into() } else { "Not answering: mail may not arrive or go out".into() },
+        });
+    }
+    let disks = pick(&|c| c.id.starts_with("server:disk:"));
+    if let Some(c) = disks.iter().max_by_key(|c| c.status) {
+        items.push(MailboxHealthItem { key: "storage".into(), title: "Storage space".into(), status: worst(&disks), detail: c.detail.clone() });
+    }
+    let queue = pick(&|c| c.id == "server:queue");
+    if let Some(c) = queue.first() {
+        items.push(MailboxHealthItem {
+            key: "queue".into(),
+            title: "Outgoing mail queue".into(),
+            status: user_status(c.status),
+            detail: if c.detail == "empty" { "Nothing waiting to be delivered".into() } else { c.detail.clone() },
+        });
+    }
+    let lists = pick(&|c| c.section == "blocklists");
+    if !lists.is_empty() {
+        let listed: Vec<String> = lists.iter().filter(|c| c.status == Fail).map(|c| c.title.clone()).collect();
+        let checked = lists.iter().filter(|c| c.status != Note).count();
+        items.push(MailboxHealthItem {
+            key: "blocklists".into(),
+            title: "Spam blocklists".into(),
+            status: worst(&lists),
+            detail: if !listed.is_empty() {
+                format!("Listed: {}", listed.join(", "))
+            } else if checked == 0 {
+                "Could not be checked this time".into()
+            } else {
+                format!("Not listed ({checked} checks against well-known lists)")
+            },
+        });
+    }
+    let dns = pick(&|c| c.section == "dns");
+    if !dns.is_empty() {
+        let bad: Vec<String> = dns.iter().filter(|c| c.status >= Warn).map(|c| c.title.clone()).collect();
+        items.push(MailboxHealthItem {
+            key: "dns".into(),
+            title: format!("Settings of @{dom} (DNS)"),
+            status: worst(&dns),
+            detail: if bad.is_empty() { "In order: mail can reach this mailbox and is signed when it leaves".into() } else { format!("Needs fixing: {}", bad.join(", ")) },
+        });
+    }
+    let status = items.iter().map(|i| i.status).max().unwrap_or(Good);
+    Ok(Json(MailboxHealth { status, items, checked_at }))
 }
 
 /// GET /api/v1/admin/diagnostics — every check, for PoPosta admins.

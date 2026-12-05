@@ -262,7 +262,7 @@ fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoVie
                 </A>
                 <Show when=move || current.get().is_some()>
                     <A href=move || format!("/i/{}/stats", slug.get()) attr:class="nav-button">
-                        <i inner_html=icon("chart")></i><span>"Statistics"</span>
+                        <i inner_html=icon("chart")></i><span>"Statistics"</span><crate::stats::HealthDot slug/>
                     </A>
                 </Show>
             </nav>

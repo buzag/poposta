@@ -1185,3 +1185,49 @@ img.avatar.brand { object-fit: contain; background: #fff; box-shadow: inset 0 0 
 .work-row input, .work-row select, .work-row textarea { font: inherit; font-weight: 400; }
 .work-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .warning-text { color: var(--danger); font-size: .88rem; }
+
+/* Status dots: server health for everyone, per-domain overview for admins. */
+.status-dot { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--online); vertical-align: middle; }
+.status-dot.note { background: var(--online); box-shadow: 0 0 0 2px color-mix(in srgb, var(--online) 30%, transparent); }
+.status-dot.warn { background: #d99a1e; }
+.status-dot.fail { background: var(--danger); }
+.status-dot.none { background: var(--line); }
+.nav-button .status-dot { width: 8px; height: 8px; margin-left: auto; }
+.mailbox-health h2 { display: flex; align-items: center; gap: 8px; }
+.health-summary { margin: 0 0 10px; font-weight: 600; }
+.health-summary.ok { color: var(--online); }
+.health-summary.warn { color: var(--warn-ink); }
+.health-summary.fail { color: var(--danger); }
+.health-items { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 8px; }
+.health-items li { display: grid; grid-template-columns: 10px minmax(120px, 200px) 1fr; gap: 10px; align-items: baseline; }
+.health-items .status-dot { align-self: center; }
+.health-title { font-weight: 600; }
+.health-detail { color: var(--muted); overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .health-items li { grid-template-columns: 10px 1fr; }
+  .health-detail { grid-column: 2; }
+}
+.stats-help summary { cursor: pointer; display: flex; align-items: center; gap: 8px; font-weight: 600; list-style: none; }
+.stats-help summary::-webkit-details-marker { display: none; }
+.stats-help summary i { display: inline-flex; width: 18px; height: 18px; color: var(--accent); }
+.stats-help[open] summary { margin-bottom: 6px; }
+.help-body { max-width: 72ch; }
+.help-body h3 { font-size: .92rem; margin: 14px 0 4px; }
+.help-body p, .help-body ul { margin: 0 0 6px; line-height: 1.5; }
+.help-body ul { padding-left: 20px; }
+.diag-overview .overview { width: 100%; border-collapse: collapse; font-size: .88rem; }
+.overview th { text-align: center; color: var(--muted); font-weight: 600; font-size: .78rem; padding: 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.overview th:nth-child(2) { text-align: left; }
+.overview td { padding: 8px 6px; border-bottom: 1px solid var(--line-soft); text-align: center; }
+.overview td:nth-child(2) { text-align: left; font-weight: 600; white-space: nowrap; }
+.overview td:first-child, .overview th:first-child { width: 18px; }
+.overview a { color: inherit; text-decoration: none; }
+.overview a:hover { text-decoration: underline; }
+.overview .server-parts { text-align: left; }
+.part { display: inline-flex; align-items: center; gap: 6px; margin-right: 16px; white-space: nowrap; }
+.legend { margin-top: 10px; display: flex; flex-wrap: wrap; row-gap: 4px; }
+.admin-body.wide { max-width: none; margin: 0; }
+/* Long thread ids and addresses wrap, so the table fits without sideways scrolling. */
+.audit td:first-child { white-space: normal; min-width: 12ch; }
+.audit td:nth-child(2), .audit td:nth-child(3) { overflow-wrap: break-word; }
+.audit td:nth-child(5) { overflow-wrap: anywhere; min-width: 18ch; }

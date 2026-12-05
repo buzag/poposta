@@ -634,6 +634,32 @@ pub async fn audit_handler(State(s): State<AppState>, user: CurrentUser, Query(q
     Ok(Json(audit_log(&s, &user, &q).await?))
 }
 
+/// GET /api/v1/admin/audit/size — how big the audit log is and how fast it
+/// grows (entries of the last 30 days, or since the first one).
+pub async fn audit_size(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<AuditSize>> {
+    require_admin(&user)?;
+    let (entries, bytes, since, recent, avg_row): (i64, i64, Option<DateTime<Utc>>, i64, Option<f64>) = sqlx::query_as(
+        "SELECT count(*), pg_total_relation_size('audit_log'), min(at),
+                count(*) FILTER (WHERE at > now() - interval '30 days'),
+                (SELECT avg(pg_column_size(a.*))::float8 FROM (SELECT * FROM audit_log ORDER BY id DESC LIMIT 1000) a)
+         FROM audit_log",
+    )
+    .fetch_one(&s.db)
+    .await?;
+    let days = since.map(|t| ((Utc::now() - t).num_seconds() as f64 / 86_400.0).clamp(1.0, 30.0)).unwrap_or(1.0);
+    let per_day = recent as f64 / days;
+    // A new entry costs its row plus the row header and two index entries;
+    // the table's own size is mostly empty pages while it is small.
+    let per_entry = (avg_row.unwrap_or(100.0) + 110.0) * 1.15;
+    Ok(Json(AuditSize {
+        entries,
+        bytes,
+        since: since.map(|t| t.timestamp_millis()),
+        per_day,
+        yearly_bytes: (per_day * 365.0 * per_entry) as i64,
+    }))
+}
+
 /// Every few minutes: Stalwart groups vs Postgres. Repairs service-account
 /// membership and aliases; reports inboxes whose group has disappeared.
 pub fn spawn_reconciler(s: AppState) {

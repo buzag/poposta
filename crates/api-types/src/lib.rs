@@ -1103,6 +1103,40 @@ pub struct DiskUsage {
     pub days_left: Option<f64>,
 }
 
+/// One line of a mailbox's health card, in plain words for every user.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MailboxHealthItem {
+    /// server | storage | queue | blocklists | dns
+    pub key: String,
+    pub title: String,
+    pub status: HealthStatus,
+    pub detail: String,
+}
+
+/// The server's health as it affects one mailbox (GET /inboxes/{inbox}/health).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MailboxHealth {
+    /// The worst item: Ok, Warn or Fail (notes count as Ok here).
+    pub status: HealthStatus,
+    pub items: Vec<MailboxHealthItem>,
+    /// When the server last checked; None before the first run.
+    pub checked_at: Option<Millis>,
+}
+
+/// How big the audit log is and how fast it grows (GET /admin/audit/size).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AuditSize {
+    pub entries: i64,
+    /// Table and indexes on disk.
+    pub bytes: i64,
+    /// The oldest entry.
+    pub since: Option<Millis>,
+    /// Entries per day over the last 30 days (or since the first entry).
+    pub per_day: f64,
+    /// Expected growth in a year at that rate.
+    pub yearly_bytes: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Diagnostics {
     pub checks: Vec<HealthCheck>,
