@@ -6,6 +6,7 @@ use crate::access::{self, Boxes, InboxRow};
 use crate::error::ApiResult;
 use crate::AppState;
 use chrono::{DateTime, Utc};
+use poposta_core::classify::{self, Kind};
 use poposta_core::subaddress;
 use poposta_stalwart::{list, s};
 use serde_json::{json, Value};
@@ -18,6 +19,19 @@ use uuid::Uuid;
 pub const EMAIL_PROPS: &[&str] = &[
     "id", "threadId", "mailboxIds", "keywords", "receivedAt", "from", "to", "cc", "subject", "preview",
     "hasAttachment", "messageId", "header:Authentication-Results:asText:all",
+    // For telling people from machines (statistics, "Waiting for reply").
+    // Headers defined by RFC 5322/2369 allow only their parsed form or raw
+    // (RFC 8621 4.1.2), so those are read raw.
+    "header:Auto-Submitted:asText", "header:Precedence:asText", "header:List-Id:asText",
+    "header:List-Unsubscribe:asRaw", "header:Feedback-ID:asText", "header:X-Auto-Response-Suppress:asText",
+    "header:Return-Path:asRaw", "header:Content-Type:asRaw", "header:X-SES-Outgoing:asText",
+    "header:X-Mailgun-Sid:asText", "header:X-SG-EID:asText", "header:X-MC-User:asText", "header:X-PM-Message-Id:asText",
+];
+
+/// Header fields that only bulk-mail services add.
+const BULK_HEADERS: &[&str] = &[
+    "header:X-SES-Outgoing:asText", "header:X-Mailgun-Sid:asText", "header:X-SG-EID:asText", "header:X-MC-User:asText",
+    "header:X-PM-Message-Id:asText",
 ];
 
 fn locks() -> &'static std::sync::Mutex<HashMap<Uuid, Arc<Mutex<()>>>> {
@@ -58,6 +72,15 @@ pub fn spawn(state: AppState) {
                     }
                 }
             }
+        }
+    });
+
+    // Mail indexed before classification existed.
+    let s3 = state.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        if let Err(e) = backfill_kinds(&s3).await {
+            tracing::warn!(error = %e, "classifying older mail failed");
         }
     });
 
@@ -319,17 +342,26 @@ async fn upsert(state: &AppState, inbox: Uuid, account: &str, boxes: &Boxes, e: 
     let auth = (!is_sent && !is_draft).then(|| {
         crate::sender_avatars::auth_from_headers(&e["header:Authentication-Results:asText:all"], from["email"].as_str().unwrap_or(""))
     });
+    // Person, machine or bounce? And is it just a "thank you"?
+    let (kind, closing) = if is_sent || is_draft {
+        (None, false)
+    } else {
+        let kind = classify_email(&state.db, inbox, e).await?;
+        let closing = kind == Kind::Human && classify::is_closing(e["preview"].as_str().unwrap_or(""));
+        (Some(kind.as_str()), closing)
+    };
     // was_sent: the row was already indexed as sent mail. Mail sent through
     // PoPosta is indexed first as a held draft and becomes sent mail later.
     let (inserted, was_sent): (bool, bool) = sqlx::query_as(
         "WITH old AS (SELECT is_sent AND NOT is_draft AS was_sent FROM mail_index WHERE inbox_id = $1 AND email_id = $2)
          INSERT INTO mail_index (inbox_id, email_id, thread_id, received_at, mailbox_ids, keywords, from_name, from_email,
-            to_json, cc_json, subject, preview, has_attachment, message_id, is_sent, is_draft, in_inbox, in_trash, in_spam, labels, auth)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
+            to_json, cc_json, subject, preview, has_attachment, message_id, is_sent, is_draft, in_inbox, in_trash, in_spam, labels, auth,
+            kind, closing)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
          ON CONFLICT (inbox_id, email_id) DO UPDATE SET thread_id = EXCLUDED.thread_id, mailbox_ids = EXCLUDED.mailbox_ids,
             keywords = EXCLUDED.keywords, is_sent = EXCLUDED.is_sent, is_draft = EXCLUDED.is_draft, in_inbox = EXCLUDED.in_inbox,
             in_trash = EXCLUDED.in_trash, in_spam = EXCLUDED.in_spam, labels = EXCLUDED.labels, preview = EXCLUDED.preview,
-            auth = COALESCE(EXCLUDED.auth, mail_index.auth)
+            auth = COALESCE(EXCLUDED.auth, mail_index.auth), kind = EXCLUDED.kind, closing = EXCLUDED.closing
          RETURNING (xmax = 0), COALESCE((SELECT was_sent FROM old), false)",
     )
     .bind(inbox)
@@ -353,6 +385,8 @@ async fn upsert(state: &AppState, inbox: Uuid, account: &str, boxes: &Boxes, e: 
     .bind(has(&boxes.junk))
     .bind(&labels)
     .bind(auth)
+    .bind(kind)
+    .bind(closing)
     .fetch_one(&state.db)
     .await?;
     // Newly sent mail (new, or a held draft that just went out): its
@@ -377,6 +411,76 @@ async fn upsert(state: &AppState, inbox: Uuid, account: &str, boxes: &Boxes, e: 
         let name = from["name"].as_str().unwrap_or("");
         if let Err(err) = crate::contacts::record_received(&state.db, inbox, &email, name).await {
             tracing::warn!(%err, "address book update failed");
+        }
+    }
+    Ok(())
+}
+
+/// Classifies one received message (JMAP Email with EMAIL_PROPS). A
+/// person's correction for the sender or its domain wins over the rules.
+pub async fn classify_email(db: &sqlx::PgPool, inbox: Uuid, e: &Value) -> ApiResult<Kind> {
+    let from_email = e["from"][0]["email"].as_str().unwrap_or("").trim().to_lowercase();
+    let domain = from_email.rsplit_once('@').map(|(_, d)| format!("@{d}")).unwrap_or_default();
+    let (by_address, by_domain, wrote): (Option<String>, Option<String>, bool) = sqlx::query_as(
+        "SELECT (SELECT kind FROM sender_kinds WHERE inbox_id = $1 AND sender = $2),
+                (SELECT kind FROM sender_kinds WHERE inbox_id = $1 AND sender = $3),
+                EXISTS (SELECT 1 FROM contacts WHERE inbox_id = $1 AND email = $2 AND use_count > 0)",
+    )
+    .bind(inbox)
+    .bind(&from_email)
+    .bind(&domain)
+    .fetch_one(db)
+    .await?;
+    if let Some(k) = by_address.or(by_domain).as_deref().and_then(Kind::parse) {
+        return Ok(k);
+    }
+    let h = |name: &str| e[name].as_str();
+    Ok(classify::classify(&classify::Signals {
+        from_email: &from_email,
+        subject: e["subject"].as_str().unwrap_or(""),
+        auto_submitted: h("header:Auto-Submitted:asText"),
+        precedence: h("header:Precedence:asText"),
+        list_id: h("header:List-Id:asText"),
+        list_unsubscribe: h("header:List-Unsubscribe:asRaw"),
+        feedback_id: h("header:Feedback-ID:asText"),
+        auto_response_suppress: h("header:X-Auto-Response-Suppress:asText"),
+        return_path: h("header:Return-Path:asRaw"),
+        content_type: h("header:Content-Type:asRaw"),
+        bulk_sender_header: BULK_HEADERS.iter().any(|b| h(b).is_some_and(|v| !v.trim().is_empty())),
+        we_wrote_to_them: wrote,
+    }))
+}
+
+/// Classifies mail indexed before classification existed (newest first,
+/// a few thousand per mailbox per start).
+pub async fn backfill_kinds(state: &AppState) -> ApiResult<()> {
+    for inbox in access::all_inboxes(&state.db).await? {
+        let Some(account) = inbox.stalwart_account_id.clone() else { continue };
+        let ids: Vec<(String,)> = sqlx::query_as(
+            "SELECT email_id FROM mail_index WHERE inbox_id = $1 AND kind IS NULL AND NOT is_sent AND NOT is_draft
+             ORDER BY received_at DESC LIMIT 5000",
+        )
+        .bind(inbox.id)
+        .fetch_all(&state.db)
+        .await?;
+        let ids: Vec<String> = ids.into_iter().map(|(i,)| i).collect();
+        let mut done = 0;
+        for chunk in ids.chunks(200) {
+            for e in get_emails(state, &account, chunk).await? {
+                let kind = classify_email(&state.db, inbox.id, &e).await?;
+                let closing = kind == Kind::Human && classify::is_closing(e["preview"].as_str().unwrap_or(""));
+                sqlx::query("UPDATE mail_index SET kind = $3, closing = $4 WHERE inbox_id = $1 AND email_id = $2")
+                    .bind(inbox.id)
+                    .bind(s(&e["id"]))
+                    .bind(kind.as_str())
+                    .bind(closing)
+                    .execute(&state.db)
+                    .await?;
+                done += 1;
+            }
+        }
+        if done > 0 {
+            tracing::info!(inbox = %inbox.slug, messages = done, "classified older mail");
         }
     }
     Ok(())

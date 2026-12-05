@@ -83,7 +83,8 @@ async fn folder_counts(db: &sqlx::PgPool, user: Uuid, inbox: Uuid) -> ApiResult<
         .bind(inbox)
         .fetch_one(db)
         .await?;
-    Ok(FolderCounts { inbox_unread, assigned_to_me, drafts, spam_unread })
+    let waiting = crate::stats::waiting_count(db, inbox).await?;
+    Ok(FolderCounts { inbox_unread, assigned_to_me, drafts, spam_unread, waiting })
 }
 
 pub async fn me(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<Me>> {
@@ -145,6 +146,7 @@ async fn summaries(s: &AppState, user: &CurrentUser, inboxes: &[InboxRow], f: Li
         (Some(Folder::Assigned), _) => {
             "EXISTS (SELECT 1 FROM assignments a WHERE a.inbox_id = t.inbox_id AND a.thread_id = t.thread_id AND a.assignee_id = $1)"
         }
+        (Some(Folder::Waiting), _) => crate::stats::WAITING_COND,
         (Some(Folder::Sent), _) => "t.any_sent AND NOT t.all_hidden",
         (Some(Folder::Spam), _) => "t.in_spam",
         (Some(Folder::Trash), _) => "t.in_trash",

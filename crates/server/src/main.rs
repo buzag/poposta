@@ -15,6 +15,7 @@ mod auth;
 mod bots;
 mod config;
 mod error;
+mod health;
 mod html;
 mod live;
 mod mailindex;
@@ -26,6 +27,7 @@ mod send;
 mod sender_avatars;
 mod setup;
 mod signatures;
+mod stats;
 mod threads;
 
 use axum::{
@@ -129,6 +131,7 @@ async fn main() -> anyhow::Result<()> {
     send::spawn_sender(state.clone());
     auth::spawn_idp_refresh(state.clone());
     admin::spawn_reconciler(state.clone());
+    health::spawn(state.clone());
 
     let api = Router::new()
         .route("/me", get(threads::me))
@@ -158,6 +161,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/users/{id}/avatar", get(activity::avatar))
         .route("/sender-avatars/{key}", get(sender_avatars::serve))
         .route("/inboxes/{inbox}/activity", get(activity::feed))
+        .route("/health", get(health::notices))
+        .route("/admin/diagnostics", get(health::diagnostics))
+        .route("/admin/diagnostics/run", post(health::run_now))
+        .route("/inboxes/{inbox}/stats", get(stats::get))
+        .route("/inboxes/{inbox}/sender-kinds", put(stats::set_sender_kind))
         .route("/contacts", get(contacts::list))
         .route("/contacts/automatic", post(contacts::make_automatic))
         .route("/contacts/{id}", put(contacts::update).delete(contacts::delete))

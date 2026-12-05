@@ -11,11 +11,13 @@ mod avatar;
 mod api;
 mod compose;
 mod contacts;
+mod diagnostics;
 mod dialogs;
 mod live;
 mod mailbox;
 mod shell;
 mod state;
+mod stats;
 mod thread;
 mod ui;
 mod util;
@@ -109,12 +111,14 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("invites/:email") view=admin::InviteDetail/>
                     <Route path=path!("domains") view=admin::Mailboxes/>
                     <Route path=path!("system") view=admin::System/>
+                    <Route path=path!("diagnostics") view=diagnostics::DiagnosticsPage/>
                     <Route path=path!("audit") view=admin::AuditLog/>
                     <Route path=path!("") view=admin::Mailboxes/>
                 </ParentRoute>
                 <ParentRoute path=path!("/i/:inbox") view=shell::MailShell>
                     <Route path=path!("t/:thread") view=thread::ThreadPage/>
                     <Route path=path!("contacts") view=contacts::AddressBook/>
+                    <Route path=path!("stats") view=stats::StatsPage/>
                     <Route path=path!("label/:label") view=mailbox::MailboxPage/>
                     <Route path=path!("search") view=mailbox::MailboxPage/>
                     <Route path=path!(":folder") view=mailbox::MailboxPage/>

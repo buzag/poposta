@@ -100,6 +100,10 @@ pub struct FolderCounts {
     pub assigned_to_me: i64,
     pub drafts: i64,
     pub spam_unread: i64,
+    /// Conversations in the Inbox whose last message is from a person and
+    /// has no answer yet (the same for the whole team).
+    #[serde(default)]
+    pub waiting: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -137,6 +141,7 @@ pub enum Folder {
     Inbox,
     Starred,
     Assigned,
+    Waiting,
     Sent,
     Drafts,
     All,
@@ -150,6 +155,7 @@ impl Folder {
             "inbox" => Folder::Inbox,
             "starred" => Folder::Starred,
             "assigned" => Folder::Assigned,
+            "waiting" => Folder::Waiting,
             "sent" => Folder::Sent,
             "drafts" => Folder::Drafts,
             "all" => Folder::All,
@@ -163,6 +169,7 @@ impl Folder {
             Folder::Inbox => "inbox",
             Folder::Starred => "starred",
             Folder::Assigned => "assigned",
+            Folder::Waiting => "waiting",
             Folder::Sent => "sent",
             Folder::Drafts => "drafts",
             Folder::All => "all",
@@ -175,6 +182,7 @@ impl Folder {
             Folder::Inbox => "Inbox",
             Folder::Starred => "Starred",
             Folder::Assigned => "Assigned to me",
+            Folder::Waiting => "Waiting for reply",
             Folder::Sent => "Sent",
             Folder::Drafts => "Drafts",
             Folder::All => "All mail",
@@ -182,8 +190,9 @@ impl Folder {
             Folder::Trash => "Trash",
         }
     }
-    pub const RAIL: [Folder; 8] = [
+    pub const RAIL: [Folder; 9] = [
         Folder::Inbox,
+        Folder::Waiting,
         Folder::Starred,
         Folder::Assigned,
         Folder::Sent,
@@ -1019,4 +1028,151 @@ pub struct ActivityItem {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AvatarUpload {
     pub data_url: String,
+}
+
+// ---------------------------------------------------------------------------
+// Health checks and diagnostics
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HealthStatus {
+    Ok,
+    Note,
+    Warn,
+    Fail,
+}
+
+impl HealthStatus {
+    pub fn parse(s: &str) -> HealthStatus {
+        match s {
+            "fail" => HealthStatus::Fail,
+            "warn" => HealthStatus::Warn,
+            "note" => HealthStatus::Note,
+            _ => HealthStatus::Ok,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HealthStatus::Ok => "ok",
+            HealthStatus::Note => "note",
+            HealthStatus::Warn => "warn",
+            HealthStatus::Fail => "fail",
+        }
+    }
+}
+
+/// One check the server ran (disk, a DNS record, a blocklist, the queue).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HealthCheck {
+    pub id: String,
+    /// server | dns | blocklists
+    pub section: String,
+    pub domain: Option<String>,
+    pub status: HealthStatus,
+    pub title: String,
+    pub detail: String,
+    /// Plain-language text shown to every user of the affected mailboxes.
+    pub user_message: Option<String>,
+    pub checked_at: Millis,
+}
+
+/// A problem every mailbox user should know about, so they can call an admin.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HealthNotice {
+    pub id: String,
+    pub status: HealthStatus,
+    pub message: String,
+    /// Technical details to copy and send to the admin.
+    pub details: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DiskUsage {
+    pub path: String,
+    pub used_bytes: i64,
+    pub total_bytes: i64,
+    /// At the growth rate of the last days; None when not growing.
+    pub days_left: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Diagnostics {
+    pub checks: Vec<HealthCheck>,
+    pub disk: Vec<DiskUsage>,
+    /// A run is in progress right now.
+    pub running: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Mailbox statistics
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DayCount {
+    /// YYYY-MM-DD (UTC)
+    pub day: String,
+    pub human: i64,
+    pub automatic: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PersonStats {
+    pub person: Person,
+    pub replies: i64,
+    pub median_response_secs: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaitingThread {
+    pub thread_id: String,
+    pub subject: String,
+    pub from_name: String,
+    pub from_email: String,
+    /// The first unanswered message of the person's turn.
+    pub since: Millis,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SenderCount {
+    pub email: String,
+    pub name: String,
+    pub count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MailboxStats {
+    /// week | month
+    pub period: String,
+    pub since: Millis,
+    pub received_human: i64,
+    pub received_automatic: i64,
+    pub received_bounces: i64,
+    pub daily: Vec<DayCount>,
+    /// Mail sent from the mailbox in the period.
+    pub replies_team: i64,
+    pub replies_mine: i64,
+    /// Answers to a person's message, and their median time (wall clock).
+    pub answered_team: i64,
+    pub median_response_team_secs: Option<i64>,
+    pub answered_mine: i64,
+    pub median_response_mine_secs: Option<i64>,
+    /// Per person: only for PoPosta admins.
+    pub people: Option<Vec<PersonStats>>,
+    pub waiting_total: i64,
+    pub waiting_over_day: i64,
+    pub waiting_over_3_days: i64,
+    pub waiting: Vec<WaitingThread>,
+    pub top_automatic: Vec<SenderCount>,
+    /// May correct "automatic" / "from a person" (User role and up).
+    pub can_correct: bool,
+}
+
+/// "Mail from this sender is automatic" (or "is from a person").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SenderKindUpdate {
+    /// An address, or "@domain" for everything from that domain.
+    pub sender: String,
+    /// human | auto
+    pub kind: String,
 }

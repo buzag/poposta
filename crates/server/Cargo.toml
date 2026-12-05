@@ -37,5 +37,6 @@ base64 = "0.22"
 url = "2"
 hickory-resolver = { version = "0.24", default-features = false, features = ["tokio-runtime", "system-config"] }
 time = "0.3"
+libc = "0.2"
 leptos = { workspace = true, features = ["ssr"] }
 leptos_axum = { workspace = true }

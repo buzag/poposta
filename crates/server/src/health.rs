@@ -1,0 +1,765 @@
+//! The server's own health checks: disk space (with a "full in N days"
+//! forecast), the mail server, the outgoing queue, each domain's DNS records
+//! (compared with the ones Stalwart asks for) and spam blocklists.
+//!
+//! Results go to `health_checks`. Admins see all of them on the diagnostics
+//! page; problems that stop mail from working also carry a plain-language
+//! `user_message`, shown as a banner to everyone using an affected mailbox so
+//! they can call an admin.
+
+use crate::access;
+use crate::auth::CurrentUser;
+use crate::error::{ApiResult, AppError};
+use crate::AppState;
+use axum::extract::State;
+use axum::Json;
+use chrono::{DateTime, Utc};
+use hickory_resolver::config::{NameServerConfigGroup, ResolverConfig, ResolverOpts};
+use hickory_resolver::error::ResolveErrorKind;
+use hickory_resolver::TokioAsyncResolver;
+use poposta_api_types::{ActionResult, Diagnostics, DiskUsage, HealthCheck, HealthNotice, HealthStatus};
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use HealthStatus::{Fail, Note, Ok as Good, Warn};
+
+/// Blocklists for the server's IP: (zone, test entry that must be listed).
+/// Each is asked on its own nameservers (public resolvers get refused), and
+/// only after its test entry answers, so "clean" really means clean.
+const IP_LISTS: &[(&str, &str)] = &[
+    ("zen.spamhaus.org", "2.0.0.127"),
+    ("bl.spamcop.net", "2.0.0.127"),
+    ("b.barracudacentral.org", "2.0.0.127"),
+    ("psbl.surriel.com", "2.0.0.127"),
+    ("bl.mailspike.net", "2.0.0.127"),
+    ("dnsbl-1.uceprotect.net", "2.0.0.127"),
+];
+const DOMAIN_LISTS: &[(&str, &str)] = &[("dbl.spamhaus.org", "dbltest.com"), ("multi.uribl.com", "test.uribl.com")];
+
+const ASK_ADMIN: &str = "Please tell your PoPosta administrator.";
+
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+struct Check {
+    id: String,
+    domain: Option<String>,
+    status: HealthStatus,
+    title: String,
+    detail: String,
+    user_message: Option<String>,
+}
+
+fn check(id: impl Into<String>, domain: Option<&str>, status: HealthStatus, title: impl Into<String>, detail: impl Into<String>) -> Check {
+    Check { id: id.into(), domain: domain.map(String::from), status, title: title.into(), detail: detail.into(), user_message: None }
+}
+
+impl Check {
+    /// Shown to mailbox users, but only while the check warns or fails.
+    fn tell_users(mut self, text: impl Into<String>) -> Check {
+        if self.status >= Warn {
+            self.user_message = Some(format!("{} {ASK_ADMIN}", text.into()));
+        }
+        self
+    }
+}
+
+pub fn spawn(state: AppState) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        let mut round: u64 = 0;
+        loop {
+            // Server every 15 minutes, DNS and blocklists every hour.
+            run(&state, round % 4 == 0).await;
+            round += 1;
+            tokio::time::sleep(Duration::from_secs(15 * 60)).await;
+        }
+    });
+}
+
+async fn run(state: &AppState, with_dns: bool) {
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let server = server_checks(state).await;
+    save(state, "server", server).await;
+    if with_dns {
+        match state.st.domain_details().await {
+            Ok(domains) => {
+                let (dns, ips) = dns_checks(&domains).await;
+                save(state, "dns", dns).await;
+                let names: Vec<String> = domains.iter().filter(|d| d.enabled).map(|d| d.name.clone()).collect();
+                save(state, "blocklists", blocklist_checks(&ips, &names).await).await;
+            }
+            Err(e) => tracing::warn!(error = %e, "health: could not read domains"),
+        }
+    }
+    RUNNING.store(false, Ordering::SeqCst);
+}
+
+async fn save(state: &AppState, section: &str, checks: Vec<Check>) {
+    let r: Result<(), sqlx::Error> = async {
+        let mut tx = state.db.begin().await?;
+        sqlx::query("DELETE FROM health_checks WHERE section = $1").bind(section).execute(&mut *tx).await?;
+        for (i, c) in checks.iter().enumerate() {
+            sqlx::query(
+                "INSERT INTO health_checks (id, section, domain, status, title, detail, user_message, position)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (id) DO NOTHING",
+            )
+            .bind(format!("{section}:{}", c.id))
+            .bind(section)
+            .bind(&c.domain)
+            .bind(c.status.as_str())
+            .bind(&c.title)
+            .bind(&c.detail)
+            .bind(&c.user_message)
+            .bind(i as i32)
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await
+    }
+    .await;
+    if let Err(e) = r {
+        tracing::warn!(error = %e, section, "health: could not save results");
+    }
+    let bad: Vec<&str> = checks.iter().filter(|c| c.status >= Warn).map(|c| c.title.as_str()).collect();
+    if !bad.is_empty() {
+        tracing::warn!(section, problems = ?bad, "health checks found problems");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Server: mail engine, disk, queue
+// ---------------------------------------------------------------------------
+
+struct Disk {
+    path: String,
+    used: i64,
+    avail: i64,
+}
+
+impl Disk {
+    fn total(&self) -> i64 {
+        self.used + self.avail
+    }
+}
+
+fn disks() -> Vec<Disk> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for path in ["/", "/data"] {
+        let Ok(c) = std::ffi::CString::new(path) else { continue };
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: c is a valid C string, st a properly sized out-parameter.
+        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+            continue;
+        }
+        #[allow(clippy::unnecessary_cast)]
+        let (blocks, bfree, bavail, frsize, fsid) = (st.f_blocks as i64, st.f_bfree as i64, st.f_bavail as i64, st.f_frsize as i64, st.f_fsid as u64);
+        if blocks == 0 || !seen.insert(fsid) {
+            continue;
+        }
+        out.push(Disk { path: path.into(), used: (blocks - bfree) * frsize, avail: bavail * frsize });
+    }
+    out
+}
+
+/// Days until full at the growth rate of (up to) the last week, from the
+/// samples taken every 15 minutes. None while the disk is not growing.
+async fn days_left(db: &sqlx::PgPool, d: &Disk) -> Option<f64> {
+    let row: Option<(DateTime<Utc>, i64)> = sqlx::query_as(
+        "SELECT at, used_bytes FROM disk_samples WHERE path = $1 AND at >= now() - interval '7 days' ORDER BY at LIMIT 1",
+    )
+    .bind(&d.path)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    let (at, used_then) = row?;
+    let days = (Utc::now() - at).num_seconds() as f64 / 86_400.0;
+    if days < 1.0 {
+        return None;
+    }
+    let per_day = (d.used - used_then) as f64 / days;
+    (per_day > 0.0).then(|| d.avail as f64 / per_day)
+}
+
+fn gb(bytes: i64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1e9)
+}
+
+async fn server_checks(state: &AppState) -> Vec<Check> {
+    let mut out = Vec::new();
+
+    let stalwart = state.st.domains().await;
+    out.push(
+        check(
+            "stalwart",
+            None,
+            if stalwart.is_ok() { Good } else { Fail },
+            "Mail server (Stalwart)",
+            match &stalwart {
+                Ok(_) => "answering".to_string(),
+                Err(e) => format!("not answering at {}: {e}", state.cfg.stalwart.base_url),
+            },
+        )
+        .tell_users("The mail server is not responding: new mail may not arrive and sending may fail."),
+    );
+
+    for d in disks() {
+        let _ = sqlx::query("INSERT INTO disk_samples (path, used_bytes, total_bytes) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+            .bind(&d.path)
+            .bind(d.used)
+            .bind(d.total())
+            .execute(&state.db)
+            .await;
+        let pct = d.used as f64 * 100.0 / d.total().max(1) as f64;
+        let left = days_left(&state.db, &d).await;
+        let status = if pct >= 95.0 || left.is_some_and(|l| l < 3.0) {
+            Fail
+        } else if pct >= 85.0 || left.is_some_and(|l| l < 14.0) {
+            Warn
+        } else {
+            Good
+        };
+        let forecast = left.map(|l| format!(", full in about {:.0} days at the current rate", l.max(0.0))).unwrap_or_default();
+        out.push(
+            check(
+                format!("disk:{}", d.path),
+                None,
+                status,
+                format!("Disk space ({})", d.path),
+                format!("{pct:.0}% used, {} free of {}{forecast}", gb(d.avail), gb(d.total())),
+            )
+            .tell_users(match left {
+                Some(l) if l < 14.0 => format!("The server is running out of storage space ({pct:.0}% full, about {:.0} days left). When it is full, mail can no longer be received.", l.max(0.0)),
+                _ => format!("The server is running out of storage space ({pct:.0}% full). When it is full, mail can no longer be received."),
+            }),
+        );
+    }
+    let _ = sqlx::query("DELETE FROM disk_samples WHERE at < now() - interval '35 days'").execute(&state.db).await;
+
+    if stalwart.is_ok() {
+        out.push(queue_check(state).await);
+    }
+    out
+}
+
+/// Outgoing mail that has waited in the queue for over an hour. Stalwart's
+/// queue ids are remembered between runs to know how long each has waited.
+async fn queue_check(state: &AppState) -> Check {
+    static FIRST_SEEN: OnceLock<Mutex<HashMap<String, DateTime<Utc>>>> = OnceLock::new();
+    let ids: Result<Vec<String>, String> = async {
+        let aid = state.st.admin_account_id().await.map_err(|e| e.to_string())?;
+        let r = state
+            .st
+            .admin(vec![json!(["x:QueuedMessage/query", {"accountId": aid}, "0"])])
+            .await
+            .map_err(|e| e.to_string())?;
+        let body = r.get("0").map_err(|e| e.to_string())?;
+        Ok(body["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default())
+    }
+    .await;
+    let ids = match ids {
+        Ok(i) => i,
+        Err(e) => return check("queue", None, Note, "Outgoing mail queue", format!("could not read: {e}")),
+    };
+    let now = Utc::now();
+    let oldest = {
+        let mut seen = FIRST_SEEN.get_or_init(Default::default).lock().unwrap();
+        seen.retain(|id, _| ids.contains(id));
+        for id in &ids {
+            seen.entry(id.clone()).or_insert(now);
+        }
+        seen.values().min().copied()
+    };
+    let hours = oldest.map(|o| (now - o).num_minutes() as f64 / 60.0).unwrap_or(0.0);
+    let status = if hours >= 6.0 {
+        Fail
+    } else if hours >= 1.0 {
+        Warn
+    } else {
+        Good
+    };
+    let detail = if ids.is_empty() {
+        "empty".to_string()
+    } else {
+        format!("{} message(s) waiting, the oldest for at least {:.1} hours", ids.len(), hours)
+    };
+    check("queue", None, status, "Outgoing mail queue", detail)
+        .tell_users("Some mail sent from here has been waiting over an hour to be delivered to its recipients.")
+}
+
+// ---------------------------------------------------------------------------
+// DNS
+// ---------------------------------------------------------------------------
+
+fn resolver() -> Option<&'static TokioAsyncResolver> {
+    static R: OnceLock<Option<TokioAsyncResolver>> = OnceLock::new();
+    R.get_or_init(|| {
+        let (cfg, mut opts) = hickory_resolver::system_conf::read_system_conf().ok()?;
+        // Always ask afresh: a fixed record should show as fixed on the next run.
+        opts.cache_size = 0;
+        opts.timeout = Duration::from_secs(5);
+        Some(TokioAsyncResolver::tokio(cfg, opts))
+    })
+    .as_ref()
+}
+
+/// The records in Stalwart's zone file: (name without the final dot, type, value).
+/// TXT values are the quoted parts joined.
+pub fn parse_zone(zone: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    let mut lines = zone.lines();
+    while let Some(line) = lines.next() {
+        let mut line = line.trim().to_string();
+        if line.is_empty() || line.starts_with(';') {
+            continue;
+        }
+        if line.ends_with('(') {
+            for more in lines.by_ref() {
+                line.push(' ');
+                line.push_str(more.trim());
+                if more.trim().ends_with(')') {
+                    break;
+                }
+            }
+        }
+        let mut parts = line.split_whitespace();
+        let (Some(name), Some(_class), Some(rtype)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        let rest: Vec<&str> = parts.collect();
+        let rest = rest.join(" ");
+        let value = if rtype == "TXT" { quoted(&rest) } else { rest.trim().to_string() };
+        out.push((name.trim_end_matches('.').to_lowercase(), rtype.to_string(), value));
+    }
+    out
+}
+
+fn quoted(s: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    let mut escaped = false;
+    for c in s.chars() {
+        match (inside, escaped, c) {
+            (true, true, _) => {
+                out.push(c);
+                escaped = false;
+            }
+            (true, false, '\\') => escaped = true,
+            (_, false, '"') => inside = !inside,
+            (true, false, _) => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+async fn txt(name: &str) -> Result<Vec<String>, String> {
+    let r = resolver().ok_or("no DNS resolver")?;
+    match r.txt_lookup(format!("{name}.")).await {
+        Ok(l) => Ok(l.iter().map(|t| t.txt_data().iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect()).collect()),
+        Err(e) if matches!(e.kind(), ResolveErrorKind::NoRecordsFound { .. }) => Ok(vec![]),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn tag<'a>(record: &'a str, name: &str) -> Option<&'a str> {
+    record.split(';').map(str::trim).find_map(|t| t.split_once('=').filter(|(k, _)| k.trim().eq_ignore_ascii_case(name)).map(|(_, v)| v.trim()))
+}
+
+fn short(s: &str) -> String {
+    if s.chars().count() > 90 {
+        format!("{}…", s.chars().take(90).collect::<String>())
+    } else {
+        s.to_string()
+    }
+}
+
+/// Checks every domain's records; also returns the mail hosts' IPs.
+async fn dns_checks(domains: &[poposta_stalwart::DomainDetails]) -> (Vec<Check>, Vec<IpAddr>) {
+    let mut out = Vec::new();
+    let mut ips: Vec<IpAddr> = Vec::new();
+    let mut hosts: Vec<String> = Vec::new();
+    let Some(r) = resolver() else {
+        out.push(check("resolver", None, Warn, "DNS checks", "no DNS resolver configured on the server"));
+        return (out, ips);
+    };
+    for d in domains.iter().filter(|d| d.enabled) {
+        let dom = d.name.to_lowercase();
+        let dm = Some(dom.as_str());
+        let zone = parse_zone(&d.dns_zone);
+        let want = |name: &str, rtype: &str| -> Vec<String> {
+            zone.iter().filter(|(n, t, _)| n == name && t == rtype).map(|(_, _, v)| v.clone()).collect()
+        };
+
+        // MX: mail for the domain must reach this server.
+        let want_mx: Vec<String> = want(&dom, "MX")
+            .iter()
+            .filter_map(|v| v.split_whitespace().last().map(|h| h.trim_end_matches('.').to_lowercase()))
+            .collect();
+        let live_mx: Result<Vec<String>, String> = match r.mx_lookup(format!("{dom}.")).await {
+            Ok(l) => Ok(l.iter().map(|m| m.exchange().to_utf8().trim_end_matches('.').to_lowercase()).collect()),
+            Err(e) if matches!(e.kind(), ResolveErrorKind::NoRecordsFound { .. }) => Ok(vec![]),
+            Err(e) => Err(e.to_string()),
+        };
+        match live_mx {
+            Err(e) => out.push(check(format!("mx:{dom}"), dm, Note, "MX record", format!("could not look up: {e}"))),
+            Ok(live) => {
+                let ok = !want_mx.is_empty() && live.iter().any(|h| want_mx.contains(h));
+                let detail = if live.is_empty() {
+                    format!("none published; should point to {}", want_mx.join(", "))
+                } else if ok {
+                    live.join(", ")
+                } else {
+                    format!("points to {}, should point to {}", live.join(", "), want_mx.join(", "))
+                };
+                out.push(
+                    check(format!("mx:{dom}"), dm, if ok { Good } else { Fail }, "MX record", detail)
+                        .tell_users(format!("Mail sent to @{dom} addresses may not arrive here: the domain's DNS (MX record) does not point to this server.")),
+                );
+            }
+        }
+        for h in &want_mx {
+            if !hosts.contains(h) {
+                hosts.push(h.clone());
+            }
+        }
+
+        // SPF for the domain, and for the mail host (used in HELO).
+        let spam_risk = format!("Mail sent from @{dom} addresses may be rejected or land in spam.");
+        match txt(&dom).await {
+            Err(e) => out.push(check(format!("spf:{dom}"), dm, Note, "SPF", format!("could not look up: {e}"))),
+            Ok(all) => {
+                let live: Vec<&String> = all.iter().filter(|t| t.to_lowercase().starts_with("v=spf1")).collect();
+                let expected = want(&dom, "TXT").into_iter().find(|t| t.to_lowercase().starts_with("v=spf1"));
+                let (status, detail) = match live.len() {
+                    0 => (Fail, format!("none published; Stalwart suggests {}", expected.clone().unwrap_or_default())),
+                    1 if Some(live[0]) == expected.as_ref() => (Good, live[0].clone()),
+                    1 if live[0].trim_end().ends_with("all") => (Note, format!("{} (Stalwart suggests {})", live[0], expected.clone().unwrap_or_default())),
+                    1 => (Warn, format!("{} has no \"all\" at the end", live[0])),
+                    n => (Fail, format!("{n} SPF records published; there must be exactly one")),
+                };
+                out.push(check(format!("spf:{dom}"), dm, status, "SPF", detail).tell_users(spam_risk.clone()));
+            }
+        }
+        for (name, _, value) in zone.iter().filter(|(n, t, v)| t == "TXT" && n != &dom && !n.starts_with('_') && v.to_lowercase().starts_with("v=spf1")) {
+            let live = txt(name).await.unwrap_or_default();
+            let found = live.iter().any(|t| t.to_lowercase().starts_with("v=spf1"));
+            out.push(check(
+                format!("spf:{name}"),
+                dm,
+                if found { Good } else { Note },
+                format!("SPF for {name} (HELO)"),
+                if found { live.into_iter().find(|t| t.to_lowercase().starts_with("v=spf1")).unwrap_or_default() } else { format!("none; Stalwart suggests {value}") },
+            ));
+        }
+
+        // DKIM: every key Stalwart signs with must be published as is.
+        for (name, _, value) in zone.iter().filter(|(n, t, _)| t == "TXT" && n.ends_with(&format!("._domainkey.{dom}"))) {
+            let selector = name.split("._domainkey.").next().unwrap_or(name);
+            let want_key = tag(value, "p").unwrap_or("");
+            let live = txt(name).await;
+            let (status, detail) = match &live {
+                Err(e) => (Note, format!("could not look up: {e}")),
+                Ok(l) => {
+                    let joined = l.join("");
+                    match tag(&joined, "p") {
+                        _ if l.is_empty() => (Fail, "not published".to_string()),
+                        Some(k) if !k.is_empty() && k == want_key => (Good, format!("published, {} key", tag(&joined, "k").unwrap_or("rsa"))),
+                        Some("") | None => (Fail, "published without a key (p= is empty)".to_string()),
+                        Some(_) => (Fail, "a different key is published than the one Stalwart signs with".to_string()),
+                    }
+                }
+            };
+            out.push(
+                check(format!("dkim:{name}"), dm, status, format!("DKIM {selector}"), detail)
+                    .tell_users(format!("Mail sent from @{dom} addresses carries a signature receivers cannot check (DKIM), so it may land in spam.")),
+            );
+        }
+
+        // DMARC, TLS reporting, MTA-STS.
+        match txt(&format!("_dmarc.{dom}")).await {
+            Err(e) => out.push(check(format!("dmarc:{dom}"), dm, Note, "DMARC", format!("could not look up: {e}"))),
+            Ok(all) => {
+                let live: Vec<&String> = all.iter().filter(|t| t.to_lowercase().starts_with("v=dmarc1")).collect();
+                match live.len() {
+                    0 => out.push(check(format!("dmarc:{dom}"), dm, Warn, "DMARC", "none published: Gmail and Yahoo expect one")),
+                    1 => {
+                        let p = tag(live[0], "p").unwrap_or("").to_lowercase();
+                        out.push(check(format!("dmarc:{dom}"), dm, if p == "none" { Note } else { Good }, "DMARC", live[0].clone()));
+                        if tag(live[0], "rua").is_none() {
+                            out.push(check(format!("dmarc-rua:{dom}"), dm, Note, "DMARC reports", "no rua= address: nobody sends you reports about mail sent in your name"));
+                        }
+                    }
+                    n => out.push(check(format!("dmarc:{dom}"), dm, Fail, "DMARC", format!("{n} records published; there must be exactly one")).tell_users(spam_risk.clone())),
+                }
+            }
+        }
+        for (prefix, title, why) in [
+            ("_smtp._tls", "TLS reporting", "you won't hear about failed encrypted delivery"),
+            ("_mta-sts", "MTA-STS", "senders may deliver without encryption (needs a trusted certificate)"),
+        ] {
+            let name = format!("{prefix}.{dom}");
+            if want(&name, "TXT").is_empty() {
+                continue;
+            }
+            let live = txt(&name).await.unwrap_or_default();
+            out.push(check(
+                format!("{prefix}:{dom}"),
+                dm,
+                if live.is_empty() { Note } else { Good },
+                title,
+                live.first().map(|v| short(v)).unwrap_or_else(|| format!("not set: {why}")),
+            ));
+        }
+    }
+
+    // Reverse DNS of the mail hosts (server-wide: it affects every domain).
+    for host in &hosts {
+        let addrs: Vec<IpAddr> = match r.lookup_ip(format!("{host}.")).await {
+            Ok(l) => l.iter().collect(),
+            Err(_) => vec![],
+        };
+        if addrs.is_empty() {
+            out.push(check(format!("a:{host}"), None, Fail, format!("Address of {host}"), "no A/AAAA record").tell_users("Mail cannot reach this server: its address is missing from DNS."));
+        }
+        for ip in addrs {
+            if !ips.contains(&ip) {
+                ips.push(ip);
+            }
+            let names: Vec<String> = match r.reverse_lookup(ip).await {
+                Ok(l) => l.iter().map(|n| n.to_utf8().trim_end_matches('.').to_lowercase()).collect(),
+                Err(_) => vec![],
+            };
+            let ok = names.iter().any(|n| n == host);
+            out.push(
+                check(
+                    format!("ptr:{ip}"),
+                    None,
+                    if ok { Good } else { Fail },
+                    format!("Reverse DNS (PTR) of {ip}"),
+                    if names.is_empty() { format!("none; should be {host}") } else if ok { names.join(", ") } else { format!("{}, should be {host}", names.join(", ")) },
+                )
+                .tell_users("Mail sent from this server may be rejected: its reverse DNS (PTR) does not match its name."),
+            );
+        }
+    }
+    (out, ips)
+}
+
+// ---------------------------------------------------------------------------
+// Blocklists
+// ---------------------------------------------------------------------------
+
+/// A resolver that asks the list's own nameservers.
+async fn list_resolver(zone: &str) -> Option<TokioAsyncResolver> {
+    let r = resolver()?;
+    // Some lists are served by their parent domain's nameservers
+    // (bl.spamcop.net by spamcop.net): walk up until a zone has NS records.
+    let mut name = zone.to_string();
+    let ns = loop {
+        if let Ok(ns) = r.ns_lookup(format!("{name}.")).await {
+            break ns;
+        }
+        match name.split_once('.') {
+            Some((_, parent)) if parent.contains('.') => name = parent.to_string(),
+            _ => return None,
+        }
+    };
+    let mut ips: Vec<IpAddr> = Vec::new();
+    for n in ns.iter().take(3) {
+        if let Ok(a) = r.ipv4_lookup(n.0.clone()).await {
+            ips.extend(a.iter().map(|x| IpAddr::V4(x.0)));
+        }
+    }
+    if ips.is_empty() {
+        return None;
+    }
+    let mut opts = ResolverOpts::default();
+    opts.cache_size = 0;
+    opts.timeout = Duration::from_secs(3);
+    opts.attempts = 1;
+    opts.use_hosts_file = false;
+    Some(TokioAsyncResolver::tokio(ResolverConfig::from_parts(None, vec![], NameServerConfigGroup::from_ips_clear(&ips, 53, true)), opts))
+}
+
+/// Listed (Some(codes)), not listed (Some(empty)) or no answer (None).
+/// 127.255.255.x (Spamhaus) and 127.0.0.1 (URIBL) mean "query refused".
+async fn query_list(r: &TokioAsyncResolver, name: &str) -> Option<Vec<String>> {
+    match r.ipv4_lookup(format!("{name}.")).await {
+        Ok(l) => {
+            let codes: Vec<String> = l.iter().map(|a| a.0.to_string()).collect();
+            if codes.iter().any(|c| c.starts_with("127.255.") || c == "127.0.0.1") {
+                return None;
+            }
+            Some(codes.into_iter().filter(|c| c.starts_with("127.")).collect())
+        }
+        Err(e) if matches!(e.kind(), ResolveErrorKind::NoRecordsFound { .. }) => Some(vec![]),
+        Err(_) => None,
+    }
+}
+
+/// The list's own nameservers if they answer its test entry, else the
+/// system resolver if that does (lists that refuse public resolvers answer
+/// it with a "refused" code, which `query_list` treats as no answer).
+async fn verified_resolver(zone: &str, test: &str) -> Option<TokioAsyncResolver> {
+    let works = |r: TokioAsyncResolver| async move {
+        let ok = query_list(&r, &format!("{test}.{zone}")).await.is_some_and(|c| !c.is_empty());
+        ok.then_some(r)
+    };
+    if let Some(own) = list_resolver(zone).await {
+        if let Some(r) = works(own).await {
+            return Some(r);
+        }
+    }
+    works(resolver()?.clone()).await
+}
+
+async fn blocklist_checks(ips: &[IpAddr], domains: &[String]) -> Vec<Check> {
+    let mut out = Vec::new();
+    let mut subjects: Vec<(&[(&str, &str)], String, String, Option<String>)> = Vec::new();
+    for ip in ips {
+        if let IpAddr::V4(v4) = ip {
+            let o = v4.octets();
+            subjects.push((IP_LISTS, format!("{}.{}.{}.{}", o[3], o[2], o[1], o[0]), ip.to_string(), None));
+        }
+    }
+    for d in domains {
+        subjects.push((DOMAIN_LISTS, d.clone(), d.clone(), Some(d.clone())));
+    }
+    // Per list: a resolver that answered the list's test entry, or None.
+    let mut cache: HashMap<&str, Option<TokioAsyncResolver>> = HashMap::new();
+    for (lists, query, shown, domain) in subjects {
+        for (zone, test) in lists {
+            if !cache.contains_key(zone) {
+                cache.insert(zone, verified_resolver(zone, test).await);
+            }
+            let id = format!("{zone}:{shown}");
+            let Some(r) = cache.get(zone).and_then(|r| r.as_ref()) else {
+                out.push(check(id, domain.as_deref(), Note, format!("{zone}: {shown}"), "not checked: the list did not answer its test entry"));
+                continue;
+            };
+            let (status, detail) = match query_list(r, &format!("{query}.{zone}")).await {
+                None => (Note, "no answer".to_string()),
+                Some(c) if c.is_empty() => (Good, "not listed".to_string()),
+                Some(c) => (Fail, format!("LISTED ({})", c.join(", "))),
+            };
+            let what = if domain.is_some() { format!("The domain {shown}") } else { format!("This server's address ({shown})") };
+            out.push(
+                check(id, domain.as_deref(), status, format!("{zone}: {shown}"), detail)
+                    .tell_users(format!("{what} is on the {zone} spam blocklist. Mail you send may be rejected or land in spam.")),
+            );
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// API
+// ---------------------------------------------------------------------------
+
+type CheckRow = (String, String, Option<String>, String, String, String, Option<String>, DateTime<Utc>);
+
+fn to_check(r: CheckRow) -> HealthCheck {
+    HealthCheck {
+        id: r.0,
+        section: r.1,
+        domain: r.2,
+        status: HealthStatus::parse(&r.3),
+        title: r.4,
+        detail: r.5,
+        user_message: r.6,
+        checked_at: r.7.timestamp_millis(),
+    }
+}
+
+/// GET /api/v1/health — problems that affect my mailboxes, in plain words.
+pub async fn notices(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<Vec<HealthNotice>>> {
+    let domains: Vec<String> = access::my_inboxes(&s.db, user.id).await?.into_iter().map(|(i, _)| i.domain.to_lowercase()).collect();
+    if domains.is_empty() {
+        return Ok(Json(vec![]));
+    }
+    let rows: Vec<CheckRow> = sqlx::query_as(
+        "SELECT id, section, domain, status, title, detail, user_message, checked_at FROM health_checks
+         WHERE user_message IS NOT NULL AND status IN ('warn', 'fail') AND (domain IS NULL OR domain = ANY($1))
+         ORDER BY status = 'fail' DESC, section, position",
+    )
+    .bind(&domains)
+    .fetch_all(&s.db)
+    .await?;
+    Ok(Json(
+        rows.into_iter()
+            .map(to_check)
+            .map(|c| HealthNotice {
+                details: format!(
+                    "PoPosta health check {} — {}: {} (checked {} UTC, server {})",
+                    c.status.as_str().to_uppercase(),
+                    c.title,
+                    c.detail,
+                    DateTime::from_timestamp_millis(c.checked_at).map(|t| t.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default(),
+                    s.cfg.public_url
+                ),
+                id: c.id,
+                status: c.status,
+                message: c.user_message.unwrap_or_default(),
+            })
+            .collect(),
+    ))
+}
+
+/// GET /api/v1/admin/diagnostics — every check, for PoPosta admins.
+pub async fn diagnostics(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<Diagnostics>> {
+    if !user.is_admin {
+        return Err(AppError::Forbidden("PoPosta admins only".into()));
+    }
+    let rows: Vec<CheckRow> = sqlx::query_as(
+        "SELECT id, section, domain, status, title, detail, user_message, checked_at FROM health_checks
+         ORDER BY CASE section WHEN 'server' THEN 0 WHEN 'dns' THEN 1 ELSE 2 END, domain NULLS FIRST, position",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    let mut disk = Vec::new();
+    for d in disks() {
+        disk.push(DiskUsage { days_left: days_left(&s.db, &d).await, path: d.path.clone(), used_bytes: d.used, total_bytes: d.total() });
+    }
+    Ok(Json(Diagnostics { checks: rows.into_iter().map(to_check).collect(), disk, running: RUNNING.load(Ordering::SeqCst) }))
+}
+
+/// POST /api/v1/admin/diagnostics/run — check everything now.
+pub async fn run_now(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<ActionResult>> {
+    if !user.is_admin {
+        return Err(AppError::Forbidden("PoPosta admins only".into()));
+    }
+    if RUNNING.load(Ordering::SeqCst) {
+        return Ok(Json(ActionResult { undo_token: None, message: "Checks are already running".into() }));
+    }
+    let state = s.clone();
+    tokio::spawn(async move { run(&state, true).await });
+    Ok(Json(ActionResult { undo_token: None, message: "Running all checks: this takes up to a minute".into() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zone_file() {
+        let z = r#"v1-rsa._domainkey.example.com. IN TXT (
+    "v=DKIM1; k=rsa; h=sha256; p=MIIBIjAN"
+    "BgkqhkiG9w0B"
+)
+mail.example.com. IN TXT "v=spf1 a -all"
+example.com. IN MX 10 mail.example.com.
+_dmarc.example.com. IN TXT "v=DMARC1; p=reject; rua=mailto:postmaster@example.com"
+"#;
+        let r = parse_zone(z);
+        assert_eq!(r[0], ("v1-rsa._domainkey.example.com".into(), "TXT".into(), "v=DKIM1; k=rsa; h=sha256; p=MIIBIjANBgkqhkiG9w0B".into()));
+        assert_eq!(r[2], ("example.com".into(), "MX".into(), "10 mail.example.com.".into()));
+        assert_eq!(tag(&r[0].2, "p"), Some("MIIBIjANBgkqhkiG9w0B"));
+        assert_eq!(tag(&r[3].2, "rua"), Some("mailto:postmaster@example.com"));
+    }
+}

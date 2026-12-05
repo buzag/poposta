@@ -392,7 +392,7 @@ pub fn MailboxPage() -> impl IntoView {
                                     )
                                 }><i inner_html=icon("trash")></i>"Discard"</button>
                             }.into_any(),
-                            Some(Folder::Inbox) => view! {
+                            Some(Folder::Inbox | Folder::Waiting) => view! {
                                 <button class="icon" data-tip="Archive (e)" aria-label="Archive" on:click=move |_| act_on(ThreadAction::Archive, false)><i inner_html=icon("archive")></i></button>
                                 <button class="icon" data-tip="Spam" aria-label="Report spam" on:click=move |_| act_on(ThreadAction::Spam, false)><i inner_html=icon("spam")></i></button>
                                 <button class="icon" data-tip="Trash (#)" aria-label="Move to Trash" on:click=move |_| act_on(ThreadAction::Trash, false)><i inner_html=icon("trash")></i></button>

@@ -86,6 +86,7 @@ pub fn MailShell() -> impl IntoView {
                 <div class="menu-scrim" on:click=move |_| menu_open.set(false)></div>
             </Show>
             <main>
+                <crate::stats::HealthBanner/>
                 <Topbar slug current menu_open/>
                 <TabBar slug current/>
                 <Outlet/>
@@ -149,6 +150,7 @@ fn FolderLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
         let counts = |i: &InboxInfo| match f {
             Folder::Inbox => i.counts.inbox_unread,
             Folder::Assigned => i.counts.assigned_to_me,
+            Folder::Waiting => i.counts.waiting,
             Folder::Drafts => i.counts.drafts,
             Folder::Spam => i.counts.spam_unread,
             _ => 0,
@@ -170,6 +172,7 @@ fn FolderLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
                 Folder::Inbox => "inbox",
                 Folder::Starred => "star",
                 Folder::Assigned => "assign",
+                Folder::Waiting => "clock",
                 Folder::Sent => "send",
                 Folder::Drafts => "draft",
                 Folder::All => "archive",
@@ -255,6 +258,11 @@ fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoVie
                 <A href=move || format!("/i/{}/contacts", slug.get()) attr:class="nav-button">
                     <i inner_html=icon("users")></i><span>"Address book"</span>
                 </A>
+                <Show when=move || current.get().is_some()>
+                    <A href=move || format!("/i/{}/stats", slug.get()) attr:class="nav-button">
+                        <i inner_html=icon("chart")></i><span>"Statistics"</span>
+                    </A>
+                </Show>
             </nav>
         </aside>
     }

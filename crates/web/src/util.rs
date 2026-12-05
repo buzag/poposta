@@ -74,6 +74,8 @@ pub fn icon(name: &str) -> String {
         "verified" => r#"<path d="M12 2.5l2.4 1.8 3-.2.9 2.9 2.4 1.8-1 2.8 1 2.8-2.4 1.8-.9 2.9-3-.2L12 21.5l-2.4-1.8-3 .2-.9-2.9-2.4-1.8 1-2.8-1-2.8 2.4-1.8.9-2.9 3 .2z"/><path d="m8.5 12 2.4 2.4 4.6-4.8"/>"#,
         "alert" => r#"<path d="M12 3 2 20h20L12 3z"/><path d="M12 10v4.5M12 17.5v.01"/>"#,
         "camera" => r#"<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>"#,
+        "clock" => r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#,
+        "chart" => r#"<path d="M4 20h16"/><path d="M7 16v-5M12 16V7M17 16v-8"/>"#,
         _ => r#"<circle cx="12" cy="12" r="2"/>"#,
     };
     format!(

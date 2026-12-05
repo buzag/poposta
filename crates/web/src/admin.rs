@@ -112,6 +112,7 @@ pub fn AdminShell() -> impl IntoView {
                     <Show when=is_admin>
                         {link("/admin/users", "users", "Users")}
                         {link("/admin/system", "server", "System settings")}
+                        {link("/admin/diagnostics", "activity", "Diagnostics")}
                         {link("/admin/audit", "list", "Audit log")}
                     </Show>
                 </nav>
