@@ -13,7 +13,7 @@ use leptos_meta::Title;
 use leptos_router::components::{Outlet, A};
 use leptos_router::hooks::{use_location, use_navigate, use_params_map, use_query_map};
 use leptos::task::spawn_local;
-use poposta_api_types::{ActionResult, Folder, InboxInfo, MySignatureUpdate, PreferencesUpdate, Role, SignatureSettings};
+use poposta_api_types::{ActionResult, Activity, Folder, InboxInfo, MySignatureUpdate, PreferencesUpdate, Role, SignatureSettings};
 
 #[component]
 pub fn MailShell() -> impl IntoView {
@@ -272,7 +272,6 @@ fn TabBar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoView
 
 #[component]
 fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSignal<bool>) -> impl IntoView {
-    let ctx = ctx();
     let navigate = use_navigate();
     let query = use_query_map();
     let pathname = use_location().pathname;
@@ -314,23 +313,6 @@ fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSig
         }
         util::focus("search");
     };
-    // People active anywhere in the current inbox (from live presence).
-    let active_people = move || {
-        let inbox_id = current.get().map(|c| c.id);
-        ctx.presence.with(|p| {
-            let mut people: Vec<poposta_api_types::Person> = Vec::new();
-            for (k, entries) in p {
-                if inbox_id.as_ref().map(|id| k.starts_with(&format!("{id}|"))).unwrap_or(true) {
-                    for e in entries {
-                        if !people.iter().any(|x| x.id == e.person.id) {
-                            people.push(e.person.clone());
-                        }
-                    }
-                }
-            }
-            people
-        })
-    };
     view! {
         <header class="topbar" class:searching=move || search_open.get() || on_search()>
             // Phones: the menu button, top left, names the mailbox you are in
@@ -361,21 +343,85 @@ fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSig
                 </Show>
             </form>
             <div class="top-actions">
-                <span class="online" title=move || if ctx.online.get() { "Live updates connected" } else { "Reconnecting…" }>
-                    <span class="stack">
-                        {move || active_people().into_iter().take(4).map(|p| view! {
-                            <span class=format!("avatar av-{}", p.color) title=p.name.clone()>{p.initials.clone()}</span>
-                        }).collect_view()}
-                    </span>
-                    <span class="presence" class:offline=move || !ctx.online.get()></span>
-                    {move || {
-                        let n = active_people().len();
-                        if !ctx.online.get() { "Reconnecting…".to_string() } else if n == 0 { "Live".to_string() } else { format!("{n} active") }
-                    }}
-                </span>
+                <OnlineButton/>
                 <AccountMenu slug menu_open/>
             </div>
         </header>
+    }
+}
+
+/// The green dot, top right: live updates are connected. Click it to see who
+/// else is signed in right now, and what they are doing.
+#[component]
+fn OnlineButton() -> impl IntoView {
+    let ctx = ctx();
+    let open = RwSignal::new(false);
+    let pathname = use_location().pathname;
+    Effect::new(move |_| {
+        let _ = pathname.get();
+        open.set(false);
+    });
+    // What someone is doing, from thread presence: "Replying in Sales".
+    let doing = move |id: &str| -> String {
+        ctx.presence.with(|p| {
+            let mut best: Option<(u8, String)> = None;
+            for (key, entries) in p {
+                let inbox_id = key.split('|').next().unwrap_or("");
+                for e in entries.iter().filter(|e| e.person.id == id) {
+                    let (rank, what) = match e.activity {
+                        Activity::Typing => (3, "Writing a reply"),
+                        Activity::Replying => (2, "Replying"),
+                        Activity::Viewing => (1, "Reading a conversation"),
+                    };
+                    if best.as_ref().map(|b| rank > b.0).unwrap_or(true) {
+                        let place = ctx.inbox(inbox_id).map(|i| format!(" in {}", i.display_name)).unwrap_or_default();
+                        best = Some((rank, format!("{what}{place}")));
+                    }
+                }
+            }
+            best.map(|b| b.1).unwrap_or_else(|| "Online".into())
+        })
+    };
+    view! {
+        <div class="online-wrap">
+            <button class="online" aria-haspopup="dialog" aria-expanded=move || open.get().to_string()
+                title=move || if ctx.online.get() { "Live updates connected — who is online?" } else { "Reconnecting…" }
+                on:click=move |_| open.update(|o| *o = !*o)>
+                <span class="stack">
+                    {move || ctx.online_people.get().into_iter().take(4).map(|p| view! {
+                        <span class=format!("avatar av-{}", p.color)>{p.initials.clone()}</span>
+                    }).collect_view()}
+                </span>
+                <span class="presence" class:offline=move || !ctx.online.get()></span>
+                <span class="online-label">{move || {
+                    let n = ctx.online_people.with(|p| p.len());
+                    if !ctx.online.get() { "Reconnecting…".to_string() } else if n == 0 { "Live".to_string() } else { format!("{n} online") }
+                }}</span>
+            </button>
+            <Show when=move || open.get()>
+                <div class="menu-backdrop" on:click=move |_| open.set(false)></div>
+                <div class="account-menu online-menu" role="dialog" aria-label="Who is online" on:keydown=move |ev| if ev.key() == "Escape" { open.set(false) }>
+                    <div class="menu-section">"Online now"</div>
+                    {move || {
+                        let people = ctx.online_people.get();
+                        if people.is_empty() {
+                            view! { <p class="online-empty">{if ctx.online.get() { "Nobody else is online right now." } else { "Reconnecting — the list shows again once live updates are back." }}</p> }.into_any()
+                        } else {
+                            people.into_iter().map(|p| {
+                                let what = doing(&p.id);
+                                view! {
+                                    <div class="menu-user online-person">
+                                        <span class=format!("avatar av-{}", p.color)>{p.initials.clone()}<span class="presence"></span></span>
+                                        <span class="menu-copy"><b>{p.name.clone()}</b><small>{what}</small></span>
+                                    </div>
+                                }
+                            }).collect_view().into_any()
+                        }
+                    }}
+                    <p class="online-note">"People who share a mailbox with you and have PoPosta open."</p>
+                </div>
+            </Show>
+        </div>
     }
 }
 

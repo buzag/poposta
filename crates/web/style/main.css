@@ -938,3 +938,29 @@ pre.ai-prompt { max-height: 260px; overflow: auto; white-space: pre-wrap; overfl
   .topbar.searching .search-close { display: inline-flex; width: 28px; height: 28px; }
   .topbar.searching .search-clear { display: none; }
 }
+
+/* Who is online (the green dot) */
+.online-wrap { position: relative; }
+button.online { cursor: pointer; border-radius: 8px; }
+button.online:hover, button.online[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+.online-menu { width: min(340px, calc(100vw - 16px)); }
+.online-person .avatar { position: relative; }
+.online-person .avatar .presence { position: absolute; right: -1px; bottom: -1px; border: 2px solid var(--surface); width: 10px; height: 10px; }
+.online-empty, .online-note { margin: 4px 12px 8px; color: var(--muted); font-size: .85rem; }
+.online-note { font-size: .76rem; border-top: 1px solid var(--line); padding-top: 8px; }
+
+/* Phones: the list toolbar is one line. */
+@media (max-width: 660px) {
+  .mail-controls { flex-wrap: nowrap; align-items: center; }
+  .mail-controls > .toolbar { padding-inline: 8px; gap: 2px; }
+  .mail-controls > .toolbar:first-child { flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  .mail-controls > .toolbar:first-child::-webkit-scrollbar { display: none; }
+  .mail-controls.has-selection > .toolbar + .toolbar { display: none; }
+  .mail-controls .btn-text, .mail-controls .list-scope { display: none; }
+  .mail-controls .icon-text { padding: 6px 8px; }
+  .address-book .mail-controls { flex-wrap: wrap; }
+}
+/* Touch screens: tooltips would stick after a tap (and can run off screen). */
+@media (hover: none) {
+  [data-tip]::after, [data-tip]::before { display: none !important; }
+}

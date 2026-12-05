@@ -130,6 +130,10 @@ mod imp {
                 ctx.refresh_me();
             }
             ServerMsg::MembershipChanged => ctx.refresh_me(),
+            ServerMsg::Online { people } => {
+                let me = ctx.me_id();
+                ctx.online_people.set(people.into_iter().filter(|p| p.id != me).collect());
+            }
         }
     }
 

@@ -117,6 +117,8 @@ pub struct Ctx {
     pub loading: RwSignal<u32>,
     /// Bumped by the New contact button (the address book opens its form).
     pub new_contact: RwSignal<u64>,
+    /// Others signed in with the app open (who share a mailbox with me).
+    pub online_people: RwSignal<Vec<Person>>,
     pub command: RwSignal<(u64, Option<Cmd>)>,
     pub taken_over: RwSignal<Option<(String, Person)>>,
     pub dialog: RwSignal<Option<Dialog>>,
@@ -148,6 +150,7 @@ impl Ctx {
             toasts: RwSignal::new(vec![]),
             loading: RwSignal::new(0),
             new_contact: RwSignal::new(0),
+            online_people: RwSignal::new(vec![]),
             toast_seq: RwSignal::new(0),
             compose: RwSignal::new(None),
             command: RwSignal::new((0, None)),

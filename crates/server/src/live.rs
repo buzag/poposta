@@ -23,6 +23,8 @@ use uuid::Uuid;
 
 const CHANNEL: &str = "poposta_live";
 const PRESENCE_TTL: Duration = Duration::from_secs(30);
+/// An open connection counts as online; refreshed every 25 s (with the ping).
+const ONLINE_TTL: Duration = Duration::from_secs(70);
 
 /// What travels over NOTIFY. IDs and small payloads only.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -34,6 +36,16 @@ pub enum Envelope {
     User { user_id: Uuid, msg: ServerMsg },
     /// A presence heartbeat from some replica.
     Beat { inbox_id: Uuid, thread_id: Option<String>, conn: Uuid, person: Person, activity: Option<Activity> },
+    /// A connection opened / is still open / closed, on some replica.
+    Online { conn: Uuid, person: Person, inboxes: Vec<Uuid>, alive: bool },
+    /// Local only: the online list changed; each socket sends its own view.
+    OnlineChanged,
+}
+
+struct OnlineSeen {
+    person: Person,
+    inboxes: HashSet<Uuid>,
+    at: Instant,
 }
 
 #[derive(Clone)]
@@ -48,12 +60,14 @@ pub struct Hub {
     tx: broadcast::Sender<Envelope>,
     /// (inbox, thread) -> conn -> who / what / when
     presence: Mutex<HashMap<(Uuid, String), HashMap<Uuid, Seen>>>,
+    /// conn -> who, in which mailboxes, last seen
+    online: Mutex<HashMap<Uuid, OnlineSeen>>,
 }
 
 impl Hub {
     pub fn new(db: PgPool) -> Arc<Hub> {
         let (tx, _) = broadcast::channel(1024);
-        Arc::new(Hub { db, tx, presence: Mutex::new(HashMap::new()) })
+        Arc::new(Hub { db, tx, presence: Mutex::new(HashMap::new()), online: Mutex::new(HashMap::new()) })
     }
 
     async fn notify(&self, env: &Envelope) {
@@ -174,6 +188,38 @@ impl Hub {
         changed
     }
 
+    /// Applies an online heartbeat; true when someone came or went.
+    fn apply_online(&self, conn: Uuid, person: Person, inboxes: Vec<Uuid>, alive: bool) -> bool {
+        let mut map = self.online.lock().unwrap();
+        if alive {
+            map.insert(conn, OnlineSeen { person, inboxes: inboxes.into_iter().collect(), at: Instant::now() }).is_none()
+        } else {
+            map.remove(&conn).is_some()
+        }
+    }
+
+    fn expire_online(&self) -> bool {
+        let mut map = self.online.lock().unwrap();
+        let before = map.len();
+        map.retain(|_, s| s.at.elapsed() <= ONLINE_TTL);
+        map.len() != before
+    }
+
+    /// People online who share a mailbox with `me` (not `me`), by name.
+    pub fn online_for(&self, me: Uuid, my_inboxes: &HashSet<Uuid>) -> Vec<Person> {
+        let map = self.online.lock().unwrap();
+        let me = me.to_string();
+        let mut by_id: HashMap<String, Person> = HashMap::new();
+        for s in map.values() {
+            if s.person.id != me && s.at.elapsed() <= ONLINE_TTL && !s.inboxes.is_disjoint(my_inboxes) {
+                by_id.entry(s.person.id.clone()).or_insert_with(|| s.person.clone());
+            }
+        }
+        let mut v: Vec<Person> = by_id.into_values().collect();
+        v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        v
+    }
+
     fn emit_presence(&self, keys: Vec<(Uuid, String)>) {
         for (inbox, thread) in keys {
             let entries = self.active(inbox, &thread, None);
@@ -200,6 +246,10 @@ pub fn spawn(state: AppState) {
                         if let Envelope::Beat { inbox_id, thread_id, conn, person, activity } = env {
                             let changed = hub.apply_beat(inbox_id, thread_id, conn, person, activity);
                             hub.emit_presence(changed);
+                        } else if let Envelope::Online { conn, person, inboxes, alive } = env {
+                            if hub.apply_online(conn, person, inboxes, alive) {
+                                let _ = hub.tx.send(Envelope::OnlineChanged);
+                            }
                         } else {
                             let _ = hub.tx.send(env);
                         }
@@ -219,6 +269,9 @@ pub fn spawn(state: AppState) {
             tokio::time::sleep(Duration::from_secs(5)).await;
             let changed = hub.expire();
             hub.emit_presence(changed);
+            if hub.expire_online() {
+                let _ = hub.tx.send(Envelope::OnlineChanged);
+            }
             tick += 1;
             if tick % 720 == 0 {
                 // Hourly retention: events 7 days, undo rows once expired.
@@ -296,6 +349,19 @@ async fn connection(s: AppState, user: CurrentUser, socket: WebSocket) {
     if sink.send(WsMessage::Text(serde_json::to_string(&hello).unwrap().into())).await.is_err() {
         return;
     }
+    // Online: tell every replica this connection is open, and send who else is.
+    let online_beat = |inboxes: &HashSet<Uuid>, alive: bool| Envelope::Online {
+        conn,
+        person: me.clone(),
+        inboxes: inboxes.iter().copied().collect(),
+        alive,
+    };
+    s.hub.notify(&online_beat(&inboxes, true)).await;
+    let first = ServerMsg::Online { people: s.hub.online_for(user.id, &inboxes) };
+    if sink.send(WsMessage::Text(serde_json::to_string(&first).unwrap().into())).await.is_err() {
+        s.hub.notify(&online_beat(&inboxes, false)).await;
+        return;
+    }
     let mut ping = tokio::time::interval(Duration::from_secs(25));
     let mut my_inboxes_beats: HashSet<Uuid> = HashSet::new();
 
@@ -317,6 +383,7 @@ async fn connection(s: AppState, user: CurrentUser, socket: WebSocket) {
                     Err(_) => break,
                 };
                 let msg = match env {
+                    Envelope::OnlineChanged => ServerMsg::Online { people: s.hub.online_for(user.id, &inboxes) },
                     Envelope::Inbox { inbox_id, msg } if inboxes.contains(&inbox_id) => msg,
                     Envelope::User { user_id, msg } if user_id == user.id => {
                         if matches!(msg, ServerMsg::MembershipChanged) {
@@ -331,9 +398,11 @@ async fn connection(s: AppState, user: CurrentUser, socket: WebSocket) {
             }
             _ = ping.tick() => {
                 if sink.send(WsMessage::Ping(Vec::new().into())).await.is_err() { break; }
+                s.hub.notify(&online_beat(&inboxes, true)).await;
             }
         }
     }
+    s.hub.notify(&online_beat(&inboxes, false)).await;
     // Clear this connection's presence everywhere at once.
     for inbox in my_inboxes_beats {
         s.hub.notify(&Envelope::Beat { inbox_id: inbox, thread_id: None, conn, person: me.clone(), activity: None }).await;

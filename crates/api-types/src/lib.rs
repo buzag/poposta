@@ -655,6 +655,9 @@ pub enum ServerMsg {
     DraftTakenOver { draft_id: String, by: Person },
     SendStatus { pending_id: String, status: String },
     MembershipChanged,
+    /// Who else is signed in with the app open right now (people who share a
+    /// mailbox with you).
+    Online { people: Vec<Person> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

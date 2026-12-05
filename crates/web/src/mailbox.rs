@@ -320,7 +320,7 @@ pub fn MailboxPage() -> impl IntoView {
     view! {
         <div class="split" class:pane=pane class:has-open=pane_open>
         <section id="mailbox" aria-label=heading>
-            <div class="mail-controls">
+            <div class="mail-controls" class:has-selection=move || !selected.with(|s| s.is_empty())>
                 <div class="toolbar">
                     <input type="checkbox" aria-label="Select all" prop:checked=all_checked
                         on:change=move |ev| {
@@ -375,18 +375,14 @@ pub fn MailboxPage() -> impl IntoView {
                                     Err(e) => ctx.error(&e),
                                 }
                             });
-                        }>"Mark all as read"</button>
+                        } data-tip="Mark all as read" aria-label="Mark all as read"><i inner_html=icon("check")></i><span class="btn-text">"Mark all as read"</span></button>
                     </Show>
                 </div>
                 <div class="toolbar">
-                    // Which mailbox this list is from: obvious, above all in the All view.
-                    {move || {
-                        let inbox = view_key.with(|v| v.inbox.clone());
-                        match ctx.inbox(&inbox) {
-                            Some(i) => view! { <span class="list-scope"><MailboxChip inbox=i/></span> }.into_any(),
-                            None => view! { <span class="list-scope all-scope" title="Conversations from every mailbox you can open"><span class="mbx-mark">"All"</span>"All inboxes"</span> }.into_any(),
-                        }
-                    }}
+                    // The All view says so here (a single mailbox is named top left).
+                    <Show when=move || view_key.with(|v| ctx.inbox(&v.inbox).is_none())>
+                        <span class="list-scope all-scope" title="Conversations from every mailbox you can open"><span class="mbx-mark">"All"</span>"All inboxes"</span>
+                    </Show>
                     <span class="list-heading">{heading}</span>
                     <span id="range">{range}</span>
                     <button class="icon" aria-label="Newer" data-tip="Newer page" prop:disabled=move || offset.get() == 0
