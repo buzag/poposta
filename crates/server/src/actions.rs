@@ -146,7 +146,7 @@ pub async fn apply(State(s): State<AppState>, user: CurrentUser, Json(req): Json
     Ok(Json(result))
 }
 
-async fn run(s: &AppState, user: &CurrentUser, inbox: &InboxRow, action: &ThreadAction, threads: &[String]) -> ApiResult<ActionResult> {
+pub(crate) async fn run(s: &AppState, user: &CurrentUser, inbox: &InboxRow, action: &ThreadAction, threads: &[String]) -> ApiResult<ActionResult> {
     let mut inverse = Inverse { threads: threads.to_vec(), ..Default::default() };
     let mut mail_changed = false;
 
@@ -310,6 +310,13 @@ async fn set_assignee(s: &AppState, inbox: Uuid, thread: &str, assignee: Option<
 
 pub async fn undo(State(s): State<AppState>, user: CurrentUser, Path(token): Path<String>) -> ApiResult<Json<ActionResult>> {
     let id = Uuid::parse_str(&token).map_err(|_| AppError::BadRequest("Bad undo token".into()))?;
+    undo_by_id(&s, &user, id).await?;
+    Ok(Json(ActionResult { undo_token: None, message: "Action undone".into() }))
+}
+
+/// Reverses an action by its undo token (also used when a Send & archive
+/// is undone).
+pub(crate) async fn undo_by_id(s: &AppState, user: &CurrentUser, id: Uuid) -> ApiResult<()> {
     let row: Option<(Uuid, sqlx::types::Json<Inverse>)> = sqlx::query_as(
         "DELETE FROM undo_actions WHERE id = $1 AND user_id = $2 AND expires_at > now() RETURNING inbox_id, inverse_ops",
     )
@@ -319,7 +326,7 @@ pub async fn undo(State(s): State<AppState>, user: CurrentUser, Path(token): Pat
     .await?;
     let (inbox_id, inv) = row.ok_or_else(|| AppError::Conflict("Too late to undo".into()))?;
     let inv = inv.0;
-    let (inbox, _) = access::require(&s.db, &user, &inbox_id.to_string(), Role::Viewer).await?;
+    let (inbox, _) = access::require(&s.db, user, &inbox_id.to_string(), Role::Viewer).await?;
 
     if !inv.emails.is_empty() {
         let mut upd = Map::new();
@@ -330,11 +337,11 @@ pub async fn undo(State(s): State<AppState>, user: CurrentUser, Path(token): Pat
                 json!({"mailboxIds": map_of(&mb.iter().cloned().collect()), "keywords": Value::Object(keywords)}),
             );
         }
-        email_set(&s, &inbox, upd).await?;
-        crate::mailindex::sync_inbox(&s, &inbox).await?;
+        email_set(s, &inbox, upd).await?;
+        crate::mailindex::sync_inbox(s, &inbox).await?;
     }
     for (t, prev) in &inv.assignments {
-        set_assignee(&s, inbox.id, t, *prev, user.id).await?;
+        set_assignee(s, inbox.id, t, *prev, user.id).await?;
     }
     if !inv.assignments.is_empty() {
         s.hub.threads_changed(inbox.id, inv.threads.clone(), vec![]).await;
@@ -351,7 +358,7 @@ pub async fn undo(State(s): State<AppState>, user: CurrentUser, Path(token): Pat
     for t in &inv.threads {
         audit(&s.db, Some(user.id), Some(inbox.id), "action.undone", Some(t), None, "web").await?;
     }
-    Ok(Json(ActionResult { undo_token: None, message: "Action undone".into() }))
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

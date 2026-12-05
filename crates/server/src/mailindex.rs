@@ -319,15 +319,18 @@ async fn upsert(state: &AppState, inbox: Uuid, account: &str, boxes: &Boxes, e: 
     let auth = (!is_sent && !is_draft).then(|| {
         crate::sender_avatars::auth_from_headers(&e["header:Authentication-Results:asText:all"], from["email"].as_str().unwrap_or(""))
     });
-    let (inserted,): (bool,) = sqlx::query_as(
-        "INSERT INTO mail_index (inbox_id, email_id, thread_id, received_at, mailbox_ids, keywords, from_name, from_email,
+    // was_sent: the row was already indexed as sent mail. Mail sent through
+    // PoPosta is indexed first as a held draft and becomes sent mail later.
+    let (inserted, was_sent): (bool, bool) = sqlx::query_as(
+        "WITH old AS (SELECT is_sent AND NOT is_draft AS was_sent FROM mail_index WHERE inbox_id = $1 AND email_id = $2)
+         INSERT INTO mail_index (inbox_id, email_id, thread_id, received_at, mailbox_ids, keywords, from_name, from_email,
             to_json, cc_json, subject, preview, has_attachment, message_id, is_sent, is_draft, in_inbox, in_trash, in_spam, labels, auth)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)
          ON CONFLICT (inbox_id, email_id) DO UPDATE SET thread_id = EXCLUDED.thread_id, mailbox_ids = EXCLUDED.mailbox_ids,
             keywords = EXCLUDED.keywords, is_sent = EXCLUDED.is_sent, is_draft = EXCLUDED.is_draft, in_inbox = EXCLUDED.in_inbox,
             in_trash = EXCLUDED.in_trash, in_spam = EXCLUDED.in_spam, labels = EXCLUDED.labels, preview = EXCLUDED.preview,
             auth = COALESCE(EXCLUDED.auth, mail_index.auth)
-         RETURNING (xmax = 0)",
+         RETURNING (xmax = 0), COALESCE((SELECT was_sent FROM old), false)",
     )
     .bind(inbox)
     .bind(s(&e["id"]))
@@ -352,8 +355,9 @@ async fn upsert(state: &AppState, inbox: Uuid, account: &str, boxes: &Boxes, e: 
     .bind(auth)
     .fetch_one(&state.db)
     .await?;
-    // Newly seen sent mail: its recipients go into the address book.
-    if inserted && is_sent && !is_draft {
+    // Newly sent mail (new, or a held draft that just went out): its
+    // recipients go into the address book.
+    if is_sent && !is_draft && !was_sent {
         if let Err(err) = crate::contacts::record_sent(&state.db, inbox, &to, &cc, received).await {
             tracing::warn!(%err, "address book update failed");
         }

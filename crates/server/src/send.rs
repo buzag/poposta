@@ -427,6 +427,16 @@ pub async fn send(State(s): State<AppState>, user: CurrentUser, Json(req): Json<
     .execute(&s.db)
     .await?;
 
+    // Send & archive: the conversation leaves the Inbox now, for everyone,
+    // not when the hold ends. Undoing the send brings it back.
+    if req.archive {
+        if let Some(thread) = &d.thread_id {
+            if let Err(e) = archive_now(&s, &user, &inbox, thread, pending).await {
+                tracing::warn!(error = %e, "send & archive: could not archive at once");
+            }
+        }
+    }
+
     if let Some(did) = req.draft_id.as_deref().and_then(|x| Uuid::parse_str(x).ok()) {
         remove_draft(&s, &inbox, did).await?;
         s.hub
@@ -436,17 +446,50 @@ pub async fn send(State(s): State<AppState>, user: CurrentUser, Json(req): Json<
     Ok(Json(SendAccepted { pending_id: pending.to_string(), send_at: send_at.timestamp_millis() }))
 }
 
+/// Archives the thread being replied to and keeps the undo token with the
+/// held message.
+async fn archive_now(s: &AppState, user: &CurrentUser, inbox: &InboxRow, thread: &str, pending: Uuid) -> ApiResult<()> {
+    let (in_inbox,): (bool,) =
+        sqlx::query_as("SELECT EXISTS (SELECT 1 FROM mail_index WHERE inbox_id = $1 AND thread_id = $2 AND in_inbox AND NOT is_draft)")
+            .bind(inbox.id)
+            .bind(thread)
+            .fetch_one(&s.db)
+            .await?;
+    if !in_inbox {
+        return Ok(());
+    }
+    let r = crate::actions::run(s, user, inbox, &ThreadAction::Archive, &[thread.to_string()]).await?;
+    let Some(token) = r.undo_token.as_deref().and_then(|t| Uuid::parse_str(t).ok()) else { return Ok(()) };
+    // The send can be undone a little later than an ordinary action.
+    sqlx::query("UPDATE undo_actions SET expires_at = now() + interval '2 minutes' WHERE id = $1")
+        .bind(token)
+        .execute(&s.db)
+        .await?;
+    sqlx::query("UPDATE pending_sends SET archive_undo = $2 WHERE id = $1")
+        .bind(pending)
+        .bind(token)
+        .execute(&s.db)
+        .await?;
+    Ok(())
+}
+
 pub async fn undo_send(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<UndoSendResult>> {
     let pid = Uuid::parse_str(&id).map_err(|_| AppError::NotFound("Unknown message".into()))?;
-    let row: Option<(Uuid, String, sqlx::types::Json<DraftInput>)> = sqlx::query_as(
+    let row: Option<(Uuid, String, sqlx::types::Json<DraftInput>, Option<Uuid>)> = sqlx::query_as(
         "UPDATE pending_sends SET status = 'canceled' WHERE id = $1 AND principal_id = $2 AND status = 'pending'
-         RETURNING inbox_id, draft_email_id, payload",
+         RETURNING inbox_id, draft_email_id, payload, archive_undo",
     )
     .bind(pid)
     .bind(user.id)
     .fetch_optional(&s.db)
     .await?;
-    let (inbox_id, email_id, payload) = row.ok_or_else(|| AppError::Conflict("The message has already been sent".into()))?;
+    let (inbox_id, email_id, payload, archive_undo) = row.ok_or_else(|| AppError::Conflict("The message has already been sent".into()))?;
+    // Send & archive: the conversation goes back to where it was.
+    if let Some(token) = archive_undo {
+        if let Err(e) = crate::actions::undo_by_id(&s, &user, token).await {
+            tracing::warn!(error = %e, "undo send: could not restore the archived conversation");
+        }
+    }
     let inbox = access::inbox(&s.db, &inbox_id.to_string()).await?;
     let _ = s
         .st
