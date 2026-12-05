@@ -1085,3 +1085,17 @@ a.activity-item:hover { background: var(--hover); }
   .shell.with-activity { padding-right: 340px; }
   .activity-panel { box-shadow: none; z-index: 4; }
 }
+/* Picture editor: layout, drop target, camera */
+.avatar-dialog label.crop-zoom { display: flex; align-items: center; gap: 10px; font-weight: 400; }
+.avatar-dialog input[type=range] { border: 0; padding: 0; background: none; width: auto; }
+.avatar-dialog .crop-sources .file-button { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; padding: 8px 12px; }
+.avatar-dialog .crop-sources .primary { display: inline-flex; align-items: center; gap: 7px; }
+.crop.empty { display: block; }
+.crop-initials { position: absolute; inset: 20px; width: auto; height: auto; }
+.crop.over { outline: 3px dashed var(--accent); outline-offset: 3px; }
+.crop.over .crop-mask { box-shadow: 0 0 0 999px rgba(70, 50, 140, .55); }
+.crop-drop { position: absolute; left: 0; right: 0; bottom: 4px; text-align: center; font-size: .7rem; color: rgba(255, 255, 255, .78); pointer-events: none; text-shadow: 0 1px 2px rgba(0, 0, 0, .6); }
+.crop.camera { cursor: default; }
+.crop.camera > img, .crop.camera > .crop-initials { display: none; }
+.crop-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+.account-button.drop-over, .avatar-edit.drop-over .avatar { outline: 3px dashed var(--accent); outline-offset: 2px; }

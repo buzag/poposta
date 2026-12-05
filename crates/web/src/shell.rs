@@ -729,11 +729,26 @@ fn AccountMenu(slug: Memo<String>, menu_open: RwSignal<bool>) -> impl IntoView {
         open.set(false);
     });
     let any_manager = move || ctx.me.with(|m| m.as_ref().map(|m| m.is_admin || m.inboxes.iter().any(|i| i.role == Role::Manager)).unwrap_or(false));
+    // Drop a picture on your avatar: the editor opens with it.
+    let drop_over = RwSignal::new(false);
+    let on_drop = move |ev: leptos::ev::DragEvent| {
+        ev.prevent_default();
+        drop_over.set(false);
+        if let Some(url) = crate::avatar::dropped_image(&ev) {
+            open.set(false);
+            ctx.avatar_drop.set(Some(url));
+            ctx.avatar_editor.set(true);
+        }
+    };
     view! {
         <div class="account">
             // Phones: opening this closes the slide-in menu, so it shows on top.
             <button class="account-button" aria-haspopup="menu" aria-expanded=move || open.get().to_string()
-                on:click=move |_| { menu_open.set(false); open.update(|o| *o = !*o) } title="Account and settings">
+                class:drop-over=move || drop_over.get()
+                on:click=move |_| { menu_open.set(false); open.update(|o| *o = !*o) } title="Account and settings — drop a picture here to change yours"
+                on:dragover=move |ev| if crate::avatar::dragging_files(&ev) { ev.prevent_default(); drop_over.set(true); }
+                on:dragleave=move |_| drop_over.set(false)
+                on:drop=on_drop>
                 {move || ctx.me.get().map(|m| view! { <crate::ui::Avatar person=m.user.clone()/> })}
                 <span class="account-copy">
                     <b>{move || ctx.me.with(|m| m.as_ref().map(|m| m.user.name.clone()).unwrap_or_default())}</b>
@@ -746,8 +761,12 @@ fn AccountMenu(slug: Memo<String>, menu_open: RwSignal<bool>) -> impl IntoView {
                 <div class="account-menu" role="menu" on:keydown=move |ev| if ev.key() == "Escape" { open.set(false) }>
                     {move || ctx.me.get().map(|m| view! {
                         <div class="menu-user">
-                            <button class="avatar-edit" title="Change your picture (shown only inside PoPosta)" aria-label="Change your picture"
-                                on:click=move |_| { open.set(false); ctx.avatar_editor.set(true); }>
+                            <button class="avatar-edit" title="Change your picture (shown only inside PoPosta) — or drop one here" aria-label="Change your picture"
+                                class:drop-over=move || drop_over.get()
+                                on:click=move |_| { open.set(false); ctx.avatar_editor.set(true); }
+                                on:dragover=move |ev| if crate::avatar::dragging_files(&ev) { ev.prevent_default(); drop_over.set(true); }
+                                on:dragleave=move |_| drop_over.set(false)
+                                on:drop=on_drop>
                                 <crate::ui::Avatar person=m.user.clone() class="big"/>
                                 <span class="avatar-pen"><i inner_html=icon("pen")></i></span>
                             </button>

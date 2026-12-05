@@ -29,6 +29,7 @@ web-sys = { version = "0.3", optional = true, features = [
     "HtmlDialogElement", "CssStyleDeclaration", "DomTokenList", "Node", "FocusOptions", "ScrollIntoViewOptions",
     "ScrollLogicalPosition", "HtmlDocument", "File", "FileList", "Blob", "DataTransfer", "DragEvent",
     "HtmlCanvasElement", "CanvasRenderingContext2d", "HtmlImageElement", "Url", "MediaQueryList", "Clipboard", "ClipboardEvent", "Selection", "Range", "NodeList",
+    "MediaDevices", "MediaStream", "MediaStreamConstraints", "MediaStreamTrack", "HtmlVideoElement", "HtmlMediaElement",
 ] }
 
 [features]

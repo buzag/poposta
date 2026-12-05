@@ -121,6 +121,8 @@ pub struct Ctx {
     pub online_people: RwSignal<Vec<Person>>,
     /// The profile-picture editor is open.
     pub avatar_editor: RwSignal<bool>,
+    /// A picture dropped on your avatar, waiting for the editor (object URL).
+    pub avatar_drop: RwSignal<Option<String>>,
     /// The mailbox activity log is shown (remembered as pref "activity").
     pub activity_open: RwSignal<bool>,
     pub command: RwSignal<(u64, Option<Cmd>)>,
@@ -156,6 +158,7 @@ impl Ctx {
             new_contact: RwSignal::new(0),
             online_people: RwSignal::new(vec![]),
             avatar_editor: RwSignal::new(false),
+            avatar_drop: RwSignal::new(None),
             activity_open: RwSignal::new(false),
             toast_seq: RwSignal::new(0),
             compose: RwSignal::new(None),
