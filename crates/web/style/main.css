@@ -126,7 +126,7 @@ main { min-width: 0; }
 
 /* Top tab bar (menu mode "top") */
 .tabbar { display: none; align-items: center; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
-.tabs-scroll { display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: thin; min-width: 0; }
+.tabs-scroll { display: flex; align-items: center; gap: 2px; overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; min-width: 0; }
 .tabbar .nav-button { width: auto; min-height: 34px; padding: 0 12px; gap: 8px; border-radius: 8px; white-space: nowrap; flex: none; }
 .tabbar .nav-button.active::before { inset: auto 10px 0 10px; width: auto; height: 2px; border-radius: 2px; }
 .tabbar .nav-button i svg { width: 18px; height: 18px; }
@@ -537,7 +537,10 @@ p.muted { white-space: normal; }
 /* ---------- Labels ---------- */
 .label-link .label-edit { display: none; margin-left: 4px; width: 24px; height: 24px; justify-content: center; border-radius: 5px; color: var(--muted); }
 .label-link:hover .label-edit { display: inline-flex; }
-.label-link:hover .count { display: none; }
+/* Sidebar: the edit button keeps its place, so the count stays put and
+   visible while hovering. */
+#labels .label-edit { display: inline-flex; visibility: hidden; flex: none; }
+#labels .label-link:hover .label-edit, #labels .label-edit:focus-visible { visibility: visible; }
 .label-edit:hover { background: var(--surface); color: var(--ink); }
 .label-edit svg { width: 14px; height: 14px; }
 .label-picker { position: relative; display: inline-flex; }

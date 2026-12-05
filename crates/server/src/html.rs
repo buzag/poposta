@@ -61,8 +61,9 @@ pub fn clean(html: &str, cids: HashMap<String, String>, show_images: bool) -> (S
 /// browser, possibly pasted from elsewhere) before it is stored or sent.
 pub fn clean_compose(html: &str) -> String {
     let mut b = ammonia::Builder::default();
-    b.add_tags(["font", "span", "div", "u", "s", "strike", "hr"])
-        .add_generic_attributes(["style", "align", "dir"])
+    b.add_tags(["font", "span", "div", "u", "s", "strike", "hr", "center"])
+        // Table layout attributes keep forwarded mail looking like the original.
+        .add_generic_attributes(["style", "align", "valign", "dir", "width", "height", "bgcolor", "border", "cellpadding", "cellspacing"])
         .add_tag_attributes("font", ["color", "face", "size"])
         .url_schemes(HashSet::from(["http", "https", "mailto", "tel"]))
         .set_tag_attribute_value("a", "target", "_blank")

@@ -194,6 +194,7 @@ async fn build_email(s: &AppState, user: &CurrentUser, inbox: &InboxRow, d: &Dra
     let clean = crate::html::clean_compose(&d.body);
     // Images pasted into the composer become inline parts of the message.
     let (clean, inline) = inline_images(&clean, inbox);
+    let clean = unproxy_images(&clean);
     let text = display::html_to_text(&clean);
     let html = format!(
         "<div style=\"font-family:Inter,Arial,sans-serif;font-size:14px;line-height:1.5\">{clean}</div>"
@@ -278,7 +279,9 @@ fn inline_images(html: &str, inbox: &InboxRow) -> (String, Vec<Value>) {
             let mime = query
                 .replace("&amp;", "&")
                 .split('&')
-                .find_map(|kv| kv.strip_prefix("mime=").map(pct_decode))
+                // `mime=` from the composer, `type=` from a viewed message
+                // (forwarded with its inline images).
+                .find_map(|kv| kv.strip_prefix("mime=").or_else(|| kv.strip_prefix("type=")).map(pct_decode))
                 .filter(|m| m.starts_with("image/"))
                 .unwrap_or_else(|| image_type(&name).to_string());
             let cid = format!("img{}.{}@poposta", parts.len() + 1, &Uuid::new_v4().simple().to_string()[..12]);
@@ -291,6 +294,34 @@ fn inline_images(html: &str, inbox: &InboxRow) -> (String, Vec<Value>) {
     }
     out.push_str(rest);
     (out, parts)
+}
+
+/// Remote images in a forwarded message were shown through our image proxy;
+/// in the mail itself they point at the original address again.
+fn unproxy_images(html: &str) -> String {
+    const P: &str = "src=\"/api/v1/image-proxy?";
+    let (mut out, mut rest) = (String::new(), html);
+    while let Some(i) = rest.find(P) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + P.len()..];
+        let Some(end) = after.find('"') else {
+            out.push_str(&rest[i..]);
+            rest = "";
+            break;
+        };
+        let remote = after[..end]
+            .replace("&amp;", "&")
+            .split('&')
+            .find_map(|kv| kv.strip_prefix("url=").map(pct_decode))
+            .filter(|u| u.starts_with("https://") || u.starts_with("http://"));
+        match remote {
+            Some(u) => out.push_str(&format!("src=\"{}\"", u.replace('&', "&amp;").replace('"', "&quot;"))),
+            None => out.push_str("src=\"\""),
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn image_type(name: &str) -> &'static str {
@@ -682,6 +713,13 @@ mod tests {
             label_cap: 200,
             icon: None,
         }
+    }
+
+    #[test]
+    fn forwarded_images_keep_working() {
+        let html = r#"<img src="https://example.org/a.png?x=1&amp;y=2"><img src="/api/v1/image-proxy?url=https%3A%2F%2Fexample.org%2Fb.png%3Fx%3D1%26y%3D2&amp;exp=1&amp;sig=z">"#;
+        let out = unproxy_images(html);
+        assert_eq!(out, r#"<img src="https://example.org/a.png?x=1&amp;y=2"><img src="https://example.org/b.png?x=1&amp;y=2">"#);
     }
 
     #[test]

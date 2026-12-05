@@ -246,31 +246,57 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
         util::after(80, || util::focus("compose-body"));
     };
     let reply = move |all: bool| reply_to(None, all);
-    // Forward message `idx` (None = the latest).
+    // Forward message `idx` (None = the latest): its formatted body, inline
+    // images and attachments go along.
     let forward_msg = move |idx: Option<usize>| {
         let Some(d) = detail.get_untracked() else { return };
         if role() < Role::Drafter {
             return;
         }
         let Some(m) = idx.and_then(|i| d.messages.get(i)).or(d.messages.last()).cloned() else { return };
-        let to: Vec<String> = m.to.iter().map(|a| a.email.clone()).collect();
-        let e = poposta_core::display::escape_html;
-        let quote = format!(
-            "<div class=\"quote\">---------- Forwarded message ---------<br>From: {} &lt;{}&gt;<br>Date: {}<br>Subject: {}<br>To: {}<br><br>{}</div>",
-            e(&m.from.display()), e(&m.from.email), e(&util::full_time(m.received_at)), e(&m.subject), e(&to.join(", ")),
-            util::text_html(m.text.trim())
-        );
-        composer.set(Some(ComposeInit {
-            inbox_id: d.inbox_id.clone(),
-            thread_id: Some(d.thread_id.clone()),
-            in_reply_to: Some(m.id.clone()),
-            from: d.reply_all.from_address.clone(),
-            subject: poposta_core::display::forward_subject(&m.subject),
-            quote: Some(quote),
-            seen_latest: d.messages.last().map(|l| l.id.clone()),
-            ..Default::default()
-        }));
-        util::after(50, || util::focus("compose-to"));
+        let open_with = move |m: Message, html: String| {
+            let to: Vec<String> = m.to.iter().map(|a| a.email.clone()).collect();
+            let e = poposta_core::display::escape_html;
+            let body = if html.trim().is_empty() { util::text_html(m.text.trim()) } else { html };
+            let quote = format!(
+                "<div class=\"quote\">---------- Forwarded message ---------<br>From: {} &lt;{}&gt;<br>Date: {}<br>Subject: {}<br>To: {}<br><br>{}</div>",
+                e(&m.from.display()), e(&m.from.email), e(&util::full_time(m.received_at)), e(&m.subject), e(&to.join(", ")),
+                body
+            );
+            let attachments = m.attachments.iter().map(|a| OutgoingAttachment {
+                blob_id: a.blob_id.clone(),
+                name: a.name.clone(),
+                mime_type: a.mime_type.clone(),
+                size: a.size,
+            }).collect();
+            composer.set(Some(ComposeInit {
+                inbox_id: d.inbox_id.clone(),
+                thread_id: Some(d.thread_id.clone()),
+                in_reply_to: Some(m.id.clone()),
+                from: d.reply_all.from_address.clone(),
+                subject: poposta_core::display::forward_subject(&m.subject),
+                quote: Some(quote),
+                attachments,
+                seen_latest: d.messages.last().map(|l| l.id.clone()),
+                ..Default::default()
+            }));
+            util::after(50, || util::focus("compose-to"));
+        };
+        // Pictures from the web are hidden on screen until asked for; the
+        // forward should carry them anyway, so fetch the message with them.
+        if m.has_remote_images && !show_images.get_untracked() {
+            let url = format!("/threads/{}/{}?images=true", api::enc(&inbox_slug.get_untracked()), api::enc(&thread_id.get_untracked()));
+            spawn_local(async move {
+                let html = match api::get::<ThreadDetail>(&url).await {
+                    Ok(full) => full.messages.into_iter().find(|x| x.id == m.id).map(|x| x.html).unwrap_or_else(|| m.html.clone()),
+                    Err(_) => m.html.clone(),
+                };
+                open_with(m, html);
+            });
+        } else {
+            let html = m.html.clone();
+            open_with(m, html);
+        }
     };
     let forward = move || forward_msg(None);
 
