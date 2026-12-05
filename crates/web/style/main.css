@@ -172,7 +172,7 @@ kbd { border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 5px; 
 .push-right { margin-left: auto; }
 .nowrap { white-space: nowrap; }
 
-/* Account / mailbox menu (top right) */
+/* Account menu (top right); the mailbox list reuses its look top left */
 .account { position: relative; }
 .account-button { gap: 10px; padding: 5px 10px 5px 5px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); text-align: left; max-width: 280px; }
 .account-button:hover, .account-button[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent-line); }
@@ -246,14 +246,25 @@ kbd { border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 5px; 
 .all-scope { gap: 6px; padding: 3px 10px 3px 3px; border-radius: 99px; background: var(--accent); color: var(--primary-ink, #fff); font-size: .82rem; font-weight: 720; }
 .all-scope .mbx-mark { width: 22px; height: 22px; background: rgba(255, 255, 255, .25); color: inherit; font-size: .6rem; }
 /* Sidebar: the mailbox you are in. */
-.current-mailbox { display: flex; align-items: center; gap: 10px; margin: 14px 16px 0; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.mbx-switch { position: relative; margin: 14px 16px 0; }
+.mbx-switch + .compose { margin-top: 12px; }
+.current-mailbox { width: 100%; display: flex; align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); text-align: left; color: inherit; font: inherit; cursor: pointer; }
+.current-mailbox:hover, .current-mailbox[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent-line); }
 .current-mailbox .workspace-copy { display: grid; line-height: 1.25; }
 .current-mailbox b, .current-mailbox small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .current-mailbox small { color: var(--muted); font-size: .76rem; }
-.current-mailbox.all-mailboxes { background: var(--accent); border-color: var(--accent); color: var(--primary-ink, #fff); }
-.current-mailbox.all-mailboxes small { color: inherit; opacity: .85; }
+.current-mailbox .chev { flex: none; transform: rotate(90deg); color: var(--muted); }
+.current-mailbox.all-mailboxes, .current-mailbox.all-mailboxes:hover, .current-mailbox.all-mailboxes[aria-expanded="true"] { background: var(--accent); border-color: var(--accent); color: var(--primary-ink, #fff); }
+.current-mailbox.all-mailboxes:hover { filter: brightness(1.06); }
+.current-mailbox.all-mailboxes small, .current-mailbox.all-mailboxes .chev { color: inherit; opacity: .85; }
 .current-mailbox.all-mailboxes .workspace-mark { background: rgba(255, 255, 255, .22); border-color: transparent; color: inherit; }
-.current-mailbox + .compose { margin-top: 12px; }
+.switch-menu { right: auto; width: min(400px, calc(100vw - 16px)); }
+/* Top-tabs menu: the same switcher, smaller, next to the logo. */
+.top-switch { display: none; }
+:root[data-nav="top"] .top-switch { display: block; margin-right: auto; }
+.mbx-switch.compact { margin: 0; }
+.mbx-switch.compact .current-mailbox { padding: 4px 8px 4px 4px; max-width: 260px; }
+.mbx-switch.compact .workspace-mark { width: 27px; height: 27px; }
 .tag-x { padding: 0 2px; margin-left: 2px; color: inherit; opacity: .7; font-size: .95rem; line-height: 1; }
 .tag-x:hover { opacity: 1; }
 .empty { padding: 55px 15px; color: var(--muted); text-align: center; }
@@ -675,6 +686,7 @@ tbody.loading { opacity: .5; }
   .mobile-menu { display: inline-flex; }
   :root[data-nav="top"] .mobile-menu { display: none; }
   .top-brand span:last-child { display: none; }
+  .mbx-switch.compact .workspace-copy { display: none; }
   .topbar { min-height: 53px; padding: 0 8px; gap: 6px; }
   .search { width: auto; flex: 1; }
   .search kbd { display: none; }

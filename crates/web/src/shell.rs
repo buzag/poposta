@@ -217,22 +217,9 @@ fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoVie
     view! {
         <aside class="sidebar" aria-label="Mailboxes">
             <div class="brand"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span></div>
-            // The mailbox you are in, top left; unmistakable in the All view.
-            <div class="current-mailbox" class:all-mailboxes=move || current.with(|c| c.is_none())>
-                {move || match current.get() {
-                    Some(c) => view! {
-                        <MailboxMark mark=c.mark.clone() icon=c.icon.clone()/>
-                        <span class="workspace-copy"><b>{c.display_name.clone()}</b><small>{c.address.clone()}</small></span>
-                    }.into_any(),
-                    None => view! {
-                        <span class="workspace-mark">"All"</span>
-                        <span class="workspace-copy"><b>"All inboxes"</b><small>{move || {
-                            let n = ctx.me.with(|m| m.as_ref().map(|m| m.inboxes.len()).unwrap_or(0));
-                            format!("{n} mailbox{} together", if n == 1 { "" } else { "es" })
-                        }}</small></span>
-                    }.into_any(),
-                }}
-            </div>
+            // The mailbox you are in, top left (unmistakable in the All view);
+            // click to switch.
+            <MailboxSwitcher slug current/>
             <ComposeButton current/>
             <nav><FolderLinks slug current/></nav>
             <Show when=move || current.get().is_some()>
@@ -325,6 +312,7 @@ fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSig
     view! {
         <header class="topbar">
             <div class="brand top-brand"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span></div>
+            <div class="top-switch"><MailboxSwitcher slug current compact=true/></div>
             <button class="icon mobile-menu" aria-label="Menu" on:click=move |_| menu_open.update(|m| *m = !*m)><i inner_html=icon("menu")></i></button>
             <form class="search" role="search" on:submit=submit>
                 <i inner_html=icon("search")></i>
@@ -350,16 +338,16 @@ fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSig
                         if !ctx.online.get() { "Reconnecting…".to_string() } else if n == 0 { "Live".to_string() } else { format!("{n} active") }
                     }}
                 </span>
-                <AccountMenu slug current/>
+                <AccountMenu slug/>
             </div>
         </header>
     }
 }
 
-/// Top-right dropdown: mailbox switcher, admin, the signed-in user, settings,
-/// keyboard shortcuts and sign-out.
+/// Top-left mailbox box: shows the mailbox you are in and opens the list of
+/// mailboxes to switch to. `compact` is the top-bar version (top-tabs menu).
 #[component]
-fn AccountMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoView {
+fn MailboxSwitcher(slug: Memo<String>, current: Memo<Option<InboxInfo>>, #[prop(optional)] compact: bool) -> impl IntoView {
     let ctx = ctx();
     let open = RwSignal::new(false);
     let pathname = use_location().pathname;
@@ -368,24 +356,47 @@ fn AccountMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
         open.set(false);
     });
     let is_admin = move || ctx.me.with(|m| m.as_ref().map(|m| m.is_admin).unwrap_or(false));
-    let any_manager = move || ctx.me.with(|m| m.as_ref().map(|m| m.is_admin || m.inboxes.iter().any(|i| i.role == Role::Manager)).unwrap_or(false));
+    // The list is placed under the button with fixed positioning, so the
+    // scrolling sidebar does not clip it.
+    let pos = RwSignal::new((0.0f64, 0.0f64));
+    let toggle = move |_ev: leptos::ev::MouseEvent| {
+        #[cfg(feature = "hydrate")]
+        {
+            use wasm_bindgen::JsCast;
+            if let Some(el) = _ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) {
+                let r = el.get_bounding_client_rect();
+                pos.set((r.left(), r.bottom() + 6.0));
+            }
+        }
+        open.update(|o| *o = !*o);
+    };
+    let menu_style = move || {
+        let (x, y) = pos.get();
+        format!("position: fixed; left: {x}px; top: {y}px; max-height: calc(100dvh - {y}px - 8px)")
+    };
     view! {
-        <div class="account">
-            <button class="account-button" aria-haspopup="menu" aria-expanded=move || open.get().to_string()
-                on:click=move |_| open.update(|o| *o = !*o) title="Switch mailbox and account">
+        <div class="mbx-switch" class:compact=compact>
+            <button class="current-mailbox" class:all-mailboxes=move || current.with(|c| c.is_none())
+                aria-haspopup="menu" aria-expanded=move || open.get().to_string() title="Switch mailbox"
+                on:click=toggle>
                 {move || match current.get() {
-                    Some(c) => view! { <MailboxMark mark=c.mark icon=c.icon/> }.into_any(),
-                    None => view! { <span class="workspace-mark">"All"</span> }.into_any(),
+                    Some(c) => view! {
+                        <MailboxMark mark=c.mark.clone() icon=c.icon.clone()/>
+                        <span class="workspace-copy"><b>{c.display_name.clone()}</b><small>{c.address.clone()}</small></span>
+                    }.into_any(),
+                    None => view! {
+                        <span class="workspace-mark">"All"</span>
+                        <span class="workspace-copy"><b>"All inboxes"</b><small>{move || {
+                            let n = ctx.me.with(|m| m.as_ref().map(|m| m.inboxes.len()).unwrap_or(0));
+                            format!("{n} mailbox{} together", if n == 1 { "" } else { "es" })
+                        }}</small></span>
+                    }.into_any(),
                 }}
-                <span class="account-copy">
-                    <b>{move || current.get().map(|c| c.display_name).unwrap_or_else(|| "All inboxes".into())}</b>
-                    <small>{move || ctx.me.with(|m| m.as_ref().map(|m| m.user.name.clone()).unwrap_or_default())}</small>
-                </span>
                 <i class="chev" inner_html=icon("chevron")></i>
             </button>
             <Show when=move || open.get()>
                 <div class="menu-backdrop" on:click=move |_| open.set(false)></div>
-                <div class="account-menu" role="menu" on:keydown=move |ev| if ev.key() == "Escape" { open.set(false) }>
+                <div class="account-menu switch-menu" role="menu" style=menu_style on:keydown=move |ev| if ev.key() == "Escape" { open.set(false) }>
                     <div class="menu-section">"Mailboxes"</div>
                     <div class="menu-row" class:current=move || slug.get() == "all">
                         <A href="/i/all/inbox" attr:class="menu-main" on:click=move |_| open.set(false)>
@@ -435,18 +446,50 @@ fn AccountMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
                             <i inner_html=icon("plus")></i>"New mailbox"
                         </A>
                     </Show>
-                    <Show when=any_manager>
-                        <A href="/admin" attr:class="menu-item" on:click=move |_| open.set(false)>
-                            <i inner_html=icon("shield")></i>"Admin"<small>"Mailboxes, users, system settings"</small>
-                        </A>
-                    </Show>
-                    <div class="menu-divider"></div>
+                </div>
+            </Show>
+        </div>
+    }
+}
+
+/// Top-right dropdown: admin, the signed-in user, settings, keyboard
+/// shortcuts and sign-out. Mailboxes are switched top left.
+#[component]
+fn AccountMenu(slug: Memo<String>) -> impl IntoView {
+    let ctx = ctx();
+    let open = RwSignal::new(false);
+    let pathname = use_location().pathname;
+    Effect::new(move |_| {
+        let _ = pathname.get();
+        open.set(false);
+    });
+    let any_manager = move || ctx.me.with(|m| m.as_ref().map(|m| m.is_admin || m.inboxes.iter().any(|i| i.role == Role::Manager)).unwrap_or(false));
+    view! {
+        <div class="account">
+            <button class="account-button" aria-haspopup="menu" aria-expanded=move || open.get().to_string()
+                on:click=move |_| open.update(|o| *o = !*o) title="Account and settings">
+                {move || ctx.me.get().map(|m| view! { <span class=format!("avatar av-{}", m.user.color)>{m.user.initials.clone()}</span> })}
+                <span class="account-copy">
+                    <b>{move || ctx.me.with(|m| m.as_ref().map(|m| m.user.name.clone()).unwrap_or_default())}</b>
+                    <small>{move || ctx.me.with(|m| m.as_ref().map(|m| m.user.email.clone()).unwrap_or_default())}</small>
+                </span>
+                <i class="chev" inner_html=icon("chevron")></i>
+            </button>
+            <Show when=move || open.get()>
+                <div class="menu-backdrop" on:click=move |_| open.set(false)></div>
+                <div class="account-menu" role="menu" on:keydown=move |ev| if ev.key() == "Escape" { open.set(false) }>
                     {move || ctx.me.get().map(|m| view! {
                         <div class="menu-user">
                             <span class=format!("avatar av-{}", m.user.color)>{m.user.initials.clone()}</span>
                             <span class="menu-copy"><b>{m.user.name.clone()}</b><small>{m.user.email.clone()}</small></span>
                         </div>
                     })}
+                    <Show when=any_manager>
+                        <A href="/admin" attr:class="menu-item" on:click=move |_| open.set(false)>
+                            <i inner_html=icon("shield")></i>"Admin"<small>"Mailboxes, users, system settings"</small>
+                        </A>
+                    </Show>
+                    <div class="menu-divider"></div>
                     <SignatureRow slug open/>
                     <StartPageRow/>
                     <div class="menu-prefs">
