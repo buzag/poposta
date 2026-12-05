@@ -373,7 +373,7 @@ fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSig
                         if !ctx.online.get() { "Reconnecting…".to_string() } else if n == 0 { "Live".to_string() } else { format!("{n} active") }
                     }}
                 </span>
-                <AccountMenu slug/>
+                <AccountMenu slug menu_open/>
             </div>
         </header>
     }
@@ -493,7 +493,7 @@ fn MailboxSwitcher(slug: Memo<String>, current: Memo<Option<InboxInfo>>, #[prop(
 /// Top-right dropdown: admin, the signed-in user, settings, keyboard
 /// shortcuts and sign-out. Mailboxes are switched top left.
 #[component]
-fn AccountMenu(slug: Memo<String>) -> impl IntoView {
+fn AccountMenu(slug: Memo<String>, menu_open: RwSignal<bool>) -> impl IntoView {
     let ctx = ctx();
     let open = RwSignal::new(false);
     let pathname = use_location().pathname;
@@ -504,8 +504,9 @@ fn AccountMenu(slug: Memo<String>) -> impl IntoView {
     let any_manager = move || ctx.me.with(|m| m.as_ref().map(|m| m.is_admin || m.inboxes.iter().any(|i| i.role == Role::Manager)).unwrap_or(false));
     view! {
         <div class="account">
+            // Phones: opening this closes the slide-in menu, so it shows on top.
             <button class="account-button" aria-haspopup="menu" aria-expanded=move || open.get().to_string()
-                on:click=move |_| open.update(|o| *o = !*o) title="Account and settings">
+                on:click=move |_| { menu_open.set(false); open.update(|o| *o = !*o) } title="Account and settings">
                 {move || ctx.me.get().map(|m| view! { <span class=format!("avatar av-{}", m.user.color)>{m.user.initials.clone()}</span> })}
                 <span class="account-copy">
                     <b>{move || ctx.me.with(|m| m.as_ref().map(|m| m.user.name.clone()).unwrap_or_default())}</b>
@@ -574,9 +575,6 @@ fn AccountMenu(slug: Memo<String>) -> impl IntoView {
                             }).collect_view()}
                         </div>
                     </div>
-                    <A href=move || format!("/i/{}/contacts", slug.get()) attr:class="menu-item" on:click=move |_| open.set(false)>
-                        <i inner_html=icon("users")></i>"Address book"
-                    </A>
                     <button class="menu-item" on:click=move |_| { open.set(false); ctx.dialog.set(Some(Dialog::Shortcuts)); }>
                         <i inner_html=icon("keyboard")></i>"Keyboard shortcuts"<kbd>"?"</kbd>
                     </button>
