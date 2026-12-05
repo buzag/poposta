@@ -333,13 +333,19 @@ fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSig
     };
     view! {
         <header class="topbar" class:searching=move || search_open.get() || on_search()>
+            // Phones: the menu button, top left, names the mailbox you are in
+            // and opens the menu (with the mailbox list at its top).
+            <button class="mobile-menu" aria-label="Menu" aria-expanded=move || menu_open.get().to_string()
+                on:click=move |_| menu_open.update(|m| *m = !*m)>
+                <i inner_html=icon("menu")></i>
+                <span class="mobile-mailbox">{move || current.get().map(|c| c.display_name).unwrap_or_else(|| "All inboxes".into())}</span>
+            </button>
             <div class="brand top-brand"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span></div>
             <div class="top-switch"><MailboxSwitcher slug current compact=true/></div>
             <button class="icon search-toggle" aria-label="Search mail" data-tip="Search"
                 on:click=move |_| { search_open.set(true); util::after(30, || util::focus("search")); }>
                 <i inner_html=icon("search")></i>
             </button>
-            <button class="icon mobile-menu" aria-label="Menu" on:click=move |_| menu_open.update(|m| *m = !*m)><i inner_html=icon("menu")></i></button>
             <form class="search" role="search" on:submit=submit>
                 <i inner_html=icon("search")></i>
                 <input id="search" type="text" autocomplete="off" placeholder="Search mail — from:, has:attachment, label:, is:unread"

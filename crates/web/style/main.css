@@ -922,7 +922,13 @@ pre.ai-prompt { max-height: 260px; overflow: auto; white-space: pre-wrap; overfl
 
   .topbar { position: sticky; }
   .top-brand { display: none !important; }
-  .top-switch, :root[data-nav="top"] .top-switch { display: block; flex: 1; min-width: 0; margin: 0; }
+  .top-switch { display: none; }
+  :root[data-nav="top"] .top-switch { display: block; flex: 1; min-width: 0; margin: 0; }
+  .mobile-menu { flex: 1; min-width: 0; gap: 10px; justify-content: flex-start; height: 38px; padding: 0 10px 0 6px; margin-right: auto; border-radius: 9px; color: var(--ink); text-align: left; }
+  .mobile-menu:hover, .mobile-menu[aria-expanded="true"] { background: var(--accent-soft); }
+  .mobile-menu i { display: inline-flex; flex: none; }
+  .mobile-menu i svg { width: 22px; height: 22px; }
+  .mobile-mailbox { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 700; font-size: 1rem; }
   .mbx-switch.compact .current-mailbox { max-width: 100%; }
   .mbx-switch.compact .workspace-copy { display: grid; min-width: 0; }
   .mbx-switch.compact .workspace-copy small { display: none; }
