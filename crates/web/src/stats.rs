@@ -10,7 +10,7 @@ use leptos::task::spawn_local;
 use leptos_meta::Title;
 use leptos_router::components::A;
 use leptos_router::hooks::use_params_map;
-use poposta_api_types::{ActionResult, HealthNotice, HealthStatus, MailboxStats, SenderKindUpdate};
+use poposta_api_types::{ActionResult, HealthNotice, HealthStatus, MailboxStats, SenderKindUpdate, WorkHours, WorkHoursUpdate};
 
 /// "45 min", "3 h 20 min", "2 days 4 h".
 pub fn duration(secs: i64) -> String {
@@ -26,6 +26,17 @@ pub fn duration(secs: i64) -> String {
         let (d, h) = (m / (24 * 60), (m / 60) % 24);
         let days = if d == 1 { "1 day".to_string() } else { format!("{d} days") };
         if h == 0 { days } else { format!("{days} {h} h") }
+    }
+}
+
+/// Working time: hours and minutes, never days ("26 h 10 min").
+pub fn work_duration(secs: i64) -> String {
+    let m = secs.max(0) / 60;
+    match (m / 60, m % 60) {
+        (0, 0) => "under a minute".into(),
+        (0, r) => format!("{r} min"),
+        (h, 0) => format!("{h} h"),
+        (h, r) => format!("{h} h {r} min"),
     }
 }
 
@@ -153,13 +164,29 @@ pub fn StatsPage() -> impl IntoView {
                                     else { format!("{} over a day, {} over 3 days", st.waiting_over_day, st.waiting_over_3_days) }
                                 }</span>
                             </A>
-                            <div class="stat-tile">
-                                <span class="stat-label">"Median response time"</span>
-                                <span class="stat-value">{st.median_response_team_secs.map(duration).unwrap_or_else(|| "—".into())}</span>
-                                <span class="stat-sub">{format!("Team, {} · You: {}",
-                                    plural(st.answered_team, "answer", "answers"),
-                                    st.median_response_mine_secs.map(duration).unwrap_or_else(|| "no answers".into()))}</span>
-                            </div>
+                            {if st.work_hours_set {
+                                view! {
+                                    <div class="stat-tile">
+                                        <span class="stat-label">"Median response time, working hours"</span>
+                                        <span class="stat-value">{st.median_response_team_work_secs.map(work_duration).unwrap_or_else(|| "—".into())}</span>
+                                        <span class="stat-sub">{format!("Team, {} · You: {}",
+                                            plural(st.answered_team, "answer", "answers"),
+                                            st.median_response_mine_work_secs.map(work_duration).unwrap_or_else(|| "no answers".into()))}</span>
+                                        <span class="stat-sub muted-sub">{format!("Wall clock: {}", st.median_response_team_secs.map(duration).unwrap_or_else(|| "—".into()))}</span>
+                                    </div>
+                                }.into_any()
+                            } else {
+                                view! {
+                                    <div class="stat-tile">
+                                        <span class="stat-label">"Median response time"</span>
+                                        <span class="stat-value">{st.median_response_team_secs.map(duration).unwrap_or_else(|| "—".into())}</span>
+                                        <span class="stat-sub">{format!("Team, {} · You: {}",
+                                            plural(st.answered_team, "answer", "answers"),
+                                            st.median_response_mine_secs.map(duration).unwrap_or_else(|| "no answers".into()))}</span>
+                                        <span class="stat-sub muted-sub">"Wall clock: working hours are not set"</span>
+                                    </div>
+                                }.into_any()
+                            }}
                             <div class="stat-tile">
                                 <span class="stat-label">"Sent"</span>
                                 <span class="stat-value">{st.replies_team}</span>
@@ -173,7 +200,7 @@ pub fn StatsPage() -> impl IntoView {
                             </div>
                         </div>
                         <DailyChart st=st.clone()/>
-                        {st.people.clone().map(|people| view! {
+                        {let work = st.work_hours_set; st.people.clone().map(move |people| view! {
                             <section class="card">
                                 <div class="card-head"><h2>"By person"</h2><span class="muted small">"Only PoPosta admins see this"</span></div>
                                 {if people.is_empty() {
@@ -181,9 +208,12 @@ pub fn StatsPage() -> impl IntoView {
                                 } else {
                                     view! {
                                         <table class="stats-table">
-                                            <thead><tr><th>"Person"</th><th class="num">"Sent"</th><th class="num">"Median response"</th></tr></thead>
+                                            <thead><tr><th>"Person"</th><th class="num">"Sent"</th>
+                                                {work.then(|| view! { <th class="num">"Median, working hours"</th> })}
+                                                <th class="num">"Median, wall clock"</th></tr></thead>
                                             <tbody>{people.into_iter().map(|p| view! {
                                                 <tr><td>{p.person.name.clone()}</td><td class="num">{p.replies}</td>
+                                                {work.then(|| view! { <td class="num">{p.median_work_secs.map(work_duration).unwrap_or_else(|| "—".into())}</td> })}
                                                 <td class="num">{p.median_response_secs.map(duration).unwrap_or_else(|| "—".into())}</td></tr>
                                             }).collect_view()}</tbody>
                                         </table>
@@ -247,7 +277,8 @@ pub fn StatsPage() -> impl IntoView {
                                 }.into_any()
                             }}
                         </section>
-                        <p class="muted small stats-note">"Response time is wall-clock time from a person's message to the team's next reply, nights and weekends included. Mail sent from other mail programs counts for the team but not for a person."</p>
+                        <WorkHoursCard slug=s.clone() on_saved=move || reload.update(|n| *n += 1)/>
+                        <p class="muted small stats-note">"Response time runs from a person's message to the team's next reply. Wall-clock time includes nights, weekends and holidays; working-hours time counts only the mailbox's working hours. Mail sent from other mail programs counts for the team but not for a person."</p>
                     }.into_any()
                 }}
             </div>
@@ -291,6 +322,184 @@ fn DailyChart(st: MailboxStats) -> impl IntoView {
                     }
                 }).collect_view()}
             </div>
+        </section>
+    }
+}
+
+/// The browser's time zone, e.g. Europe/Budapest.
+fn browser_timezone() -> String {
+    #[cfg(feature = "hydrate")]
+    {
+        let f = js_sys::Intl::DateTimeFormat::new(&js_sys::Array::new(), &js_sys::Object::new());
+        if let Ok(v) = js_sys::Reflect::get(&f.resolved_options(), &"timeZone".into()) {
+            if let Some(s) = v.as_string() {
+                return s;
+            }
+        }
+    }
+    String::new()
+}
+
+const ZONES: &[&str] = &[
+    "Europe/Budapest", "Europe/Vienna", "Europe/Berlin", "Europe/Bratislava", "Europe/Prague", "Europe/Warsaw",
+    "Europe/Bucharest", "Europe/Belgrade", "Europe/Zagreb", "Europe/Ljubljana", "Europe/London", "Europe/Paris",
+    "Europe/Amsterdam", "Europe/Madrid", "Europe/Rome", "America/New_York", "America/Chicago", "America/Los_Angeles", "UTC",
+];
+const COUNTRIES: &[(&str, &str)] = &[
+    ("HU", "Hungary"), ("AT", "Austria"), ("DE", "Germany"), ("SK", "Slovakia"), ("CZ", "Czechia"), ("PL", "Poland"),
+    ("RO", "Romania"), ("RS", "Serbia"), ("HR", "Croatia"), ("SI", "Slovenia"), ("GB", "United Kingdom"), ("IE", "Ireland"),
+    ("FR", "France"), ("NL", "Netherlands"), ("BE", "Belgium"), ("ES", "Spain"), ("IT", "Italy"), ("CH", "Switzerland"),
+    ("US", "United States"), ("CA", "Canada"),
+];
+const DAY_NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+/// Working hours of the mailbox: shown to everyone, changed by Managers.
+#[component]
+fn WorkHoursCard(slug: String, on_saved: impl Fn() + Clone + Send + Sync + 'static) -> impl IntoView {
+    let ctx = ctx();
+    let info = RwSignal::new(None::<WorkHours>);
+    let editing = RwSignal::new(false);
+    let reload = RwSignal::new(0u64);
+    let busy = RwSignal::new(false);
+    let (tz, days, start, end, country, off, extra) = (
+        RwSignal::new(String::new()),
+        RwSignal::new(vec![1u8, 2, 3, 4, 5]),
+        RwSignal::new("09:00".to_string()),
+        RwSignal::new("17:00".to_string()),
+        RwSignal::new(String::new()),
+        RwSignal::new(String::new()),
+        RwSignal::new(String::new()),
+    );
+    let slug_load = slug.clone();
+    Effect::new(move |_| {
+        let _ = reload.get();
+        let s = slug_load.clone();
+        spawn_local(async move {
+            match api::get::<WorkHours>(&format!("/inboxes/{}/work-hours", api::enc(&s))).await {
+                Ok(w) => info.set(Some(w)),
+                Err(e) => ctx.error(&e),
+            }
+        });
+    });
+    let open_editor = move |_| {
+        let Some(w) = info.get_untracked() else { return };
+        tz.set(if w.timezone.is_empty() { browser_timezone() } else { w.timezone.clone() });
+        days.set(w.days.clone());
+        start.set(w.start.clone());
+        end.set(w.end.clone());
+        country.set(w.holiday_country.clone().unwrap_or_else(|| if w.configured { String::new() } else { "HU".into() }));
+        off.set(w.extra_days_off.join("\n"));
+        extra.set(w.extra_work_days.join("\n"));
+        editing.set(true);
+    };
+    let lines = |s: String| s.split(|c: char| c == '\n' || c == ',' || c == ' ').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect::<Vec<_>>();
+    let save = {
+        let slug = slug.clone();
+        let on_saved = on_saved.clone();
+        move |enabled: bool| {
+            let body = WorkHoursUpdate {
+                enabled,
+                timezone: tz.get_untracked(),
+                days: days.get_untracked(),
+                start: start.get_untracked(),
+                end: end.get_untracked(),
+                holiday_country: Some(country.get_untracked()).filter(|c| !c.trim().is_empty()),
+                extra_days_off: lines(off.get_untracked()),
+                extra_work_days: lines(extra.get_untracked()),
+            };
+            let s = slug.clone();
+            let on_saved = on_saved.clone();
+            busy.set(true);
+            spawn_local(async move {
+                let r = api::put::<_, ActionResult>(&format!("/inboxes/{}/work-hours", api::enc(&s)), &body).await;
+                busy.set(false);
+                match r {
+                    Ok(r) => {
+                        ctx.toast(r.message, None);
+                        editing.set(false);
+                        reload.update(|n| *n += 1);
+                        on_saved();
+                    }
+                    Err(e) => ctx.error(&e),
+                }
+            });
+        }
+    };
+    let save_on = save.clone();
+    let summary = move |w: &WorkHours| -> String {
+        let names: Vec<&str> = w.days.iter().filter_map(|d| DAY_NAMES.get((*d as usize).saturating_sub(1)).copied()).collect();
+        let holidays = match &w.holiday_country {
+            Some(c) => format!(", public holidays of {}", COUNTRIES.iter().find(|x| x.0 == c).map(|x| x.1).unwrap_or(c)),
+            None => ", no public holidays".into(),
+        };
+        format!("{} {}–{} ({}){holidays}", names.join(", "), w.start, w.end, w.timezone)
+    };
+    view! {
+        <section class="card">
+            <div class="card-head">
+                <h2>"Working hours"</h2>
+                {move || info.get().filter(|w| w.can_edit).map(|w| (!editing.get()).then(|| view! {
+                    <button class="icon-text" on:click=open_editor><i inner_html=icon("pen")></i>{if w.configured { "Change" } else { "Set working hours" }}</button>
+                }))}
+            </div>
+            {move || info.get().map(|w| {
+                if editing.get() {
+                    return view! {
+                        <div class="work-form">
+                            <div class="work-days" role="group" aria-label="Working days">
+                                {(1u8..=7).map(|d| view! {
+                                    <label class="check-inline">
+                                        <input type="checkbox" prop:checked=move || days.with(|x| x.contains(&d))
+                                            on:change=move |ev| { let on = event_target_checked(&ev); days.update(|x| { x.retain(|y| *y != d); if on { x.push(d); x.sort(); } }); }/>
+                                        {DAY_NAMES[(d - 1) as usize]}
+                                    </label>
+                                }).collect_view()}
+                            </div>
+                            <div class="work-row">
+                                <label>"From"<input type="time" prop:value=move || start.get() on:input=move |ev| start.set(event_target_value(&ev))/></label>
+                                <label>"To"<input type="time" prop:value=move || end.get() on:input=move |ev| end.set(event_target_value(&ev))/></label>
+                                <label class="grow">"Time zone"<input list="work-zones" prop:value=move || tz.get() on:input=move |ev| tz.set(event_target_value(&ev)) placeholder="Europe/Budapest"/></label>
+                                <datalist id="work-zones">{ZONES.iter().map(|z| view! { <option value=*z></option> }).collect_view()}</datalist>
+                            </div>
+                            <div class="work-row">
+                                <label class="grow">"Public holidays of"
+                                    <select prop:value=move || country.get() on:change=move |ev| country.set(event_target_value(&ev))>
+                                        <option value="">"None"</option>
+                                        {COUNTRIES.iter().map(|(c, n)| view! { <option value=*c>{format!("{n} ({c})")}</option> }).collect_view()}
+                                    </select>
+                                </label>
+                            </div>
+                            <div class="work-row">
+                                <label class="grow">"Extra days off" <small class="muted">"company holidays, bridge days; one date per line, e.g. 2026-12-24"</small>
+                                    <textarea rows="3" prop:value=move || off.get() on:input=move |ev| off.set(event_target_value(&ev))></textarea></label>
+                                <label class="grow">"Extra working days" <small class="muted">"e.g. a Saturday that is a working day"</small>
+                                    <textarea rows="3" prop:value=move || extra.get() on:input=move |ev| extra.set(event_target_value(&ev))></textarea></label>
+                            </div>
+                            <div class="work-actions">
+                                <button class="primary" disabled=move || busy.get() on:click={ let save = save_on.clone(); move |_| save(true) }>"Save"</button>
+                                <button on:click=move |_| editing.set(false)>"Cancel"</button>
+                                {w.configured.then(|| { let save = save.clone(); view! {
+                                    <button class="link" on:click=move |_| save(false)>"Turn off (wall-clock time only)"</button>
+                                } })}
+                            </div>
+                        </div>
+                    }.into_any();
+                }
+                if !w.configured {
+                    return view! { <p class="muted">"Not set: response times count every hour, nights and weekends included."
+                        {(!w.can_edit).then_some(" A Manager of this mailbox can set them.")}</p> }.into_any();
+                }
+                view! {
+                    <p>{summary(&w)}</p>
+                    {w.holiday_error.clone().map(|e| view! { <p class="warning-text">{e}</p> })}
+                    {(!w.upcoming_holidays.is_empty()).then(|| view! {
+                        <p class="muted small">"Next days off:"</p>
+                        <ul class="chips">{w.upcoming_holidays.iter().map(|h| view! {
+                            <li class="chip" title=h.name.clone()>{format!("{} · {}", h.day, h.name)}</li>
+                        }).collect_view()}</ul>
+                    })}
+                }.into_any()
+            })}
         </section>
     }
 }

@@ -29,6 +29,7 @@ mod setup;
 mod signatures;
 mod stats;
 mod threads;
+mod workhours;
 
 use axum::{
     routing::{delete, get, post, put},
@@ -166,6 +167,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin/diagnostics/run", post(health::run_now))
         .route("/inboxes/{inbox}/stats", get(stats::get))
         .route("/inboxes/{inbox}/sender-kinds", put(stats::set_sender_kind))
+        .route("/inboxes/{inbox}/work-hours", get(workhours::get).put(workhours::put))
         .route("/contacts", get(contacts::list))
         .route("/contacts/automatic", post(contacts::make_automatic))
         .route("/contacts/{id}", put(contacts::update).delete(contacts::delete))

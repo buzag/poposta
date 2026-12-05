@@ -1174,3 +1174,14 @@ img.avatar.brand { object-fit: contain; background: #fff; box-shadow: inset 0 0 
 .meter span { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
 .meter.warn span { background: var(--star); }
 .meter.fail span { background: var(--danger); }
+
+/* ---- Working hours (statistics page) ---- */
+.stat-sub.muted-sub { color: var(--muted); }
+.work-form { display: grid; gap: 12px; margin-top: 10px; }
+.work-days { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.work-row { display: flex; flex-wrap: wrap; gap: 12px; }
+.work-row label { display: grid; gap: 4px; font-size: .85rem; font-weight: 600; color: var(--ink-2); }
+.work-row label.grow { flex: 1 1 220px; }
+.work-row input, .work-row select, .work-row textarea { font: inherit; font-weight: 400; }
+.work-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.warning-text { color: var(--danger); font-size: .88rem; }

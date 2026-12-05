@@ -38,5 +38,6 @@ url = "2"
 hickory-resolver = { version = "0.24", default-features = false, features = ["tokio-runtime", "system-config"] }
 time = "0.3"
 libc = "0.2"
+chrono-tz = "0.10"
 leptos = { workspace = true, features = ["ssr"] }
 leptos_axum = { workspace = true }

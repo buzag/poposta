@@ -6,7 +6,8 @@
 //! a conversation is how people say it is done.
 //!
 //! Everyone in a mailbox sees the team's totals and their own numbers;
-//! PoPosta admins also see each person's. Times are wall-clock time.
+//! PoPosta admins also see each person's. Times are wall-clock time, and
+//! also working time when the mailbox has working hours set.
 
 use crate::access;
 use crate::auth::CurrentUser;
@@ -14,7 +15,7 @@ use crate::error::{ApiResult, AppError};
 use crate::AppState;
 use axum::extract::{Path, Query, State};
 use axum::Json;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Datelike, Duration, Utc};
 use poposta_api_types::*;
 use poposta_core::classify::{self, Kind};
 use serde::Deserialize;
@@ -135,10 +136,16 @@ pub async fn get(State(s): State<AppState>, user: CurrentUser, Path(inbox): Path
     .fetch_all(&s.db)
     .await?;
 
+    // Working hours (with holidays) of the years the answered messages fall in.
+    let first = msgs.iter().map(|m| m.2).min().unwrap_or(since);
+    let work = crate::workhours::load(&s.db, inbox.id, first.year()..=Utc::now().year()).await?;
+
     let mut replies_team = 0i64;
     let mut sent_by: HashMap<Uuid, i64> = HashMap::new();
     let mut times_team: Vec<i64> = Vec::new();
     let mut times_by: HashMap<Uuid, Vec<i64>> = HashMap::new();
+    let mut work_team: Vec<i64> = Vec::new();
+    let mut work_by: HashMap<Uuid, Vec<i64>> = HashMap::new();
     let mut current_thread = String::new();
     let mut pending: Option<DateTime<Utc>> = None;
     for (thread, email_id, at, is_sent, kind, closing, ..) in &msgs {
@@ -159,6 +166,13 @@ pub async fn get(State(s): State<AppState>, user: CurrentUser, Path(inbox): Path
                     if let Some(a) = author {
                         times_by.entry(a).or_default().push(secs);
                     }
+                    if let Some(w) = &work {
+                        let ws = w.working_secs(p, *at);
+                        work_team.push(ws);
+                        if let Some(a) = author {
+                            work_by.entry(a).or_default().push(ws);
+                        }
+                    }
                 }
             }
             pending = None;
@@ -172,6 +186,8 @@ pub async fn get(State(s): State<AppState>, user: CurrentUser, Path(inbox): Path
     let answered_mine = mine.len() as i64;
     let median_response_mine_secs = median(&mut mine);
     let replies_mine = sent_by.get(&user.id).copied().unwrap_or(0);
+    let median_response_team_work_secs = median(&mut work_team);
+    let median_response_mine_work_secs = work_by.get_mut(&user.id).and_then(|v| median(v));
 
     let people = if user.is_admin {
         let ids: Vec<Uuid> = sent_by.keys().copied().collect();
@@ -185,6 +201,7 @@ pub async fn get(State(s): State<AppState>, user: CurrentUser, Path(inbox): Path
                 person: access::person(id, &name, &email),
                 replies: sent_by.get(&id).copied().unwrap_or(0),
                 median_response_secs: times_by.get_mut(&id).and_then(|v| median(v)),
+                median_work_secs: work_by.get_mut(&id).and_then(|v| median(v)),
             })
             .collect();
         list.sort_by(|a, b| b.replies.cmp(&a.replies).then_with(|| a.person.name.cmp(&b.person.name)));
@@ -224,6 +241,9 @@ pub async fn get(State(s): State<AppState>, user: CurrentUser, Path(inbox): Path
         median_response_team_secs,
         answered_mine,
         median_response_mine_secs,
+        work_hours_set: work.is_some(),
+        median_response_team_work_secs,
+        median_response_mine_work_secs,
         people,
         waiting_total,
         waiting_over_day,

@@ -1121,6 +1121,9 @@ pub struct PersonStats {
     pub person: Person,
     pub replies: i64,
     pub median_response_secs: Option<i64>,
+    /// In working hours, when the mailbox has them set.
+    #[serde(default)]
+    pub median_work_secs: Option<i64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1157,6 +1160,14 @@ pub struct MailboxStats {
     pub median_response_team_secs: Option<i64>,
     pub answered_mine: i64,
     pub median_response_mine_secs: Option<i64>,
+    /// Working hours are set for the mailbox: the *_work_secs medians count
+    /// only working time (days, hours, holidays).
+    #[serde(default)]
+    pub work_hours_set: bool,
+    #[serde(default)]
+    pub median_response_team_work_secs: Option<i64>,
+    #[serde(default)]
+    pub median_response_mine_work_secs: Option<i64>,
     /// Per person: only for PoPosta admins.
     pub people: Option<Vec<PersonStats>>,
     pub waiting_total: i64,
@@ -1175,4 +1186,50 @@ pub struct SenderKindUpdate {
     pub sender: String,
     /// human | auto
     pub kind: String,
+}
+
+// ---------------------------------------------------------------------------
+// Working hours
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HolidayInfo {
+    /// YYYY-MM-DD
+    pub day: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkHours {
+    /// Not set: response times are wall-clock time; the rest are suggestions.
+    pub configured: bool,
+    /// IANA time zone, e.g. Europe/Budapest (empty when not set).
+    pub timezone: String,
+    /// 1 = Monday … 7 = Sunday
+    pub days: Vec<u8>,
+    /// "09:00"
+    pub start: String,
+    pub end: String,
+    /// Two-letter country code for national public holidays.
+    pub holiday_country: Option<String>,
+    pub extra_days_off: Vec<String>,
+    pub extra_work_days: Vec<String>,
+    /// The next days off (public holidays and the mailbox's own).
+    pub upcoming_holidays: Vec<HolidayInfo>,
+    pub holiday_error: Option<String>,
+    /// Managers and PoPosta admins.
+    pub can_edit: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkHoursUpdate {
+    /// false: remove the working hours (wall-clock time only).
+    pub enabled: bool,
+    pub timezone: String,
+    pub days: Vec<u8>,
+    pub start: String,
+    pub end: String,
+    pub holiday_country: Option<String>,
+    pub extra_days_off: Vec<String>,
+    pub extra_work_days: Vec<String>,
 }
