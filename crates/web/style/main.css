@@ -889,7 +889,6 @@ pre.ai-prompt { max-height: 260px; overflow: auto; white-space: pre-wrap; overfl
   .book-table thead { display: none; }
   .book-table tr { display: grid; grid-template-columns: 1fr auto; padding: 6px 0; border-bottom: 1px solid var(--line-soft); }
   .book-table td { border: 0; padding: 2px 4px; }
-  .book-table td:nth-child(n+3):not(.book-actions) { display: none; }
   .book-actions { grid-row: 1 / 3; grid-column: 2; align-self: center; }
 }
 
@@ -963,4 +962,23 @@ button.online:hover, button.online[aria-expanded="true"] { background: var(--hov
 /* Touch screens: tooltips would stick after a tap (and can run off screen). */
 @media (hover: none) {
   [data-tip]::after, [data-tip]::before { display: none !important; }
+}
+
+/* Address book: custom names, filter, selection */
+.badge-custom { flex: none; padding: 2px 7px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-line); font-size: .7rem; font-weight: 700; letter-spacing: .02em; }
+.book-filter { margin-left: 8px; }
+.book-check { width: 1%; padding-right: 0 !important; }
+.book-check input { width: 16px; height: 16px; min-width: 0; }
+.book-table tr.selected td { background: var(--accent-soft); }
+.book-selection { display: flex; align-items: center; gap: 8px; margin: 10px 0 0; padding: 8px 10px; border: 1px solid var(--accent-line); border-radius: 10px; background: var(--accent-soft); }
+.book-selection b { margin-right: 4px; font-size: .9rem; }
+@media (max-width: 660px) {
+  .book-filter { margin: 6px 0 0; }
+  .address-book .mail-controls > .toolbar:last-child { flex-wrap: wrap; }
+  .book-table tr { grid-template-columns: auto 1fr auto; column-gap: 6px; }
+  .book-table td.book-check { grid-row: 1 / 3; grid-column: 1; align-self: center; }
+  .book-table td.book-name { grid-row: 1; grid-column: 2; }
+  .book-table td.book-email { grid-row: 2; grid-column: 2; display: block; }
+  .book-table td.book-mbx, .book-table td.book-used { display: none; }
+  .book-actions { grid-row: 1 / 3; grid-column: 3; }
 }

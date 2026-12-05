@@ -22,9 +22,12 @@ pub fn AddressBook() -> impl IntoView {
     let contacts = RwSignal::new(None::<Vec<Contact>>);
     let reload = RwSignal::new(0u64);
     let seq = RwSignal::new(0u64);
+    // "" all, "custom" named by hand, "auto" kept automatically.
+    let kind = RwSignal::new(String::new());
+    let selected = RwSignal::new(std::collections::HashSet::<String>::new());
 
     Effect::new(move |_| {
-        let (s, text, _) = (slug.get(), q.get(), reload.get());
+        let (s, text, k, _) = (slug.get(), q.get(), kind.get(), reload.get());
         let g = seq.get_untracked() + 1;
         seq.set(g);
         crate::util::after(if text.is_empty() { 0 } else { 150 }, move || {
@@ -32,9 +35,13 @@ pub fn AddressBook() -> impl IntoView {
                 return;
             }
             spawn_local(async move {
-                let url = format!("/contacts?inbox={}&q={}", api::enc(&s), api::enc(text.trim()));
+                let url = format!("/contacts?inbox={}&q={}&kind={}", api::enc(&s), api::enc(text.trim()), k);
                 match api::get::<Vec<Contact>>(&url).await {
-                    Ok(list) if seq.get_untracked() == g => contacts.set(Some(list)),
+                    Ok(list) if seq.get_untracked() == g => {
+                        // Keep only selections still in view.
+                        selected.update(|sel| sel.retain(|id| list.iter().any(|c| &c.id == id)));
+                        contacts.set(Some(list));
+                    }
                     Ok(_) => {}
                     Err(e) => ctx.error(&e),
                 }
@@ -115,6 +122,24 @@ pub fn AddressBook() -> impl IntoView {
             },
         );
     };
+    // Selected entries named by hand go back to automatic: replies may
+    // update their names from now on.
+    let make_automatic = move || {
+        let ids: Vec<String> = selected.get_untracked().into_iter().collect();
+        if ids.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            match api::post::<_, ActionResult>("/contacts/automatic", &ContactIds { ids }).await {
+                Ok(r) => {
+                    ctx.toast(r.message, None);
+                    selected.set(Default::default());
+                }
+                Err(e) => ctx.error(&e),
+            }
+            reload.update(|r| *r += 1);
+        });
+    };
     let write_to = move |c: Contact| {
         let Some(i) = ctx.inbox(&c.inbox_id).filter(|i| i.role >= Role::Drafter) else {
             ctx.toast("You can read this mailbox but not write from it", None);
@@ -143,6 +168,11 @@ pub fn AddressBook() -> impl IntoView {
                 <div class="toolbar">
                     <input class="book-search" type="search" placeholder="Search names and addresses" aria-label="Search the address book"
                         prop:value=move || q.get() on:input=move |ev| q.set(event_target_value(&ev))/>
+                    <div class="segmented book-filter" role="group" aria-label="Show">
+                        {[("", "All", "Everyone"), ("custom", "Custom", "Names added or edited by hand: replies don't change them"), ("auto", "Automatic", "Added from sent mail; names follow replies")].into_iter().map(|(v, l, t)| view! {
+                            <button class:on=move || kind.get() == v title=t on:click=move |_| { kind.set(v.to_string()); selected.set(Default::default()); }>{l}</button>
+                        }).collect_view()}
+                    </div>
                 </div>
             </div>
             <div class="book-body">
@@ -161,16 +191,37 @@ pub fn AddressBook() -> impl IntoView {
                         <button type="button" class="icon-text" on:click=move |_| adding.set(false)>"Cancel"</button>
                     </form>
                 </Show>
+                <Show when=move || !selected.with(|s| s.is_empty())>
+                    <div class="book-selection">
+                        <b>{move || { let n = selected.with(|s| s.len()); format!("{n} selected") }}</b>
+                        <button class="icon-text" title="Replies may update these names from now on" on:click=move |_| make_automatic()>
+                            <i inner_html=icon("refresh")></i>"Make automatic"
+                        </button>
+                        <button class="icon-text" on:click=move |_| selected.set(Default::default())>"Clear"</button>
+                    </div>
+                </Show>
                 {move || match contacts.get() {
                     None => view! { <div class="loading-state"><span class="spinner"></span>"Loading contacts…"</div> }.into_any(),
                     Some(list) if list.is_empty() => view! {
-                        <div class="empty">{if q.with(|q| q.trim().is_empty()) { "No contacts yet. Send mail, or use New contact." } else { "Nobody matches your search." }}</div>
+                        <div class="empty">{
+                            if !q.with(|q| q.trim().is_empty()) { "Nobody matches your search." }
+                            else if kind.with(|k| k == "custom") { "No custom names: every entry follows replies." }
+                            else if kind.with(|k| k == "auto") { "No automatic entries." }
+                            else { "No contacts yet. Send mail, or use New contact." }
+                        }</div>
                     }.into_any(),
                     Some(list) => {
                         let show_all = all();
+                        // Select all: every entry in view that I can change.
+                        let selectable: Vec<String> = list.iter().filter(|c| can_edit(&c.inbox_id)).map(|c| c.id.clone()).collect();
+                        let sel_all = selectable.clone();
+                        let all_on = move || !sel_all.is_empty() && selected.with(|s| sel_all.iter().all(|id| s.contains(id)));
+                        let toggle_all = move |on: bool| selected.update(|s| if on { s.extend(selectable.iter().cloned()) } else { s.clear() });
                         view! {
                         <table class="book-table">
                             <thead><tr>
+                                <th class="book-check"><input type="checkbox" aria-label="Select all" prop:checked=all_on
+                                    on:change=move |ev| toggle_all(event_target_checked(&ev))/></th>
                                 <th>"Name"</th><th>"Email"</th>
                                 <Show when=all><th>"Mailbox"</th></Show>
                                 <th>"Written to"</th><th></th>
@@ -183,7 +234,7 @@ pub fn AddressBook() -> impl IntoView {
                                     let (c1, c2, c3, c4) = (c.clone(), c.clone(), c.clone(), c.clone());
                                     let chip = show_all.then(|| {
                                         let chip = ctx.inbox(&c.inbox_id).map(|i| view! { <MailboxChip inbox=i/> });
-                                        view! { <td>{chip}</td> }
+                                        view! { <td class="book-mbx">{chip}</td> }
                                     });
                                     let color = poposta_core::display::avatar_color(&c.email);
                                     let initials = poposta_core::display::initials(if c.name.is_empty() { &c.email } else { &c.name });
@@ -192,19 +243,29 @@ pub fn AddressBook() -> impl IntoView {
                                         (1, _) => "once".to_string(),
                                         (n, _) => format!("{n} times"),
                                     };
+                                    let id = c.id.clone();
+                                    let id2 = c.id.clone();
+                                    let id3 = c.id.clone();
                                     view! {
-                                        <tr>
+                                        <tr class:selected=move || selected.with(|s| s.contains(&id))>
+                                            <td class="book-check">{editable.then(|| view! {
+                                                <input type="checkbox" aria-label="Select" prop:checked=move || selected.with(|s| s.contains(&id2))
+                                                    on:change={ let id = id3.clone(); move |ev| { let on = event_target_checked(&ev); selected.update(|s| { if on { s.insert(id.clone()); } else { s.remove(&id); } }); } }/>
+                                            })}</td>
                                             <td class="book-name">
                                                 <span class=format!("avatar mini av-{color}")>{initials}</span>
                                                 <input placeholder="Add a name" prop:value=move || name.get() prop:readonly=!editable
                                                     on:input=move |ev| name.set(event_target_value(&ev))
                                                     on:change=move |_| save(c1.clone(), name.get_untracked().trim().to_string(), email.get_untracked().trim().to_string())/>
+                                                {(!c.auto).then(|| view! {
+                                                    <span class="badge-custom" title="Added or edited by hand: replies don't change this name">"Custom"</span>
+                                                })}
                                             </td>
-                                            <td><input type="email" prop:value=move || email.get() prop:readonly=!editable
+                                            <td class="book-email"><input type="email" prop:value=move || email.get() prop:readonly=!editable
                                                 on:input=move |ev| email.set(event_target_value(&ev))
                                                 on:change=move |_| save(c2.clone(), name.get_untracked().trim().to_string(), email.get_untracked().trim().to_string())/></td>
                                             {chip}
-                                            <td class="muted" title=if c.auto { "Added automatically from sent mail" } else { "Added or edited by hand" }>{used}</td>
+                                            <td class="muted book-used" title=if c.auto { "Added automatically from sent mail" } else { "Added or edited by hand" }>{used}</td>
                                             <td class="book-actions">
                                                 <button class="icon" data-tip="Write to" aria-label="Write to" on:click=move |_| write_to(c3.clone())><i inner_html=icon("pen")></i></button>
                                                 {editable.then(|| view! {

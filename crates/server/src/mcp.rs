@@ -351,6 +351,7 @@ async fn call(s: &AppState, user: &CurrentUser, name: &str, args: &Value) -> Too
                 q: arg(args, "query").map(str::to_string),
                 suggest: true,
                 limit: Some(20),
+                kind: None,
             };
             let found = crate::contacts::find(&s.db, user, q).await?;
             Ok(json!({"contacts": found.iter().map(|c| json!({

@@ -148,6 +148,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/inboxes/{inbox}/signature/mine", put(signatures::put_mine))
         .route("/me/preferences", put(threads::put_preferences))
         .route("/contacts", get(contacts::list))
+        .route("/contacts/automatic", post(contacts::make_automatic))
         .route("/contacts/{id}", put(contacts::update).delete(contacts::delete))
         .route("/inboxes/{inbox}/contacts", post(contacts::create))
         .route("/admin/inboxes/{inbox}/signature", put(admin::set_mailbox_signature))

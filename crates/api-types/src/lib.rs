@@ -969,3 +969,9 @@ pub struct ContactInput {
     #[serde(default)]
     pub name: String,
 }
+
+/// A set of address book entries (e.g. to make them automatic again).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContactIds {
+    pub ids: Vec<String>,
+}

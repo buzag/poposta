@@ -10,7 +10,7 @@ use crate::AppState;
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use chrono::{DateTime, Utc};
-use poposta_api_types::{ActionResult, Contact, ContactInput, Role};
+use poposta_api_types::{ActionResult, Contact, ContactIds, ContactInput, Role};
 use poposta_core::recipients;
 use serde::Deserialize;
 use sqlx::PgPool;
@@ -26,6 +26,8 @@ pub struct ContactQuery {
     #[serde(default)]
     pub suggest: bool,
     pub limit: Option<i64>,
+    /// "custom" (named or added by hand) or "auto"; anything else: both.
+    pub kind: Option<String>,
 }
 
 type Row = (Uuid, Uuid, String, String, String, bool, i32, Option<DateTime<Utc>>);
@@ -67,6 +69,7 @@ pub async fn find(db: &PgPool, user: &CurrentUser, q: ContactQuery) -> ApiResult
         "SELECT c.id, c.inbox_id, i.slug, c.email, c.name, c.auto, c.use_count, c.last_used
          FROM contacts c JOIN inboxes i ON i.id = c.inbox_id
          WHERE c.inbox_id = ANY($1) AND ($2 = '' OR c.email LIKE $3 OR lower(c.name) LIKE $3)
+           AND ($8 = '' OR ($8 = 'custom' AND NOT c.auto) OR ($8 = 'auto' AND c.auto))
          ORDER BY
            CASE WHEN $2 <> '' AND (c.email LIKE $4 OR lower(c.name) LIKE $4 OR lower(c.name) LIKE '% ' || $4) THEN 0 ELSE 1 END,
            CASE WHEN c.inbox_id = $5 THEN 0 ELSE 1 END,
@@ -82,6 +85,11 @@ pub async fn find(db: &PgPool, user: &CurrentUser, q: ContactQuery) -> ApiResult
     .bind(focus)
     .bind(q.suggest)
     .bind(if q.suggest { limit * 4 } else { limit })
+    .bind(match q.kind.as_deref() {
+        Some("custom") => "custom",
+        Some("auto") => "auto",
+        _ => "",
+    })
     .fetch_all(db)
     .await?;
     let mut out: Vec<Contact> = Vec::new();
@@ -164,6 +172,28 @@ pub async fn update(State(s): State<AppState>, user: CurrentUser, Path(id): Path
     Ok(Json(to_contact(get_row(&s.db, row.0).await?)))
 }
 
+/// POST /api/v1/contacts/automatic — entries named by hand go back to being
+/// kept automatically: replies may update their names from now on.
+pub async fn make_automatic(State(s): State<AppState>, user: CurrentUser, Json(req): Json<ContactIds>) -> ApiResult<Json<ActionResult>> {
+    let mut ids = Vec::new();
+    for id in &req.ids {
+        ids.push(editable(&s.db, &user, id).await?.0);
+    }
+    let r = sqlx::query("UPDATE contacts SET auto = true WHERE id = ANY($1) AND NOT auto")
+        .bind(&ids)
+        .execute(&s.db)
+        .await?;
+    let n = r.rows_affected();
+    Ok(Json(ActionResult {
+        undo_token: None,
+        message: match n {
+            0 => "Already automatic".to_string(),
+            1 => "1 contact is automatic again".to_string(),
+            n => format!("{n} contacts are automatic again"),
+        },
+    }))
+}
+
 /// DELETE /api/v1/contacts/{id}
 pub async fn delete(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<ActionResult>> {
     let row = editable(&s.db, &user, &id).await?;
@@ -174,7 +204,6 @@ pub async fn delete(State(s): State<AppState>, user: CurrentUser, Path(id): Path
     }))
 }
 
-/// Mail sent from the mailbox: its recipients go into the address book.
 /// A delivery failure notice ("bounce") from a mail server.
 pub fn is_bounce(from_email: &str, subject: &str) -> bool {
     let local = from_email.split('@').next().unwrap_or("");
@@ -242,6 +271,7 @@ pub async fn record_received(db: &PgPool, inbox: Uuid, email: &str, name: &str) 
     Ok(())
 }
 
+/// Mail sent from the mailbox: its recipients go into the address book.
 pub async fn record_sent(db: &PgPool, inbox: Uuid, to: &serde_json::Value, cc: &serde_json::Value, at: DateTime<Utc>) -> ApiResult<()> {
     // Never the mailbox's own addresses.
     let own: Vec<(String,)> = sqlx::query_as(
