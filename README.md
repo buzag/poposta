@@ -70,6 +70,7 @@ their own read state, role and history on top of it:
 | Backup | Admin → Backup: what is (and isn't) backed up and how to restore. Daily backup of the whole Postgres server (PoPosta, and Stalwart's mail when it keeps it in Postgres) to any S3-compatible server (SigV4, path-style or virtual-host). Three ways to keep them: **incremental** (a small daily SQL file without the mail; each mail file uploaded once under `mail-files/`, deleted when no kept backup lists it; `poposta-server restore-mail-files` puts them back), **full copies** (keep the last N) or **one file, overwritten** (`poposta-latest.sql.gz`, history left to the S3 server). "Back up now", a connection test, the recent runs, and a Backup check on Server health. |
 | Activity | A side panel per mailbox: by default the team's replies to people with their response time, or everything (incoming mail, sends, archiving, labels, settings). |
 | Server health | Checked on the server: Stalwart, disk with a "full in N days" forecast, outgoing queue (every 15 minutes); MX, SPF, DKIM, DMARC, TLS-RPT, MTA-STS, reverse DNS and 8 spam blocklists, each verified with its test entry (hourly). Everyone in a mailbox sees its Server health page; problems that stop mail show as a banner with "Copy details for the admin". |
+| DMARC and TLS reports | Report mails (DMARC aggregate, TLS-RPT) that arrive in a mailbox are read every few minutes: the zip/gzip attachment is unpacked and parsed, the results are shown on Server health and in full under Server health → Reports (who sends as your domain and whether it passed, failed encrypted deliveries), and the mail is archived or moved to Trash, per domain (archive by default). They don't count as automatic mail in the statistics. |
 | Live | One WebSocket per tab; Postgres LISTEN/NOTIFY fan-out across replicas; presence (viewing / replying / typing); a "N new conversations" pill. |
 | Shared drafts | Live read-only preview for the team, one editor at a time with **Take over**, mirrored to Stalwart's Drafts folder. |
 | Search | Gmail operators (`from:`, `to:`, `subject:`, `has:attachment`, `in:`, `label:`, `is:unread`, `is:starred`, `before:`, `after:`) translated to JMAP queries. |
@@ -275,6 +276,7 @@ docker exec poposta poposta-server create-mailbox info@example.com --name "Examp
 | `STALWART_ACME` | `false` | `true` lets Stalwart ask Let's Encrypt for a certificate for the mail hostname over port 443. Only with `POPOSTA_TLS=off`: with built-in HTTPS, PoPosta holds 443 and moves Stalwart's HTTPS listener to 8443. |
 | `DATABASE_URL` | bundled Postgres | Use your own Postgres instead. |
 | `STALWART_URL` | bundled Stalwart | Use your own Stalwart 1.2 instead; then also set `STALWART_ADMIN_USER`, `STALWART_ADMIN_SECRET`, `STALWART_SERVICE_USER` and `STALWART_SERVICE_SECRET`. |
+| `STALWART_DATABASE_URL` | the bundled Postgres | Where a new bundled Stalwart keeps its data (`postgres://user:password@host/stalwart`). With your own `DATABASE_URL` and no `STALWART_DATABASE_URL`, it uses RocksDB in `/data/stalwart/db`. First start only. |
 
 - **Ports:** 443 is the web app and API over HTTPS (3000 is plain HTTP for
   a reverse proxy and the health check; with built-in HTTPS it redirects to
@@ -282,10 +284,11 @@ docker exec poposta poposta-server create-mailbox info@example.com --name "Examp
   mail over IMAP, so 143/993 stay closed. Don't publish Stalwart's 8080: it is
   the internal management API.
 - **Data:** everything lives in the `/data` volume: `secrets.env` (generated
-  internal passwords), `postgres/` and `stalwart/`. Here Stalwart keeps the
-  mail in RocksDB (`/data/stalwart/db`), which Admin → Backup does not
-  include: back up the whole volume with the container stopped. See
-  [deploy/DISASTER-RECOVERY.md](deploy/DISASTER-RECOVERY.md).
+  internal passwords; keep a copy elsewhere), `postgres/` with the databases
+  `poposta` and `stalwart` (the mail), and `stalwart/config.json`. Admin →
+  Backup therefore holds everything, mail included. Images set up before
+  0.1.0 keep the mail in RocksDB (`/data/stalwart/db`) instead: back up their
+  whole volume. See [deploy/DISASTER-RECOVERY.md](deploy/DISASTER-RECOVERY.md).
 - **Mail delivery:** Stalwart sends directly to the recipients' servers over
   port 25, which some hosting providers block for outgoing traffic. Point the
   domain's MX at the mail hostname and publish SPF, DKIM and DMARC before you
@@ -303,9 +306,19 @@ docker exec poposta poposta-server create-mailbox info@example.com --name "Examp
   management port 8080 private. `deploy/firewall/` has an nftables example
   that opens only SMTP, HTTPS and WireGuard on the public interface (adjust
   `eth0` and the VPN port).
-- **TLS:** without `STALWART_ACME`, Stalwart needs a certificate for STARTTLS;
-  even a self-signed one works between mail servers (they encrypt without
-  checking it).
+- **TLS:** with built-in HTTPS and the mail hostname as the public URL's
+  host, PoPosta gives its Let's Encrypt certificate to Stalwart too (and
+  again after each renewal), so SMTP STARTTLS presents a trusted
+  certificate. Otherwise Stalwart needs its own certificate (`STALWART_ACME`
+  or one you add); a self-signed one works between mail servers, but not
+  with MTA-STS.
+- **MTA-STS** (senders must use TLS with a valid certificate): publish
+  `mta-sts.<domain>` as a CNAME to the mail hostname and restart PoPosta: it
+  adds that name to its certificate and serves the policy at
+  `https://mta-sts.<domain>/.well-known/mta-sts.txt`. Then publish the
+  `_mta-sts` TXT record from the domain's DNS list. Stalwart's MTA-STS
+  setting starts in `testing` mode; switch it to `enforce` after a week of
+  clean TLS reports (`_smtp._tls`).
 - **Spam:** Stalwart's default spam threshold is 5; messages scoring higher
   go to Spam, and marking spam in PoPosta moves it to Stalwart's Junk folder.
 - **DKIM rotation** happens only with Stalwart's automatic DNS management. With
@@ -337,7 +350,18 @@ Any other OIDC provider works too: set its issuer, client id and secret in
 Admin → System settings and use **Test sign-in**.
 
 Stalwart is configured through its bootstrap API (Postgres data store, domain
-`studionorth.test`). Its admin credential lives only in `poposta.env` on the VM.
+`studionorth.test`). Its admin credential lives only in `stalwart-admin.env`
+and `poposta.env` on the VM. For a first setup, start Stalwart with a
+temporary recovery admin and let PoPosta finish it:
+
+```bash
+STALWART_RECOVERY_ADMIN=admin:$(openssl rand -hex 16) docker compose up -d stalwart   # note the password
+docker run --rm --network host -v poposta-target:/work/target -v "$PWD":/out \
+  -e STALWART_RECOVERY_ADMIN=admin:<that password> -e POPOSTA_MAIL_HOSTNAME=mail.example.com -e POPOSTA_MAIL_DOMAIN=example.com \
+  -e STALWART_DATABASE_URL=postgres://poposta:poposta-dev@127.0.0.1:5432/stalwart \
+  poposta-builder /work/target/release/poposta-server stalwart-bootstrap /out/stalwart-admin.env
+docker compose up -d --force-recreate stalwart                                         # without the recovery admin
+```
 
 ### Mail in dev: Mailpit plays the outside world
 

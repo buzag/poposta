@@ -384,6 +384,74 @@ impl Stalwart {
         Ok(moved)
     }
 
+    /// Makes a certificate (PEM chain and key, e.g. PoPosta's Let's Encrypt
+    /// one) Stalwart's default certificate, which SMTP STARTTLS presents,
+    /// if it covers Stalwart's hostname. Returns whether anything changed.
+    pub async fn set_default_certificate(&self, names: &[String], chain_pem: &str, key_pem: &str) -> Result<bool> {
+        let aid = self.admin_account_id().await?;
+        let r = self
+            .admin(vec![json!(["x:SystemSettings/get", {"accountId": aid, "properties": ["defaultCertificateId", "defaultHostname"]}, "0"])])
+            .await?;
+        let settings = list(r.get("0")?).into_iter().next().unwrap_or_default();
+        let hostname = s(&settings["defaultHostname"]).to_lowercase();
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&hostname)) {
+            return Ok(false);
+        }
+        let cert = json!({
+            "certificate": {"@type": "Text", "value": chain_pem},
+            "privateKey": {"@type": "Text", "secret": key_pem},
+        });
+        let current = s(&settings["defaultCertificateId"]);
+        if current.is_empty() {
+            let r = self
+                .admin(vec![
+                    json!(["x:Certificate/set", {"accountId": aid, "create": {"c": cert}}, "0"]),
+                    json!(["x:SystemSettings/set", {"accountId": aid, "update": {"singleton": {"defaultCertificateId": "#c"}}}, "1"]),
+                ])
+                .await?;
+            r.set_ok("0")?;
+            r.set_ok("1")?;
+            return Ok(true);
+        }
+        let r = self
+            .admin(vec![json!(["x:Certificate/get", {"accountId": aid, "ids": [current.clone()], "properties": ["certificate"]}, "0"])])
+            .await?;
+        let have = list(r.get("0")?).first().map(|c| s(&c["certificate"]["value"])).unwrap_or_default();
+        if have.trim() == chain_pem.trim() {
+            return Ok(false);
+        }
+        let mut update = Map::new();
+        update.insert(current, cert);
+        let r = self
+            .admin(vec![json!(["x:Certificate/set", {"accountId": aid, "update": update}, "0"])])
+            .await?;
+        r.set_ok("0")?;
+        Ok(true)
+    }
+
+    /// Makes Stalwart load changed certificates without a restart.
+    pub async fn reload_tls_certificates(&self) -> Result<()> {
+        let aid = self.admin_account_id().await?;
+        let r = self
+            .admin(vec![json!(["x:Action/set", {"accountId": aid, "create": {"r": {"@type": "ReloadTlsCertificates"}}}, "0"])])
+            .await?;
+        r.set_ok("0")?;
+        Ok(())
+    }
+
+    /// Stalwart's MTA-STS policy (`/.well-known/mta-sts.txt`), built from its
+    /// MTA-STS settings and hostname.
+    pub async fn mta_sts_policy(&self, host: &str) -> Result<String> {
+        let res = self
+            .http
+            .get(format!("{}/.well-known/mta-sts.txt", self.cfg.base_url))
+            .header(reqwest::header::HOST, host)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(res.text().await?)
+    }
+
     /// Ensures the service account is a member of every given group.
     pub async fn ensure_service_member(&self, group_ids: &[String]) -> Result<bool> {
         let aid = self.admin_account_id().await?;
@@ -599,8 +667,34 @@ pub struct BootstrapSettings {
     pub domain: String,
     /// Ask Let's Encrypt for a certificate for `hostname`.
     pub request_tls_certificate: bool,
-    /// RocksDB directory; `None` keeps Stalwart's default.
-    pub data_path: Option<String>,
+    /// Where Stalwart keeps mail, accounts and settings.
+    pub data_store: DataStore,
+}
+
+/// Stalwart's data store, chosen once at bootstrap.
+#[derive(Clone, Debug)]
+pub enum DataStore {
+    /// Stalwart's default.
+    Default,
+    /// A RocksDB directory.
+    RocksDb(String),
+    /// A Postgres database: PoPosta's backups then include the mail.
+    Postgres(PostgresStore),
+}
+
+#[derive(Clone)]
+pub struct PostgresStore {
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub user: String,
+    pub password: String,
+}
+
+impl std::fmt::Debug for PostgresStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "postgres://{}@{}:{}/{}", self.user, self.host, self.port, self.database)
+    }
 }
 
 /// Completes Stalwart's bootstrap mode (no config file yet) through the
@@ -627,11 +721,23 @@ pub async fn bootstrap(base_url: &str, recovery: &Credentials, b: &BootstrapSett
         "generateDkimKeys": true,
         "tracer": {"@type": "Stdout", "level": "info", "ansi": false, "enable": true},
     });
-    if let Some(path) = &b.data_path {
-        update["dataStore"] = json!({
-            "@type": "RocksDb", "path": path, "blobSize": 4096, "bufferSize": 134217728,
-            "poolWorkers": null, "cacheSize": null
-        });
+    match &b.data_store {
+        DataStore::Default => {}
+        DataStore::RocksDb(path) => {
+            update["dataStore"] = json!({
+                "@type": "RocksDb", "path": path, "blobSize": 4096, "bufferSize": 134217728,
+                "poolWorkers": null, "cacheSize": null
+            });
+        }
+        DataStore::Postgres(pg) => {
+            update["dataStore"] = json!({
+                "@type": "PostgreSql", "host": pg.host, "port": pg.port, "database": pg.database,
+                "authUsername": pg.user, "authSecret": {"@type": "Value", "secret": pg.password},
+                "useTls": false, "allowInvalidCerts": false, "tlsSettings": {"@type": "Default"},
+                "connectTimeout": 15000, "responseTimeout": 120000, "poolMaxConnections": null,
+                "poolRecyclingMethod": "fast", "readReplicas": {}, "options": null
+            });
+        }
     }
     let body = json!({
         "using": [CORE, STALWART],

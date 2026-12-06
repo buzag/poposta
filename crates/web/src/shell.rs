@@ -96,8 +96,12 @@ pub fn MailShell() -> impl IntoView {
             </Show>
             // Phones: the rail is hidden behind the menu button, so Compose
             // floats over the mail list instead (hidden in a conversation,
-            // which has its own Reply buttons).
-            <Show when=move || !pathname.get().contains("/t/") && ctx.compose.with(|c| c.is_none())>
+            // which has its own Reply buttons, and on Statistics and Server
+            // health, which aren't about writing).
+            <Show when=move || {
+                let p = pathname.get();
+                !p.contains("/t/") && !p.ends_with("/stats") && !p.contains("/health") && ctx.compose.with(|c| c.is_none())
+            }>
                 <ComposeButton current fab=true/>
             </Show>
         </div>
@@ -279,7 +283,7 @@ fn PageLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoV
         {link("contacts", "users", "Address book")}
         <Show when=move || current.get().is_some()>
             {link("stats", "chart", "Statistics")}
-            <A href=health_href attr:class=move || if pathname.get() == health_href() { "nav-button active" } else { "nav-button" }>
+            <A href=health_href attr:class=move || if pathname.get().starts_with(&health_href()) { "nav-button active" } else { "nav-button" }>
                 <i inner_html=icon("activity")></i><span>"Server health"</span><crate::health::HealthDot slug/>
             </A>
         </Show>
@@ -317,7 +321,7 @@ fn PagesMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoV
     });
     let on_page = move || {
         let p = pathname.get();
-        ["/contacts", "/stats", "/health"].iter().any(|s| p.ends_with(s))
+        ["/contacts", "/stats", "/health"].iter().any(|s| p.ends_with(s)) || p.ends_with("/health/reports")
     };
     let item = move |page: &'static str, glyph: &'static str, label: &'static str| {
         let href = move || format!("/i/{}/{page}", slug.get());

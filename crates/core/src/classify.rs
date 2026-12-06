@@ -8,6 +8,8 @@ pub enum Kind {
     Human,
     Auto,
     Bounce,
+    /// A DMARC aggregate or TLS-RPT report: processed, not counted as mail.
+    Report,
 }
 
 impl Kind {
@@ -16,6 +18,7 @@ impl Kind {
             Kind::Human => "human",
             Kind::Auto => "auto",
             Kind::Bounce => "bounce",
+            Kind::Report => "report",
         }
     }
     pub fn parse(s: &str) -> Option<Kind> {
@@ -23,6 +26,7 @@ impl Kind {
             "human" => Some(Kind::Human),
             "auto" => Some(Kind::Auto),
             "bounce" => Some(Kind::Bounce),
+            "report" => Some(Kind::Report),
             _ => None,
         }
     }
@@ -67,7 +71,22 @@ fn machine_local(local: &str) -> bool {
         || l.ends_with("-notifications")
 }
 
+/// A DMARC aggregate report (RFC 7489 12.2.4) or a TLS-RPT report (RFC 8460
+/// 5.3): "Report Domain: example.com Submitter: google.com Report-ID: …", or
+/// a report of type tlsrpt.
+pub fn is_mail_report(subject: &str, content_type: Option<&str>) -> bool {
+    let subject = subject.trim().to_lowercase();
+    let tlsrpt = content_type.is_some_and(|c| {
+        let c = c.to_lowercase();
+        c.contains("multipart/report") && c.contains("tlsrpt")
+    });
+    tlsrpt || (subject.starts_with("report domain:") && subject.contains("submitter:"))
+}
+
 pub fn classify(s: &Signals) -> Kind {
+    if is_mail_report(s.subject, s.content_type) {
+        return Kind::Report;
+    }
     let from = s.from_email.trim().to_lowercase();
     let local = from.split('@').next().unwrap_or("");
     let subject = s.subject.to_lowercase();
@@ -176,6 +195,14 @@ mod tests {
 
     fn sig<'a>(from: &'a str, subject: &'a str) -> Signals<'a> {
         Signals { from_email: from, subject, ..Default::default() }
+    }
+
+    #[test]
+    fn mail_reports() {
+        assert!(is_mail_report("Report domain: poposta.com Submitter: google.com Report-ID: 4683603571", None));
+        assert!(is_mail_report("Report Domain: poposta.com Submitter: google.com Report-ID: <2026.12.05T00.00.00Z+poposta.com@google.com>", None));
+        assert!(is_mail_report("TLS report", Some("multipart/report; report-type=\"tlsrpt\"; boundary=x")));
+        assert!(!is_mail_report("Your weekly report", Some("multipart/report; report-type=delivery-status")));
     }
 
     #[test]

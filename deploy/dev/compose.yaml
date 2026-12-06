@@ -24,9 +24,12 @@ services:
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }
+    # Only for the first setup or to recover a lost admin: pass a temporary
+    # admin from the shell (STALWART_RECOVERY_ADMIN=admin:<random> docker
+    # compose up -d stalwart), then recreate the container without it.
+    # Normally unset: PoPosta uses the admin in stalwart-admin.env.
     environment:
-      # Dev only: pinned admin for the management API (Stalwart warns about this outside recovery mode).
-      STALWART_RECOVERY_ADMIN: "admin:${STALWART_ADMIN_PASSWORD:-poposta-admin-dev}"
+      - STALWART_RECOVERY_ADMIN
     volumes:
       - stalwart-etc:/etc/stalwart
       - stalwart-data:/var/lib/stalwart

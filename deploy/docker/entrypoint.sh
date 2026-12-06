@@ -2,8 +2,10 @@
 # PoPosta all-in-one container: bundled Postgres + Stalwart + PoPosta.
 # Everything persistent lives in /data:
 #   /data/secrets.env        generated passwords and first-start choices (root only)
-#   /data/postgres/          bundled Postgres (skipped when DATABASE_URL is set)
-#   /data/stalwart/          bundled Stalwart config + RocksDB (skipped when STALWART_URL is set)
+#   /data/postgres/          bundled Postgres (skipped when DATABASE_URL is set): databases
+#                            poposta and stalwart (the mail, so Admin → Backup holds everything)
+#   /data/stalwart/          bundled Stalwart's config.json (skipped when STALWART_URL is set);
+#                            installs set up before 0.1.0 keep their mail here in RocksDB (db/)
 set -eu
 
 DATA=/data
@@ -82,6 +84,13 @@ if [[ -z ${DATABASE_URL:-} ]]; then
   if [[ -z $(psql -h 127.0.0.1 -U poposta -d postgres -Atc "SELECT 1 FROM pg_database WHERE datname = 'poposta'") ]]; then
     createdb -h 127.0.0.1 -U poposta poposta
   fi
+  # A new bundled Stalwart keeps its data in this Postgres too.
+  if [[ -z ${STALWART_URL:-} && ! -f $STALWART_ADMIN_FILE && ! -f $STALWART_CONF && -z ${STALWART_DATABASE_URL:-} ]]; then
+    if [[ -z $(psql -h 127.0.0.1 -U poposta -d postgres -Atc "SELECT 1 FROM pg_database WHERE datname = 'stalwart'") ]]; then
+      createdb -h 127.0.0.1 -U poposta stalwart
+    fi
+    export STALWART_DATABASE_URL="postgres://poposta:$PG_PASSWORD@127.0.0.1:5432/stalwart"
+  fi
   unset PGPASSWORD
   export DATABASE_URL="postgres://poposta:$PG_PASSWORD@127.0.0.1:5432/poposta"
 fi
@@ -96,7 +105,10 @@ if [[ -z ${STALWART_URL:-} ]]; then
     STALWART_RECOVERY_ADMIN="admin:$STALWART_RECOVERY_PASSWORD" \
       gosu stalwart stalwart --config "$STALWART_CONF" &
     boot_pid=$!
-    STALWART_RECOVERY_ADMIN="admin:$STALWART_RECOVERY_PASSWORD" STALWART_DATA_PATH="$STALWART_DIR/db/" \
+    # Postgres when STALWART_DATABASE_URL is set (the bundled one, above),
+    # else RocksDB in /data/stalwart/db.
+    if [[ -n ${STALWART_DATABASE_URL:-} ]]; then store=(STALWART_DATA_PATH=); else store=(STALWART_DATA_PATH="$STALWART_DIR/db/"); fi
+    env STALWART_RECOVERY_ADMIN="admin:$STALWART_RECOVERY_PASSWORD" "${store[@]}" \
       poposta-server stalwart-bootstrap "$STALWART_ADMIN_FILE" \
       || { kill "$boot_pid" 2>/dev/null; die "Stalwart setup failed"; }
     kill -TERM "$boot_pid"; wait "$boot_pid" || true
@@ -122,7 +134,7 @@ if [[ $(poposta-server stalwart-free-https-port) == restart && -n ${STALWART_PID
 fi
 
 # Internal values the app doesn't need.
-unset STALWART_RECOVERY_PASSWORD PG_PASSWORD
+unset STALWART_RECOVERY_PASSWORD PG_PASSWORD STALWART_DATABASE_URL
 
 # --- PoPosta -------------------------------------------------------------------
 gosu poposta poposta-server &

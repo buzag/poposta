@@ -91,7 +91,7 @@ i { display: inline-flex; align-items: center; flex: none; font-style: normal; }
 svg { width: 17px; height: 17px; vertical-align: middle; }
 b, strong { font-weight: 650; }
 small { display: block; color: var(--muted); font-size: .8rem; }
-input[type=checkbox] { width: 15px; height: 15px; margin: 0; flex: none; accent-color: var(--accent); cursor: pointer; }
+input[type=checkbox], input[type=radio] { width: 15px; height: 15px; margin: 0; flex: none; accent-color: var(--accent); cursor: pointer; }
 p { line-height: 1.55; }
 code { font: .85em ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--code); padding: 1px 4px; border-radius: 4px; }
 input, select, textarea { color: var(--ink); background: var(--surface); }
@@ -279,7 +279,7 @@ kbd { border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 5px; 
 .dialog-body { padding: 16px 18px; }
 .dialog-body form, .fields { display: grid; gap: 12px; }
 .dialog-body label, .form-grid label { display: grid; gap: 5px; font-weight: 600; }
-.dialog-body input:not([type=checkbox]), .dialog-body textarea, .dialog-body select, .card input:not([type=checkbox]), .card textarea, .card select { width: 100%; border: 1px solid var(--input-line); border-radius: 7px; padding: 8px; color: var(--ink); background: var(--surface); }
+.dialog-body input:not([type=checkbox]), .dialog-body textarea, .dialog-body select, .card input:not([type=checkbox]):not([type=radio]), .card textarea, .card select { width: 100%; border: 1px solid var(--input-line); border-radius: 7px; padding: 8px; color: var(--ink); background: var(--surface); }
 .dialog-body textarea, .card textarea { min-height: 110px; resize: vertical; }
 .dialog-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 9px; }
 .hint { color: var(--muted); font-size: .85rem; margin: 4px 0; }
@@ -615,8 +615,6 @@ a.list-row:hover, .clickable tbody tr:hover { background: var(--row-hover); }
 .picker-list li.active { background: var(--accent-soft); }
 .picker-list .picker-head { cursor: default; color: var(--muted); font-size: .75rem; font-weight: 650; padding: 4px 8px; }
 /* Addresses: line editable names up with plain text */
-.addresses .inline-input { margin-left: -8px; width: calc(100% + 8px); }
-.addresses td { height: 44px; }
 /* Pager */
 .pager { display: inline-flex; align-items: center; gap: 4px; }
 .pager .muted { margin-right: 6px; font-variant-numeric: tabular-nums; }
@@ -648,7 +646,6 @@ tbody.loading { opacity: .5; }
 .inline-input { width: 100%; border: 1px solid transparent !important; border-radius: 6px; padding: 5px 7px !important; background: transparent !important; }
 .inline-input:hover { border-color: var(--line) !important; }
 .inline-input:focus { border-color: var(--accent) !important; background: var(--surface) !important; outline: none; }
-.addresses td:first-child { white-space: nowrap; }
 .switch-row { display: flex; align-items: center; gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line-soft); }
 .switch-row small { margin-top: 2px; line-height: 1.45; }
 .switch { position: relative; display: inline-block; width: 40px; height: 22px; flex: none; }
@@ -1194,7 +1191,10 @@ img.avatar.brand { object-fit: contain; background: #fff; box-shadow: inset 0 0 
 .work-row label.grow { flex: 1 1 220px; }
 .work-row input, .work-row select, .work-row textarea { font: inherit; font-weight: 400; }
 .work-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.work-mode { display: grid; gap: 6px; }
+.work-mode { display: grid; gap: 10px; }
+.radio-line { display: flex; gap: 8px; align-items: flex-start; font-weight: 500; line-height: 1.4; cursor: pointer; }
+.radio-line input { margin-top: 3px; }
+.work-global { font-weight: 400; }
 .work-week { border-collapse: collapse; width: auto; }
 .work-week th { text-align: left; font-size: .8rem; font-weight: 600; color: var(--ink-2); padding: 0 14px 4px 0; }
 .work-week td { padding: 3px 14px 3px 0; }
@@ -1363,3 +1363,23 @@ input.narrow { width: 6em; }
 .card .backup-mode input[type=radio] { width: auto; padding: 0; border: 0; margin: 3px 0 0; flex: none; }
 .backup-mode span { display: grid; gap: 2px; min-width: 0; }
 .backup-mode small { line-height: 1.45; white-space: normal; }
+
+/* Server health → Reports */
+.report-list { display: flex; flex-direction: column; }
+.report-item { border-top: 1px solid var(--line-soft); padding: .45rem 0; }
+.report-item:first-child { border-top: 0; }
+.report-item summary { cursor: pointer; font-size: .92rem; }
+.report-item summary.warning-text { font-size: .92rem; }
+.report-rows { margin-top: .35rem; font-size: .85rem; }
+.report-rows th { font-weight: 600; text-align: left; }
+
+/* Addresses of a mailbox (admin page): one row each, added in a dialog. */
+.address-list { list-style: none; margin: 4px 0 14px; padding: 0; }
+.address-row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line-soft); }
+.address-row:first-child { border-top: 0; }
+.address-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.address-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; overflow-wrap: anywhere; }
+.sends-as { display: flex; align-items: center; gap: 6px; }
+.sends-as small { flex: none; }
+.card .sends-as .inline-input { padding: 2px 6px !important; font-size: .9rem; }
+.dialog-body .local-part { min-width: 0; }

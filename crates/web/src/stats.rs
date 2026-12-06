@@ -10,7 +10,7 @@ use leptos::task::spawn_local;
 use leptos_meta::Title;
 use leptos_router::components::A;
 use leptos_router::hooks::use_params_map;
-use poposta_api_types::{ActionResult, HealthNotice, HealthStatus, MailboxStats, SenderKindUpdate};
+use poposta_api_types::{ActionResult, HealthNotice, HealthStatus, MailboxStats, SenderKindUpdate, WorkHours, WorkHoursSource};
 
 /// "45 min", "3 h 20 min", "2 days 4 h".
 pub fn duration(secs: i64) -> String {
@@ -280,8 +280,7 @@ pub fn StatsPage() -> impl IntoView {
                                 }.into_any()
                             }}
                         </section>
-                        <crate::workhours::WorkHoursCard slug=s.clone() on_saved=Callback::new(move |_| reload.update(|n| *n += 1))/>
-                        <StatsHelp/>
+                        <StatsHelp slug=s.clone()/>
                     }.into_any()
                 }}
             </div>
@@ -289,13 +288,45 @@ pub fn StatsPage() -> impl IntoView {
     }
 }
 
-/// How the numbers are counted, working hours and days in particular.
+/// The mailbox's working hours and how the numbers are counted. The working
+/// hours themselves are changed on the mailbox's admin page.
 #[component]
-fn StatsHelp() -> impl IntoView {
+fn StatsHelp(slug: String) -> impl IntoView {
+    let ctx = ctx();
+    let hours = RwSignal::new(None::<WorkHours>);
+    let address = ctx.inbox(&slug).map(|i| i.address).unwrap_or_default();
+    let path = format!("/inboxes/{}/work-hours", api::enc(&slug));
+    spawn_local(async move {
+        if let Ok(w) = api::get::<WorkHours>(&path).await {
+            hours.set(Some(w));
+        }
+    });
     view! {
         <details class="card stats-help" id="stats-help">
-            <summary><i inner_html=icon("help")></i>"How are response times and working days counted?"</summary>
+            <summary><i inner_html=icon("help")></i>"Working hours and how the statistics are counted"</summary>
             <div class="help-body">
+                <h3>"Working hours of this mailbox"</h3>
+                {move || hours.get().map(|w| {
+                    let from = match w.source {
+                        WorkHoursSource::Own => "This mailbox's own.",
+                        WorkHoursSource::Server => "The working hours of all mailboxes.",
+                        WorkHoursSource::None => "",
+                    };
+                    let line = if w.source == WorkHoursSource::None {
+                        "Not set: response times are wall-clock time only.".to_string()
+                    } else {
+                        format!("{} ", crate::workhours::describe(&w))
+                    };
+                    let next = w.upcoming_holidays.iter().take(3).map(|h| format!("{} {}", h.day, h.name)).collect::<Vec<_>>().join(", ");
+                    let address = address.clone();
+                    view! {
+                        <p>{line}<span class="muted small">{from}</span></p>
+                        {(!next.is_empty()).then(|| view! { <p class="muted small">"Next days off: "{next}</p> })}
+                        {w.can_edit.then(|| view! {
+                            <p><A href=format!("/admin/mailboxes/{address}") attr:class="small">"Change the working hours"</A></p>
+                        })}
+                    }
+                })}
                 <h3>"Response time"</h3>
                 <p>"Runs from a person's message to the team's next reply in the same conversation. The tiles show the "<b>"median"</b>": half of the answers were faster, half slower, so one very late reply doesn't distort it. Automatic mail (notifications, newsletters, receipts) and bounces are left out."</p>
                 <h3>"Wall-clock time"</h3>
@@ -314,7 +345,7 @@ fn StatsHelp() -> impl IntoView {
                     <li>"minus the extra days off (company holidays, bridge days),"</li>
                     <li>"plus the extra working days, for example a Saturday that is worked in place of a bridge day. A day that is normally off has the hours of the first working day of the week."</li>
                 </ul>
-                <p class="muted small">"Without working hours only wall-clock time is shown. A PoPosta admin sets the working hours of all mailboxes (Admin → System settings); a Manager can give this mailbox its own in the Working hours card above."</p>
+                <p class="muted small">"Without working hours only wall-clock time is shown. A PoPosta admin sets the working hours of all mailboxes (Admin → System settings); a Manager can give this mailbox its own on its page under Admin → Mailboxes."</p>
                 <h3>"Waiting for reply"</h3>
                 <p>"Conversations in the Inbox whose last message came from a person and has no answer yet. Archiving a conversation marks it done. Short closing messages (\"thank you\", \"ok, got it\") and automatic mail don't count as waiting. “Over a day” and “over 3 days” are wall-clock time."</p>
                 <h3>"Who answered"</h3>

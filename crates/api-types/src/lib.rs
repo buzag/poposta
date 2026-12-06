@@ -1623,3 +1623,97 @@ pub struct PushSubscribe {
     pub auth: String,
     pub device: String,
 }
+
+/// DMARC aggregate and TLS-RPT reports about a mailbox's domain
+/// (GET /inboxes/{inbox}/reports), read from the report mails.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MailReports {
+    pub domain: String,
+    /// "archive" or "delete": what happens to a report mail once read.
+    pub after_read: String,
+    /// PoPosta admins may change `after_read`.
+    pub can_edit: bool,
+    /// The period of the summaries, in days.
+    pub days: i64,
+    pub dmarc: DmarcSummary,
+    pub tls: TlsSummary,
+    /// The newest reports, newest first.
+    pub reports: Vec<MailReport>,
+    /// Report mails that couldn't be read (they stay in the mailbox).
+    pub unreadable: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DmarcSummary {
+    pub reports: i64,
+    /// Organisations that sent reports (Google, Microsoft, …).
+    pub reporters: Vec<String>,
+    pub messages: i64,
+    /// Messages that passed DMARC (aligned DKIM or SPF).
+    pub passed: i64,
+    /// Sending addresses, most messages first.
+    pub sources: Vec<DmarcSource>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DmarcSource {
+    pub ip: String,
+    pub messages: i64,
+    pub passed: i64,
+    /// This mail server's own address.
+    pub ours: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TlsSummary {
+    pub reports: i64,
+    pub reporters: Vec<String>,
+    pub successful: i64,
+    pub failed: i64,
+    pub failures: Vec<TlsFailure>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TlsFailure {
+    /// e.g. "certificate-expired", "sts-policy-fetch-error".
+    pub result: String,
+    pub mx: String,
+    pub sending_ip: String,
+    pub sessions: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MailReport {
+    pub id: i64,
+    /// "dmarc" or "tlsrpt".
+    pub kind: String,
+    pub org: String,
+    pub report_id: String,
+    pub begins: Millis,
+    pub ends: Millis,
+    /// DMARC: messages; TLS: sessions.
+    pub total: i64,
+    pub failed: i64,
+    /// DMARC: the published policy (p=…).
+    pub policy: String,
+    pub dmarc_rows: Vec<DmarcRow>,
+    pub tls_failures: Vec<TlsFailure>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DmarcRow {
+    pub ip: String,
+    pub count: i64,
+    pub header_from: String,
+    /// What the receiver did: none, quarantine, reject.
+    pub disposition: String,
+    /// DMARC-aligned results: pass / fail.
+    pub dkim: String,
+    pub spf: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReportSettingsUpdate {
+    /// "archive" or "delete".
+    pub after_read: String,
+}

@@ -5,14 +5,14 @@ losing the server, a broken upgrade or a damaged database.
 
 ## Where the data is
 
-PoPosta keeps its own data in Postgres; the mail is in Stalwart. Where
-Stalwart keeps it depends on the install:
+PoPosta keeps its own data in Postgres; the mail is in Stalwart, which keeps
+it in Postgres as well, in a database of its own:
 
-| | Live server / `deploy/dev` (Stalwart on Postgres) | All-in-one image (Stalwart on RocksDB) |
+| | Live server / `deploy/dev` | All-in-one image |
 | --- | --- | --- |
-| PoPosta: users, mailboxes, roles, assignments, notes, drafts, contacts, bots, keys, settings, sign-in provider, backup settings, push key, audit log | Postgres database `poposta` | `/data/postgres` (database `poposta`) |
-| Mail, attachments, folders, mail accounts and passwords, domains, **DKIM keys**, spam training, Stalwart settings | Postgres database `stalwart` (mail files in its table `t`) | **`/data/stalwart/db`** (RocksDB) |
-| Stalwart's `config.json`: only says where its store is (with the Postgres password) | Docker volume `poposta_stalwart-etc` | `/data/stalwart/config.json` |
+| PoPosta: users, mailboxes, roles, assignments, notes, drafts, contacts, bots, keys, settings, sign-in provider, backup settings, push key, audit log | Postgres database `poposta` | `/data/postgres`, database `poposta` |
+| Mail, attachments, folders, mail accounts and passwords, domains, DKIM keys, spam training, Stalwart settings | Postgres database `stalwart` (mail files in its table `t`) | `/data/postgres`, database `stalwart` |
+| Stalwart's `config.json`: only says where its database is (with the Postgres password) | Docker volume `poposta_stalwart-etc` | `/data/stalwart/config.json` |
 | Passwords and keys PoPosta and Stalwart start with | `deploy/dev/poposta.env`, `deploy/dev/stalwart-admin.env` | `/data/secrets.env`, `/data/stalwart-admin.env` |
 | HTTPS certificate | Docker volume `poposta-acme` | `/data/acme` |
 
@@ -22,15 +22,17 @@ rebuilds itself from Stalwart.
 
 ### What Admin → Backup covers
 
-The S3 backup is a dump of the **Postgres server** (`pg_dumpall`; incremental
-mode uploads Stalwart's mail files separately and once each).
+The S3 backup is a dump of the whole Postgres server (`pg_dumpall`;
+incremental mode uploads Stalwart's mail files separately and once each), so
+it holds everything above except the env files, `config.json` and the
+certificate.
 
-- **Stalwart on Postgres:** everything above except the env files and
-  `config.json`. This is a complete backup.
-- **All-in-one image:** only the `poposta` database. **The mail, the mail
-  accounts, the domains and the DKIM keys are in RocksDB and are not in it.**
-  The Backup page says so. Back up the whole `/data` volume as well (see
-  below); that volume archive is what you restore from.
+**All-in-one images set up before 0.1.0** keep Stalwart's data in RocksDB
+(`/data/stalwart/db`), and the S3 backup has **no mail, mail accounts,
+domains or DKIM keys** for them; Admin → Backup says so. They stay that way
+after an upgrade. Back up their whole `/data` volume (see
+[below](#backing-up-the-all-in-one-volume)) and restore from that, or move to
+a new install and copy the mail over.
 
 ### Keep these outside the server
 
@@ -38,10 +40,10 @@ They're not in any backup, and a restore doesn't work without them. Keep them
 in a password manager or another vault, and update the copy when they change:
 
 - the env files (`poposta.env` + `stalwart-admin.env`, or `secrets.env` +
-  `stalwart-admin.env` from the image). The database dump restores the
-  Postgres role's **old** password and Stalwart's **old** admin and service
-  passwords, so the server must start with the old values;
-- Stalwart's `config.json` (Stalwart on Postgres; 365 bytes);
+  `stalwart-admin.env` from the image's `/data`). The database dump restores
+  the Postgres role's **old** password and Stalwart's **old** admin and
+  service passwords, so the server must start with the old values;
+- Stalwart's `config.json` (365 bytes);
 - the S3 address, bucket, access key and secret (also stored in the
   `poposta` database, but you need them to download it);
 - the `docker run` command or `compose.yaml` the server runs with, and the
@@ -60,11 +62,15 @@ in a password manager or another vault, and update the copy when they change:
   one day with daily backups. Run "Back up now" before upgrades and other
   risky changes.
 
-## Backing up the all-in-one image
+## Backing up the all-in-one volume
 
-The volume must be copied with the container stopped. A live copy of Postgres
-or RocksDB files can be unusable. A daily stop costs about a minute of
-downtime; mail arriving then is retried by the senders.
+Not needed when the S3 backup runs, except for images set up before 0.1.0
+(RocksDB). It is still the fastest way back on the same kind of server: one
+archive, nothing to rebuild.
+
+The volume must be copied with the container stopped: a live copy of
+database files can be unusable. It takes about a minute; mail arriving then
+is retried by the senders.
 
 ```bash
 docker stop poposta
@@ -74,14 +80,14 @@ docker start poposta
 ```
 
 Use the image tag the server runs. Then copy the archive off the server,
-encrypted (restic, rclone crypt, borg…). It holds every mail and the internal
-passwords.
+encrypted (restic, rclone crypt, borg…): it holds every mail and the
+internal passwords.
 
 A snapshot of the disk or filesystem (cloud volume snapshot, LVM, ZFS,
-btrfs) taken while the container runs is also fine. It is crash-consistent,
+btrfs) taken while the container runs is also fine: it is crash-consistent,
 and both Postgres and RocksDB recover from that on start.
 
-## Restore: Stalwart on Postgres (the live server)
+## Restore from S3: the live server (`deploy/dev`)
 
 The same steps work on the same server (damaged database, bad upgrade) and on
 a new one. Restoring replaces **everything** in the Postgres server with the
@@ -162,10 +168,73 @@ docker compose up -d stalwart
 
 Then do the [checks after a restore](#after-a-restore).
 
-## Restore: the all-in-one image
+## Restore from S3: the all-in-one image
 
-Restore the volume archive into an empty volume and start the **same image
-version** it came from:
+On a new server (or after `docker rm -f poposta` and `docker volume rm
+poposta` on a damaged one):
+
+**1. Put the secrets back first.** Create the volume and copy the kept
+`secrets.env` and `stalwart-admin.env` into it, so the container starts with
+the old passwords instead of making new ones. Also `config.json`, so the
+container sees Stalwart as set up and doesn't create a new one:
+
+```bash
+docker volume create poposta
+docker run --rm -i --entrypoint bash -v poposta:/data -v "$PWD":/in:ro ghcr.io/buzag/poposta:0.4.2 -c '
+  install -m 600 /in/secrets.env /in/stalwart-admin.env /data/
+  install -d -o stalwart -g stalwart -m 700 /data/stalwart
+  install -o stalwart -g stalwart -m 600 /in/config.json /data/stalwart/config.json'
+```
+
+**2. Load the SQL file** into the bundled Postgres, with nothing else
+running. This starts the container's Postgres alone, loads the file and stops
+it (errors about the role "poposta" are harmless):
+
+```bash
+gunzip -c poposta-2026-12-06-030000.sql.gz | docker run --rm -i --entrypoint bash -v poposta:/data ghcr.io/buzag/poposta:0.4.2 -c '
+  set -e; export PGDATA=/data/postgres PGPASSWORD=$(sed -n "s/^PG_PASSWORD=//p" /data/secrets.env)
+  if [ ! -s $PGDATA/PG_VERSION ]; then
+    install -d -o postgres -g postgres -m 700 $PGDATA; echo "$PGPASSWORD" > /tmp/pw; chown postgres /tmp/pw
+    gosu postgres initdb -D $PGDATA -U poposta --pwfile=/tmp/pw --auth=scram-sha-256 --encoding=UTF8 >/dev/null
+  fi
+  gosu postgres pg_ctl -D $PGDATA -o "-c listen_addresses=127.0.0.1" -w start >/dev/null
+  psql -q -h 127.0.0.1 -U poposta -d postgres >/dev/null
+  gosu postgres pg_ctl -D $PGDATA -m fast -w stop >/dev/null'
+```
+
+**3. Incremental backups only: put the mail files back** (same idea: Postgres
+alone, then `restore-mail-files`):
+
+```bash
+docker run --rm --entrypoint bash -v poposta:/data ghcr.io/buzag/poposta:0.4.2 -c '
+  set -e
+  gosu postgres pg_ctl -D /data/postgres -o "-c listen_addresses=127.0.0.1" -w start >/dev/null
+  poposta-server restore-mail-files 2026-12-06-030000
+  gosu postgres pg_ctl -D /data/postgres -m fast -w stop >/dev/null'
+```
+
+**4. Start the container** with the same `docker run` command as before
+(the same `POPOSTA_PUBLIC_URL`, and `POPOSTA_FIRST_ADMIN` or `OIDC_*` if it
+had them).
+
+Tested with 0.1.0: a mail delivered before the backup was served by the
+restored Stalwart, both from the SQL file and from a volume archive.
+
+If `config.json` is lost, the container would set up a new, empty Stalwart.
+Write it again before step 4 as `/data/stalwart/config.json` (owner
+`stalwart`, mode 600), with the `PG_PASSWORD` from `secrets.env`:
+
+```json
+{"@type":"PostgreSql","host":"127.0.0.1","port":5432,"database":"stalwart","authUsername":"poposta",
+ "authSecret":{"@type":"Value","secret":"<PG_PASSWORD>"},"useTls":false,"allowInvalidCerts":false,
+ "tlsSettings":{"@type":"Default"},"connectTimeout":15000,"responseTimeout":120000,"poolMaxConnections":null,
+ "poolRecyclingMethod":"fast","readReplicas":{},"options":null}
+```
+
+## Restore a volume archive (all-in-one image)
+
+Restore it into an empty volume and start the **same image version** it came
+from:
 
 ```bash
 docker rm -f poposta                      # if it still exists
@@ -177,13 +246,9 @@ docker run -d --name poposta --restart unless-stopped -p 443:443 -p 25:25 -v pop
   -e POPOSTA_PUBLIC_URL=https://mail.example.com ghcr.io/buzag/poposta:0.4.2
 ```
 
-The archive contains `secrets.env` and `stalwart-admin.env`, so nothing else
-needs to be put back. Upgrade to a newer image only after the restored server
+The archive holds `secrets.env` and `stalwart-admin.env`, so nothing else
+needs putting back. Upgrade to a newer image only after the restored server
 works.
-
-An S3 backup on its own can't rebuild an all-in-one server: it has no mail.
-Load one only into a server restored from a volume archive of the **same
-time**, otherwise PoPosta and Stalwart disagree about which mail exists.
 
 ## After a restore
 

@@ -130,7 +130,7 @@ pub fn BackupPage() -> impl IntoView {
                         {if o.mail_included {
                             view! { <li><b>"Stalwart (the mail server)"</b>": all mail with attachments, mail accounts and passwords, domains, DKIM signing keys, spam filter training and the mail server's settings."</li> }.into_any()
                         } else {
-                            view! { <li class="warning-text"><b>"The mail itself is not in this database."</b>" Stalwart keeps it elsewhere (in the all-in-one image: /data/stalwart). Back up the whole /data volume too, with the container stopped."</li> }.into_any()
+                            view! { <li class="warning-text"><b>"The mail itself is not in this database."</b>" Stalwart keeps it elsewhere (in all-in-one images set up before 0.1.0: RocksDB in /data/stalwart). Back up the whole /data volume too, with the container stopped."</li> }.into_any()
                         }}
                     </ul>
                     <p class="muted small">"Now: "{o.databases.iter().map(|d| format!("{} ({})", d.name, util::human_size(d.size_bytes))).collect::<Vec<_>>().join(", ")}

@@ -132,6 +132,7 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("t/:thread") view=thread::ThreadPage/>
                     <Route path=path!("contacts") view=contacts::AddressBook/>
                     <Route path=path!("stats") view=stats::StatsPage/>
+                    <Route path=path!("health/reports") view=health::ReportsPage/>
                     <Route path=path!("health") view=health::HealthPage/>
                     <Route path=path!("label/:label") view=mailbox::MailboxPage/>
                     <Route path=path!("search") view=mailbox::MailboxPage/>

@@ -46,12 +46,15 @@ RUN apt-get update \
 COPY --from=stalwart /usr/local/bin/stalwart /usr/local/bin/stalwart
 # Stalwart runs unprivileged but listens on port 25.
 RUN setcap cap_net_bind_service=+ep /usr/local/bin/stalwart
-COPY --from=build /out/poposta-server /usr/local/bin/poposta-server
+COPY --from=build /out/poposta-server /usr/local/lib/poposta/poposta-server
 # PoPosta runs unprivileged but serves HTTPS on port 443.
-RUN setcap cap_net_bind_service=+ep /usr/local/bin/poposta-server
+RUN setcap cap_net_bind_service=+ep /usr/local/lib/poposta/poposta-server
+# `poposta-server` on the PATH reads the settings from /data, so
+# `docker exec poposta poposta-server …` works.
+COPY deploy/docker/poposta-server.sh /usr/local/bin/poposta-server
 COPY --from=build /out/site /opt/poposta/site
 COPY deploy/docker/entrypoint.sh /usr/local/bin/poposta-entrypoint
-RUN chmod 755 /usr/local/bin/poposta-entrypoint
+RUN chmod 755 /usr/local/bin/poposta-entrypoint /usr/local/bin/poposta-server
 
 ENV LEPTOS_SITE_ROOT=/opt/poposta/site \
     LEPTOS_SITE_PKG_DIR=pkg \

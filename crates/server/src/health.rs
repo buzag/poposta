@@ -409,7 +409,7 @@ fn queue_summary(msgs: &[QueuedMsg], now: DateTime<Utc>) -> Check {
 // DNS
 // ---------------------------------------------------------------------------
 
-fn resolver() -> Option<&'static TokioAsyncResolver> {
+pub(crate) fn resolver() -> Option<&'static TokioAsyncResolver> {
     static R: OnceLock<Option<TokioAsyncResolver>> = OnceLock::new();
     R.get_or_init(|| {
         let (cfg, mut opts) = hickory_resolver::system_conf::read_system_conf().ok()?;

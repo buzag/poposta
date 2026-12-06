@@ -125,8 +125,8 @@ pub fn AdminShell() -> impl IntoView {
             <main class="admin">
                 <header class="topbar admin-topbar">
                     <button class="icon mobile-menu" aria-label="Menu" aria-controls="admin-nav" aria-expanded=move || menu_open.get().to_string()
-                        on:click=move |_| menu_open.update(|m| *m = !*m)><i inner_html=icon("menu")></i></button>
-                    <a class="brand admin-brand" href="/admin"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span><span class="admin-badge">"Admin"</span></a>
+                        on:click=move |_| menu_open.update(|m| *m = !*m)><i inner_html=icon("menu")></i>
+                        <span class="brand admin-brand"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span><span class="admin-badge">"Admin"</span></span></button>
                 </header>
                 {move || d.error.get().map(|e| view! { <div class="empty">{e}</div> })}
                 <Outlet/>
@@ -460,6 +460,7 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
     let autolabel_on = RwSignal::new(inbox.autolabel_mode == "create");
     let alias = RwSignal::new(String::new());
     let alias_name = RwSignal::new(String::new());
+    let adding_alias = RwSignal::new(false);
     let alias_domain = StoredValue::new(inbox.address.rsplit_once('@').map(|(_, d)| d.to_string()).unwrap_or_default());
     let invite_emails = RwSignal::new(String::new());
     let invite_role = RwSignal::new(Role::User);
@@ -507,6 +508,7 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
         let req = AliasRequest { address: format!("{}@{}", alias.get_untracked().trim(), alias_domain.get_value()), display_name: (!name.trim().is_empty()).then_some(name) };
         alias.set(String::new());
         alias_name.set(String::new());
+        adding_alias.set(false);
         run(Box::pin(async move { api::post::<_, AdminInbox>(&url, &req).await }), "Address added", |_| {});
     };
     let rename_alias = move |address: String, name: String| {
@@ -682,55 +684,78 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
             </div>
 
             <section class="card">
-                <h2>"Addresses"</h2>
+                <div class="card-head">
+                    <h2>"Addresses"</h2>
+                    <Show when=move || is_admin.get()>
+                        <button class="icon-text" on:click=move |_| adding_alias.set(true)><i inner_html=icon("plus")></i>"Add address"</button>
+                    </Show>
+                </div>
                 <p class="hint">"Each address can send with its own display name. The main address uses the mailbox name (click it at the top to change)."</p>
-                <table class="members addresses">
-                    <thead><tr><th>"Address"</th><th>"Display name when sending"</th><th></th></tr></thead>
-                    <tbody>
-                        <tr>
-                            <td><b>{inbox.address.clone()}</b>" "<span class="chip primary-chip">"Main"</span></td>
-                            <td class="muted">{move || display.get()}</td>
-                            <td></td>
-                        </tr>
-                        {inbox.aliases.iter().map(|a| {
-                            let addr = a.address.clone();
-                            let addr2 = a.address.clone();
-                            view! {
-                                <tr>
-                                    <td>{a.address.clone()}</td>
-                                    <td><input class="inline-input" placeholder=move || format!("{} (mailbox name)", display.get()) value=a.display_name.clone().unwrap_or_default()
-                                        on:change=move |ev| rename_alias(addr.clone(), event_target_value(&ev))/></td>
-                                    <td>
-                                        <Show when=move || is_admin.get()>
-                                            <button class="icon" data-tip="Remove this address" aria-label="Remove address" on:click={
-                                                let addr = addr2.clone();
-                                                move |_| {
-                                                    let url = format!("/admin/inboxes/{}/aliases/{}", id.get_value(), api::enc(&addr));
-                                                    ctx.ask("Remove address?", format!("Mail sent to {addr} will no longer arrive in this mailbox."), "Remove address", move || {
-                                                        let url = url.clone();
-                                                        run(Box::pin(async move { api::delete::<AdminInbox>(&url).await }), "Address removed", |_| {});
-                                                    });
-                                                }
-                                            }><i inner_html=icon("trash")></i></button>
-                                        </Show>
-                                    </td>
-                                </tr>
-                            }
-                        }).collect_view()}
-                    </tbody>
-                </table>
-                <Show when=move || is_admin.get()>
-                    <form class="inline-form" on:submit=add_alias>
-                        // Same domain only: type the part before @.
-                        <span class="local-part">
-                            <input type="text" required=true placeholder="name" autocomplete="off" aria-label="New address (part before @)"
-                                prop:value=move || alias.get()
-                                on:input=move |ev| alias.set(event_target_value(&ev).split('@').next().unwrap_or("").trim().to_string())/>
-                            <span class="domain-suffix">{format!("@{}", alias_domain.get_value())}</span>
-                        </span>
-                        <input placeholder="Display name (optional)" prop:value=move || alias_name.get() on:input=move |ev| alias_name.set(event_target_value(&ev))/>
-                        <button class="icon-text" type="submit"><i inner_html=icon("plus")></i>"Add address"</button>
-                    </form>
+                <ul class="address-list">
+                    <li class="address-row">
+                        <div class="address-main">
+                            <div class="address-line"><b>{inbox.address.clone()}</b><span class="chip primary-chip">"Main"</span></div>
+                            <small class="muted">"Sends as "{move || display.get()}</small>
+                        </div>
+                    </li>
+                    {inbox.aliases.iter().map(|a| {
+                        let addr = a.address.clone();
+                        let addr2 = a.address.clone();
+                        view! {
+                            <li class="address-row">
+                                <div class="address-main">
+                                    <div class="address-line"><b>{a.address.clone()}</b></div>
+                                    <label class="sends-as"><small class="muted">"Sends as"</small>
+                                        <input class="inline-input" placeholder=move || format!("{} (mailbox name)", display.get()) value=a.display_name.clone().unwrap_or_default()
+                                            aria-label=format!("Display name for {}", a.address)
+                                            on:change=move |ev| rename_alias(addr.clone(), event_target_value(&ev))/></label>
+                                </div>
+                                <Show when=move || is_admin.get()>
+                                    <button class="icon" data-tip="Remove this address" aria-label="Remove address" on:click={
+                                        let addr = addr2.clone();
+                                        move |_| {
+                                            let url = format!("/admin/inboxes/{}/aliases/{}", id.get_value(), api::enc(&addr));
+                                            ctx.ask("Remove address?", format!("Mail sent to {addr} will no longer arrive in this mailbox."), "Remove address", move || {
+                                                let url = url.clone();
+                                                run(Box::pin(async move { api::delete::<AdminInbox>(&url).await }), "Address removed", |_| {});
+                                            });
+                                        }
+                                    }><i inner_html=icon("trash")></i></button>
+                                </Show>
+                            </li>
+                        }
+                    }).collect_view()}
+                </ul>
+                <Show when=move || adding_alias.get()>
+                    <div class="backdrop" on:click=move |_| adding_alias.set(false)></div>
+                    <div class="dialog" role="dialog" aria-modal="true" aria-label="Add address"
+                        on:keydown=move |ev| if ev.key() == "Escape" { adding_alias.set(false) }>
+                        <header class="dialog-head">
+                            <h2>"Add address"</h2>
+                            <button class="icon" aria-label="Close dialog" on:click=move |_| adding_alias.set(false)><i inner_html=icon("close")></i></button>
+                        </header>
+                        <div class="dialog-body">
+                            <form on:submit=add_alias>
+                                <label>"Address"
+                                    // Same domain only: type the part before @.
+                                    <span class="local-part">
+                                        <input type="text" required=true placeholder="name" autocomplete="off" autofocus=true aria-label="New address (part before @)"
+                                            prop:value=move || alias.get()
+                                            on:input=move |ev| alias.set(event_target_value(&ev).split('@').next().unwrap_or("").trim().to_string())/>
+                                        <span class="domain-suffix">{format!("@{}", alias_domain.get_value())}</span>
+                                    </span>
+                                    <small class="muted">"Mail sent to it arrives in this mailbox."</small>
+                                </label>
+                                <label>"Display name when sending"
+                                    <input placeholder=move || format!("{} (mailbox name)", display.get()) prop:value=move || alias_name.get() on:input=move |ev| alias_name.set(event_target_value(&ev))/>
+                                </label>
+                                <div class="dialog-actions">
+                                    <button class="primary" type="submit" disabled=move || alias.with(|a| a.is_empty())>"Add address"</button>
+                                    <button type="button" on:click=move |_| adding_alias.set(false)>"Cancel"</button>
+                                </div>
+                            </form>
+                        </div>
+                    </div>
                 </Show>
                 <div class="switch-row">
                     <label class="switch">
@@ -837,6 +862,8 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
                 </div>
                 <div class="dialog-actions"><button class="primary" type="submit">"Save signature"</button></div>
             </form>
+
+            <crate::workhours::WorkHoursCard slug=inbox.slug.clone()/>
 
             <Show when=move || is_admin.get()>
                 <section class="card danger-zone">

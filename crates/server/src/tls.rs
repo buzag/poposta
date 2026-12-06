@@ -6,15 +6,29 @@
 //!
 //! The plain HTTP listener (LEPTOS_SITE_ADDR, :3000) stays for the local
 //! health check and sends everyone else to the HTTPS address.
+//!
+//! MTA-STS: the certificate also covers `mta-sts.<domain>` for every mail
+//! domain whose mta-sts name points here, and PoPosta serves Stalwart's
+//! policy at `https://mta-sts.<domain>/.well-known/mta-sts.txt`. The same
+//! certificate becomes Stalwart's default one (if it covers Stalwart's
+//! hostname), so SMTP presents a trusted certificate, as MTA-STS requires.
 
-use axum::extract::Request;
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Redirect, Response};
 use futures::StreamExt;
-use std::net::SocketAddr;
+use poposta_stalwart::Stalwart;
+use rustls_acme::caches::DirCache;
+use rustls_acme::{AccountCache, CertCache};
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use tokio::sync::mpsc;
 
 pub struct TlsConfig {
     pub domain: String,
+    /// More names for the certificate (mta-sts.<domain>), see `mta_sts_names`.
+    pub extra_names: Vec<String>,
     pub addr: SocketAddr,
     pub cache_dir: String,
     pub contact: Option<String>,
@@ -36,6 +50,7 @@ impl TlsConfig {
         let default_dir = if std::path::Path::new("/data").is_dir() { "/data/acme" } else { "acme" };
         Ok(Some(TlsConfig {
             domain,
+            extra_names: Vec::new(),
             addr: std::env::var("POPOSTA_HTTPS_ADDR").unwrap_or_else(|_| "0.0.0.0:443".into()).parse()?,
             cache_dir: std::env::var("POPOSTA_ACME_DIR").unwrap_or_else(|_| default_dir.into()),
             contact: std::env::var("POPOSTA_ACME_EMAIL").ok().filter(|e| e.contains('@')),
@@ -44,17 +59,145 @@ impl TlsConfig {
     }
 }
 
+async fn resolve(name: &str) -> Vec<IpAddr> {
+    match tokio::net::lookup_host((name, 443)).await {
+        Ok(addrs) => addrs.map(|a| a.ip()).collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+/// `mta-sts.<domain>` for each mail domain whose mta-sts name points to the
+/// same address as `host`. Names that don't are left out: Let's Encrypt
+/// would refuse the whole certificate. Read at start: restart PoPosta after
+/// publishing the mta-sts record of a new domain.
+pub async fn mta_sts_names(st: &Stalwart, host: &str) -> Vec<String> {
+    let here = resolve(host).await;
+    if here.is_empty() {
+        return Vec::new();
+    }
+    let domains = match st.domains().await {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::warn!(error = %e, "MTA-STS: could not list the mail domains");
+            return Vec::new();
+        }
+    };
+    let mut names = Vec::new();
+    for (_, domain) in domains {
+        let name = format!("mta-sts.{}", domain.to_lowercase());
+        let there = resolve(&name).await;
+        if !there.is_empty() && there.iter().all(|ip| here.contains(ip)) {
+            names.push(name);
+        } else {
+            tracing::info!(name = %name, "MTA-STS: not served here (publish {name} as a CNAME to {host} and restart PoPosta)");
+        }
+    }
+    names
+}
+
+/// The certificate cache on disk, which also hands every certificate it
+/// loads or stores to `tx` (for Stalwart).
+struct SharingCache {
+    dir: DirCache<String>,
+    tx: mpsc::UnboundedSender<Vec<u8>>,
+}
+
+#[async_trait::async_trait]
+impl CertCache for SharingCache {
+    type EC = std::io::Error;
+    async fn load_cert(&self, domains: &[String], directory_url: &str) -> Result<Option<Vec<u8>>, Self::EC> {
+        let cert = self.dir.load_cert(domains, directory_url).await?;
+        if let Some(pem) = &cert {
+            let _ = self.tx.send(pem.clone());
+        }
+        Ok(cert)
+    }
+    async fn store_cert(&self, domains: &[String], directory_url: &str, cert: &[u8]) -> Result<(), Self::EC> {
+        self.dir.store_cert(domains, directory_url, cert).await?;
+        let _ = self.tx.send(cert.to_vec());
+        Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl AccountCache for SharingCache {
+    type EA = std::io::Error;
+    async fn load_account(&self, contact: &[String], directory_url: &str) -> Result<Option<Vec<u8>>, Self::EA> {
+        self.dir.load_account(contact, directory_url).await
+    }
+    async fn store_account(&self, contact: &[String], directory_url: &str, account: &[u8]) -> Result<(), Self::EA> {
+        self.dir.store_account(contact, directory_url, account).await
+    }
+}
+
+/// The cached PEM (private key, then the chain) as (key, chain).
+fn split_pem(pem: &[u8]) -> Option<(String, String)> {
+    let text = std::str::from_utf8(pem).ok()?;
+    let end = "-----END PRIVATE KEY-----";
+    let (key, chain) = text.split_at(text.find(end)? + end.len());
+    let chain = chain.trim();
+    chain.starts_with("-----BEGIN CERTIFICATE-----").then(|| (format!("{}\n", key.trim()), format!("{chain}\n")))
+}
+
+/// Copies each certificate to Stalwart as its default (SMTP) certificate.
+fn share_with_stalwart(st: Arc<Stalwart>, names: Vec<String>, mut rx: mpsc::UnboundedReceiver<Vec<u8>>) {
+    tokio::spawn(async move {
+        while let Some(pem) = rx.recv().await {
+            let Some((key, chain)) = split_pem(&pem) else {
+                tracing::warn!("certificate: unexpected format, not copied to Stalwart");
+                continue;
+            };
+            for attempt in 1..=10u32 {
+                match st.set_default_certificate(&names, &chain, &key).await {
+                    Ok(true) => {
+                        match st.reload_tls_certificates().await {
+                            Ok(()) => tracing::info!("certificate copied to Stalwart (SMTP STARTTLS)"),
+                            Err(e) => tracing::warn!(error = %e, "certificate copied to Stalwart, but it could not reload it: restart Stalwart"),
+                        }
+                        break;
+                    }
+                    Ok(false) => break,
+                    Err(e) => {
+                        tracing::warn!(error = %e, attempt, "certificate: could not copy it to Stalwart");
+                        tokio::time::sleep(std::time::Duration::from_secs(30 * attempt as u64)).await;
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// `https://mta-sts.<domain>/.well-known/mta-sts.txt`: Stalwart's policy.
+pub async fn mta_sts(State(s): State<crate::AppState>, headers: HeaderMap) -> Response {
+    let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    let host = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host).to_lowercase();
+    if !host.starts_with("mta-sts.") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match s.st.mta_sts_policy(&host).await {
+        Ok(policy) => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], policy).into_response(),
+        Err(e) => {
+            tracing::warn!(error = %e, "MTA-STS: no policy from Stalwart");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
 /// Serves `app` over HTTPS with a Let's Encrypt certificate.
-pub async fn serve(cfg: TlsConfig, app: axum::Router) -> anyhow::Result<()> {
+pub async fn serve(cfg: TlsConfig, app: axum::Router, st: Arc<Stalwart>) -> anyhow::Result<()> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     std::fs::create_dir_all(&cfg.cache_dir)?;
-    let mut state = rustls_acme::AcmeConfig::new([cfg.domain.clone()])
+    let names: Vec<String> = std::iter::once(cfg.domain.clone()).chain(cfg.extra_names.iter().cloned()).collect();
+    let (tx, rx) = mpsc::unbounded_channel();
+    share_with_stalwart(st, names.clone(), rx);
+    let mut state = rustls_acme::AcmeConfig::new(names.clone())
         .contact(cfg.contact.iter().map(|e| format!("mailto:{e}")))
-        .cache(rustls_acme::caches::DirCache::new(cfg.cache_dir.clone()))
+        .cache(SharingCache { dir: DirCache::new(cfg.cache_dir.clone()), tx })
         .directory_lets_encrypt(!cfg.staging)
         .state();
     let acceptor = state.axum_acceptor(state.default_rustls_config());
-    let domain = cfg.domain.clone();
+    let all_names = names.join(", ");
+    let domain = all_names.clone();
     tokio::spawn(async move {
         while let Some(event) = state.next().await {
             match event {
@@ -63,7 +206,7 @@ pub async fn serve(cfg: TlsConfig, app: axum::Router) -> anyhow::Result<()> {
             }
         }
     });
-    tracing::info!("PoPosta listening on https://{} ({})", cfg.domain, cfg.addr);
+    tracing::info!("PoPosta listening on https://{} ({}); certificate for {all_names}", cfg.domain, cfg.addr);
     axum_server::bind(cfg.addr)
         .acceptor(acceptor)
         .serve(app.into_make_service_with_connect_info::<SocketAddr>())

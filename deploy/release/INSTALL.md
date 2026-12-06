@@ -31,8 +31,9 @@ Postgres and Stalwart; this tarball is for running them yourself.
 4. Fill in `/etc/poposta/poposta.env`. A new Stalwart can be set up by
    PoPosta (start Stalwart with `STALWART_RECOVERY_ADMIN=admin:<temporary>`,
    then run `poposta-server stalwart-bootstrap stalwart-admin.env` with
-   `POPOSTA_MAIL_HOSTNAME`, `POPOSTA_MAIL_DOMAIN` and `STALWART_URL` set, and
-   restart Stalwart without the recovery admin). Then, with the env file
+   `POPOSTA_MAIL_HOSTNAME`, `POPOSTA_MAIL_DOMAIN`, `STALWART_URL` and
+   `STALWART_DATABASE_URL=postgres://poposta:…@127.0.0.1:5432/stalwart` set,
+   and restart Stalwart without the recovery admin). Then, with the env file
    loaded: `poposta-server stalwart-service-account`, and with HTTPS on 443
    `poposta-server stalwart-free-https-port` (restart Stalwart if it prints
    `restart`).

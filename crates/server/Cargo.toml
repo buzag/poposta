@@ -37,6 +37,8 @@ flate2 = "1"
 # Built-in HTTPS with Let's Encrypt (tls.rs)
 rustls-acme = { version = "0.15", default-features = false, features = ["ring", "tls12", "webpki-roots", "axum", "tokio"] }
 axum-server = "0.8"
+async-trait = "0.1"
+roxmltree = "0.20"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # Web Push (push.rs): VAPID signing and RFC 8291 payload encryption
 p256 = { version = "0.13", features = ["ecdh", "ecdsa"] }
@@ -45,6 +47,7 @@ aes-gcm = "0.10"
 rand = "0.8"
 base64 = "0.22"
 url = "2"
+percent-encoding = "2"
 hickory-resolver = { version = "0.24", default-features = false, features = ["tokio-runtime", "system-config"] }
 time = "0.3"
 libc = "0.2"

@@ -22,6 +22,7 @@ mod mailindex;
 mod mcp;
 mod mcp_admin;
 mod readstate;
+mod reports;
 mod seed;
 mod send;
 mod sender_avatars;
@@ -94,6 +95,7 @@ async fn main() -> anyhow::Result<()> {
     sqlx::migrate!("./migrations").run(&db).await?;
 
     let st = Arc::new(Stalwart::new(cfg.stalwart.clone()));
+    let mta_st = st.clone();
 
     if std::env::args().any(|a| a == "seed") {
         seed::run(&db, &st, &cfg).await?;
@@ -154,6 +156,7 @@ async fn main() -> anyhow::Result<()> {
     auth::spawn_idp_refresh(state.clone());
     admin::spawn_reconciler(state.clone());
     health::spawn(state.clone());
+    reports::spawn(state.clone());
     backup::spawn(state.clone());
 
     let api = Router::new()
@@ -186,6 +189,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/inboxes/{inbox}/activity", get(activity::feed))
         .route("/health", get(health::notices))
         .route("/inboxes/{inbox}/health", get(health::mailbox))
+        .route("/inboxes/{inbox}/reports", get(reports::get))
+        .route("/inboxes/{inbox}/reports/settings", put(reports::set))
         .route("/admin/storage", get(health::storage))
         .route("/admin/diagnostics/run", post(health::run_now))
         .route("/inboxes/{inbox}/stats", get(stats::get))
@@ -247,6 +252,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/setup/{token}", get(auth::setup_login))
         .route("/auth/link/{token}", get(auth::link_login))
         .route("/healthz", get(|| async { "ok" }))
+        .route("/.well-known/mta-sts.txt", get(tls::mta_sts))
         .route("/mcp", post(mcp::handle).get(mcp::get))
         .route("/api/docs", get(api_docs))
         .leptos_routes(&state, routes, {
@@ -268,7 +274,8 @@ async fn main() -> anyhow::Result<()> {
     match tls::TlsConfig::from_env(&public_url)? {
         // Built-in HTTPS on :443; plain HTTP only redirects (and answers
         // the local health check).
-        Some(tls_cfg) => {
+        Some(mut tls_cfg) => {
+            tls_cfg.extra_names = tls::mta_sts_names(&mta_st, &tls_cfg.domain).await;
             let http = app.clone().layer(axum::middleware::from_fn_with_state(public_url, tls::redirect_to_https));
             tracing::info!("PoPosta listening on http://{addr} (redirects to HTTPS)");
             tokio::spawn(async move {
@@ -276,7 +283,7 @@ async fn main() -> anyhow::Result<()> {
                     tracing::error!(error = %e, "HTTP listener stopped");
                 }
             });
-            tls::serve(tls_cfg, app).await?;
+            tls::serve(tls_cfg, app, mta_st).await?;
         }
         None => {
             tracing::info!("PoPosta listening on http://{addr}");

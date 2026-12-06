@@ -99,6 +99,8 @@ pub async fn get(State(s): State<AppState>, user: CurrentUser, Path(inbox): Path
                 }
             }
             Some("bounce") => received_bounces += n,
+            // DMARC and TLS reports: processed under Server health, not mail.
+            Some("report") => {}
             // Not classified yet counts as a person's mail.
             _ => {
                 received_human += n;
@@ -341,7 +343,7 @@ pub async fn set_sender_kind(
     let matches = if sender.starts_with('@') { "from_email LIKE '%' || $2" } else { "from_email = $2" };
     let rows: Vec<(String, String, String)> = sqlx::query_as(&format!(
         "SELECT email_id, thread_id, preview FROM mail_index
-         WHERE inbox_id = $1 AND {matches} AND NOT is_sent AND NOT is_draft AND kind IS DISTINCT FROM 'bounce'"
+         WHERE inbox_id = $1 AND {matches} AND NOT is_sent AND NOT is_draft AND kind IS DISTINCT FROM 'bounce' AND kind IS DISTINCT FROM 'report'"
     ))
     .bind(inbox.id)
     .bind(&sender)

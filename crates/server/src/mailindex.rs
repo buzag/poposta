@@ -420,6 +420,10 @@ async fn upsert(state: &AppState, inbox: Uuid, account: &str, boxes: &Boxes, e: 
 /// Classifies one received message (JMAP Email with EMAIL_PROPS). A
 /// person's correction for the sender or its domain wins over the rules.
 pub async fn classify_email(db: &sqlx::PgPool, inbox: Uuid, e: &Value) -> ApiResult<Kind> {
+    // DMARC and TLS reports first: a sender marked by hand doesn't change that.
+    if classify::is_mail_report(e["subject"].as_str().unwrap_or(""), e["header:Content-Type:asRaw"].as_str()) {
+        return Ok(Kind::Report);
+    }
     let from_email = e["from"][0]["email"].as_str().unwrap_or("").trim().to_lowercase();
     let domain = from_email.rsplit_once('@').map(|(_, d)| format!("@{d}")).unwrap_or_default();
     let (by_address, by_domain, wrote): (Option<String>, Option<String>, bool) = sqlx::query_as(

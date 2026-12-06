@@ -5,7 +5,8 @@
 //!                                              STALWART_ADMIN_USER / STALWART_ADMIN_SECRET to <file>
 //!   poposta-server stalwart-service-account    create the service account if it is missing
 
-use poposta_stalwart::{BootstrapSettings, Config, Credentials, Stalwart};
+use anyhow::Context;
+use poposta_stalwart::{BootstrapSettings, Config, Credentials, DataStore, PostgresStore, Stalwart};
 use std::time::Duration;
 
 fn var(name: &str) -> anyhow::Result<String> {
@@ -46,7 +47,7 @@ pub async fn run(cmd: &str, args: &[String]) -> anyhow::Result<()> {
                 hostname: var("POPOSTA_MAIL_HOSTNAME")?,
                 domain: var("POPOSTA_MAIL_DOMAIN")?,
                 request_tls_certificate: std::env::var("STALWART_ACME").is_ok_and(|v| v == "true" || v == "1"),
-                data_path: std::env::var("STALWART_DATA_PATH").ok().filter(|p| !p.is_empty()),
+                data_store: data_store()?,
             };
             let url = stalwart_url();
             let admin = retry("Stalwart bootstrap", || poposta_stalwart::bootstrap(&url, &recovery, &settings)).await?;
@@ -86,6 +87,29 @@ pub async fn run(cmd: &str, args: &[String]) -> anyhow::Result<()> {
         }
         other => anyhow::bail!("unknown command {other}"),
     }
+}
+
+/// STALWART_DATABASE_URL (postgres://user:password@host:port/database)
+/// puts Stalwart's data in Postgres, STALWART_DATA_PATH in a RocksDB
+/// directory; neither keeps Stalwart's default.
+fn data_store() -> anyhow::Result<DataStore> {
+    if let Some(url) = std::env::var("STALWART_DATABASE_URL").ok().filter(|u| !u.is_empty()) {
+        let u = url::Url::parse(&url).context("STALWART_DATABASE_URL")?;
+        let decode = |s: &str| percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned();
+        let database = u.path().trim_start_matches('/');
+        anyhow::ensure!(u.scheme().starts_with("postgres") && !database.is_empty(), "STALWART_DATABASE_URL must be postgres://user:password@host:port/database");
+        return Ok(DataStore::Postgres(PostgresStore {
+            host: u.host_str().unwrap_or("127.0.0.1").to_string(),
+            port: u.port().unwrap_or(5432),
+            database: decode(database),
+            user: decode(u.username()),
+            password: decode(u.password().unwrap_or("")),
+        }));
+    }
+    Ok(match std::env::var("STALWART_DATA_PATH").ok().filter(|p| !p.is_empty()) {
+        Some(path) => DataStore::RocksDb(path),
+        None => DataStore::Default,
+    })
 }
 
 /// Writes a file only its owner can read.

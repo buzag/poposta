@@ -1,6 +1,6 @@
 //! Working hours card: the server-wide setting (Admin → System settings) and
-//! a mailbox's own (Statistics page), which by default follows the
-//! server-wide one. Hours per day of the week, public holidays, extra days
+//! a mailbox's own (Admin → Mailboxes → the mailbox), which by default
+//! follows the server-wide one. Hours per day of the week, public holidays, extra days
 //! off and extra working days, and a copy-paste check with any AI chat.
 
 use crate::api;
@@ -8,6 +8,7 @@ use crate::state::ctx;
 use crate::util::icon;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use leptos_router::components::A;
 use poposta_api_types::{ActionResult, DayHours, HolidayInfo, WorkHours, WorkHoursSource, WorkHoursUpdate};
 
 /// The browser's time zone, e.g. Europe/Budapest.
@@ -70,6 +71,19 @@ pub fn week_summary(week: &[DayHours]) -> String {
         .collect::<Vec<_>>()
         .join(", ")
 }
+
+/// "Mon–Fri 09:00–17:00 · Europe/Budapest · public holidays of Hungary"
+pub fn describe(w: &WorkHours) -> String {
+    let holidays = match &w.holiday_country {
+        Some(c) => format!("public holidays of {}", country_name(c)),
+        None => "no public holidays".into(),
+    };
+    format!("{} · {} · {holidays}", week_summary(&w.week), w.timezone)
+}
+
+/// The form as it was opened: (own, time zone, week, country, days off,
+/// extra working days, nothing saved yet).
+type Snapshot = (bool, String, Vec<DayHours>, String, String, String, bool);
 
 /// A line that starts with a date, as people and AIs write it
 /// ("2026-12-24 Christmas Eve", "- 2026. 12. 24. – Christmas Eve"):
@@ -196,6 +210,10 @@ pub fn WorkHoursCard(#[prop(optional)] slug: Option<String>, #[prop(optional)] o
         None => "/work-hours".to_string(),
     };
     let info = RwSignal::new(None::<WorkHours>);
+    // The server-wide setting, which a mailbox follows unless it has its own.
+    let global = RwSignal::new(None::<WorkHours>);
+    let is_admin = Memo::new(move |_| ctx.me.with(|m| m.as_ref().map(|m| m.is_admin).unwrap_or(false)));
+    let initial = RwSignal::new(None::<Snapshot>);
     let editing = RwSignal::new(false);
     let reload = RwSignal::new(0u64);
     let busy = RwSignal::new(false);
@@ -217,6 +235,11 @@ pub fn WorkHoursCard(#[prop(optional)] slug: Option<String>, #[prop(optional)] o
                 Ok(w) => info.set(Some(w)),
                 Err(e) => ctx.error(&e),
             }
+            if !server {
+                if let Ok(g) = api::get::<WorkHours>("/work-hours").await {
+                    global.set(Some(g));
+                }
+            }
         });
     });
     let open_editor = move |_| {
@@ -231,7 +254,52 @@ pub fn WorkHoursCard(#[prop(optional)] slug: Option<String>, #[prop(optional)] o
         ai_open.set(false);
         ai_answer.set(String::new());
         ai_note.set(None);
+        initial.set(Some((
+            own.get_untracked(),
+            tz.get_untracked(),
+            week.get_untracked(),
+            country.get_untracked(),
+            off.get_untracked(),
+            extra.get_untracked(),
+            w.source == WorkHoursSource::None,
+        )));
         editing.set(true);
+    };
+    // Save is offered only when something changed (or nothing is saved yet).
+    let dirty = move || {
+        initial.with(|i| match i {
+            None => false,
+            Some((o, t, wk, c, of, ex, fresh)) => {
+                let own_now = own.get();
+                *fresh
+                    || own_now != *o
+                    || (own_now
+                        && (tz.with(|x| x != t)
+                            || week.with(|x| x != wk)
+                            || country.with(|x| x != c)
+                            || off.with(|x| x != of)
+                            || extra.with(|x| x != ex)))
+            }
+        })
+    };
+    // What the server-wide setting is, and where to change it.
+    let global_line = move || {
+        global.get().map(|g| {
+            let text = if g.source == WorkHoursSource::None {
+                "Not set: every hour counts (wall-clock time).".to_string()
+            } else {
+                format!("{}.", describe(&g))
+            };
+            view! {
+                <span class="muted small work-global">{text}" "
+                    {move || if is_admin.get() {
+                        view! { <A href="/admin/system" attr:class="small">"Change for all mailboxes"</A> }.into_any()
+                    } else {
+                        view! { <span>"Set by a PoPosta admin."</span> }.into_any()
+                    }}
+                </span>
+            }
+        })
     };
     let save = {
         let path = path.clone();
@@ -314,10 +382,11 @@ pub fn WorkHoursCard(#[prop(optional)] slug: Option<String>, #[prop(optional)] o
                         <div class="work-form">
                             {(!server).then(|| view! {
                                 <div class="work-mode" role="radiogroup" aria-label="Working hours of this mailbox">
-                                    <label class="check-inline"><input type="radio" name="work-mode" prop:checked=move || !own.get() on:change=move |_| own.set(false)/>
-                                        {if server_set { "Use the working hours of all mailboxes" } else { "Use the working hours of all mailboxes (not set yet: wall-clock time)" }}</label>
-                                    <label class="check-inline"><input type="radio" name="work-mode" prop:checked=move || own.get() on:change=move |_| own.set(true)/>
-                                        "Own working hours for this mailbox"</label>
+                                    <label class="radio-line"><input type="radio" name="work-mode" prop:checked=move || !own.get() on:change=move |_| own.set(false)/>
+                                        <span>{if server_set { "Use the working hours of all mailboxes" } else { "Use the working hours of all mailboxes (not set yet)" }}
+                                            <br/>{global_line}</span></label>
+                                    <label class="radio-line"><input type="radio" name="work-mode" prop:checked=move || own.get() on:change=move |_| own.set(true)/>
+                                        <span>"Own working hours for this mailbox"</span></label>
                                 </div>
                             })}
                             <Show when=move || own.get()>
@@ -382,7 +451,7 @@ pub fn WorkHoursCard(#[prop(optional)] slug: Option<String>, #[prop(optional)] o
                                 </div>
                             </Show>
                             <div class="work-actions">
-                                <button class="primary" disabled=move || busy.get() on:click=move |_| {
+                                <button class="primary" disabled=move || busy.get() || !dirty() on:click=move |_| {
                                     if own.get_untracked() { save_own(WorkHoursSource::Own) } else { save_follow(WorkHoursSource::Server) }
                                 }>"Save"</button>
                                 <button on:click=move |_| editing.set(false)>"Cancel"</button>
@@ -400,19 +469,27 @@ pub fn WorkHoursCard(#[prop(optional)] slug: Option<String>, #[prop(optional)] o
                         "Not set: response times count every hour, nights and weekends included."
                     };
                     return view! { <p class="muted">{text}
-                        {(!w.can_edit).then_some(if server { " A PoPosta admin can set them." } else { " A Manager of this mailbox can set them." })}</p> }.into_any();
+                        {(!w.can_edit).then_some(if server { " A PoPosta admin can set them." } else { " A Manager of this mailbox can set them." })}</p>
+                        {server.then(|| view! { <p class="muted small">"A mailbox can also have its own, on its page under Mailboxes."</p> })}
+                    }.into_any();
                 }
                 let source = match (server, w.source) {
-                    (true, _) => "Used by every mailbox that has no working hours of its own.",
-                    (false, WorkHoursSource::Server) => "The working hours of all mailboxes (set by a PoPosta admin).",
-                    _ => "This mailbox's own working hours.",
+                    (true, _) => view! { <p class="muted small">"Used by every mailbox that has no working hours of its own. A mailbox can have its own on its page under Mailboxes."</p> }.into_any(),
+                    (false, WorkHoursSource::Server) => view! { <p class="muted small">"Follows the working hours of all mailboxes. "
+                        {move || if is_admin.get() {
+                            view! { <A href="/admin/system">"Change for all mailboxes"</A> }.into_any()
+                        } else {
+                            view! { <span>"Set by a PoPosta admin."</span> }.into_any()
+                        }}</p> }.into_any(),
+                    _ => view! { <p class="muted small">"This mailbox's own working hours."</p>
+                        <p class="muted small">"All mailboxes: "{global_line}</p> }.into_any(),
                 };
                 let holidays = match &w.holiday_country {
                     Some(c) => format!("Public holidays of {}", country_name(c)),
                     None => "No public holidays".into(),
                 };
                 view! {
-                    <p class="muted small">{source}</p>
+                    {source}
                     <p>{week_summary(&w.week)}" · "{w.timezone.clone()}" · "{holidays}</p>
                     {w.holiday_error.clone().map(|e| view! { <p class="warning-text">{e}</p> })}
                     {(!w.upcoming_holidays.is_empty()).then(|| view! {
