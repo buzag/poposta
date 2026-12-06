@@ -1,6 +1,7 @@
 # Images and releases. See RELEASING.md.
 #
-# - Push to main: image ghcr.io/buzag/poposta:edge (+ :sha-<commit>).
+# - Push to main: image ghcr.io/buzag/poposta:edge (+ :sha-<commit>). Work
+#   happens on dev (check.yml); main only moves to publish. See RELEASING.md.
 # - Run by hand (Actions → Release → Run workflow) on a branch: :<branch>.
 # - Tag vX.Y.Z:   images :X.Y.Z, :X.Y, :X (from 1.0 on) and :latest, plus a
 #                 GitHub Release with a tarball per architecture and SHA256SUMS.
@@ -14,8 +15,8 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
-    # Docs-only changes on main need no new image (tags always build).
-    paths-ignore: ["docs/**", "**.md", "tools/**"]
+    # Docs and repo config on main need no new image (tags always build).
+    paths-ignore: ["docs/**", "**.md", "tools/**", "renovate.json", ".github/workflows/check.yml"]
   workflow_dispatch:
 
 permissions:
