@@ -59,10 +59,9 @@ GitHub (profile → Packages → poposta → Package settings) and check that it
 **public** and linked to this repository; otherwise `docker pull` needs a
 login.
 
-## Docker Hub (optional)
+## Docker Hub
 
-To publish to Docker Hub as well, add repository secrets `DOCKERHUB_USERNAME`
-and `DOCKERHUB_TOKEN`; in the `image` job, add a second `docker/login-action`
-step for Docker Hub and the Docker Hub name (e.g. `poposta/poposta`) to its
-`images:`. `docker buildx imagetools create` copies the GHCR images there with
-the same tags.
+With the repository secret `DOCKERHUB_TOKEN` (a Docker Hub access token of
+the `poposta` account, Read & Write), the `image` job also copies every
+image to `docker.io/poposta/poposta` with the same tags. Without the secret
+that step is skipped.

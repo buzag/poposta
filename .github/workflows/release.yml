@@ -26,6 +26,9 @@ concurrency:
 
 env:
   IMAGE: ghcr.io/${{ github.repository }}
+  # Copied to Docker Hub too when the DOCKERHUB_TOKEN secret is set.
+  DOCKERHUB_IMAGE: docker.io/poposta/poposta
+  DOCKERHUB_USERNAME: poposta
 
 jobs:
   check:
@@ -136,6 +139,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_TOKEN != '' }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -148,10 +153,17 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - if: env.HAS_DOCKERHUB == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ env.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          images: ${{ env.IMAGE }}
+          images: |
+            ${{ env.IMAGE }}
+            name=${{ env.DOCKERHUB_IMAGE }},enable=${{ env.HAS_DOCKERHUB }}
           # latest=auto: :latest only for a release tag without a hyphen.
           # {{major}} is skipped for 0.x versions.
           tags: |
@@ -191,12 +203,15 @@ jobs:
         working-directory: out
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_TOKEN != '' }}
         run: |
           sha256sum poposta-*.tar.gz > SHA256SUMS
           version="${GITHUB_REF_NAME#v}"
           stalwart=$(sed -n 's/^ARG STALWART_VERSION=//p' ../Dockerfile)
+          hub=""
+          if [ "$HAS_DOCKERHUB" = true ]; then hub=" or \`${DOCKERHUB_IMAGE#docker.io/}:${version}\` on Docker Hub"; fi
           cat > notes.md <<EOF
-          Docker image: \`ghcr.io/${GITHUB_REPOSITORY}:${version}\` (linux/amd64, linux/arm64), with Stalwart ${stalwart}.
+          Docker image: \`ghcr.io/${GITHUB_REPOSITORY}:${version}\`${hub} (linux/amd64, linux/arm64), with Stalwart ${stalwart}.
 
           Back up before upgrading (Admin → Backup → Back up now): database migrations only go forward.
           EOF
