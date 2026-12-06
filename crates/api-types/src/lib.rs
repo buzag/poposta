@@ -1395,37 +1395,149 @@ pub struct HolidayInfo {
     pub name: String,
 }
 
+/// Hours of one day of the week.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct WorkHours {
-    /// Not set: response times are wall-clock time; the rest are suggestions.
-    pub configured: bool,
-    /// IANA time zone, e.g. Europe/Budapest (empty when not set).
-    pub timezone: String,
+pub struct DayHours {
     /// 1 = Monday … 7 = Sunday
-    pub days: Vec<u8>,
+    pub day: u8,
+    /// A working day.
+    pub on: bool,
     /// "09:00"
     pub start: String,
     pub end: String,
+}
+
+/// Where a mailbox's working hours come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkHoursSource {
+    /// Not set anywhere: response times are wall-clock time.
+    None,
+    /// The server-wide setting.
+    Server,
+    /// The mailbox's own setting.
+    Own,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkHours {
+    /// Where the hours shown come from. For the server-wide setting itself:
+    /// `Server` when set, `None` when not.
+    pub source: WorkHoursSource,
+    /// The server-wide setting is set (mailboxes can follow it).
+    pub server_configured: bool,
+    /// IANA time zone, e.g. Europe/Budapest (empty when not set).
+    pub timezone: String,
+    /// Monday … Sunday, always 7.
+    pub week: Vec<DayHours>,
     /// Two-letter country code for national public holidays.
     pub holiday_country: Option<String>,
-    pub extra_days_off: Vec<String>,
-    pub extra_work_days: Vec<String>,
-    /// The next days off (public holidays and the mailbox's own).
+    /// Days off on top of the public holidays, with an optional note.
+    pub extra_days_off: Vec<HolidayInfo>,
+    /// Days worked although they are normally off (e.g. a Saturday).
+    pub extra_work_days: Vec<HolidayInfo>,
+    /// The next days off (public holidays and extra days off).
     pub upcoming_holidays: Vec<HolidayInfo>,
+    /// The next extra working days.
+    pub upcoming_work_days: Vec<HolidayInfo>,
+    /// The country's public holidays this year and next (for checking).
+    pub public_holidays: Vec<HolidayInfo>,
     pub holiday_error: Option<String>,
-    /// Managers and PoPosta admins.
+    /// Managers and PoPosta admins (the server-wide setting: admins).
     pub can_edit: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorkHoursUpdate {
-    /// false: remove the working hours (wall-clock time only).
-    pub enabled: bool,
+    /// `Own`: save these hours. `Server`: a mailbox follows the server-wide
+    /// setting (its own is removed). `None`: no working hours (the
+    /// server-wide setting only).
+    pub mode: WorkHoursSource,
     pub timezone: String,
-    pub days: Vec<u8>,
-    pub start: String,
-    pub end: String,
+    /// Monday … Sunday.
+    pub week: Vec<DayHours>,
     pub holiday_country: Option<String>,
-    pub extra_days_off: Vec<String>,
-    pub extra_work_days: Vec<String>,
+    pub extra_days_off: Vec<HolidayInfo>,
+    pub extra_work_days: Vec<HolidayInfo>,
+}
+
+// ---------------------------------------------------------------------------
+// Backup
+// ---------------------------------------------------------------------------
+
+/// Automatic backup to an S3-compatible server. The secret key is never
+/// sent back: `secret_set` says whether one is stored.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BackupSettings {
+    pub enabled: bool,
+    /// https://s3.example.com
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    /// Folder inside the bucket, e.g. "poposta/".
+    pub prefix: String,
+    pub access_key: String,
+    pub secret_set: bool,
+    /// bucket in the path (MinIO, Garage and most self-hosted servers)
+    /// rather than in the host name.
+    pub path_style: bool,
+    /// Daily at "03:00" in `timezone`.
+    pub time: String,
+    pub timezone: String,
+    /// Backups kept on the server; older ones are deleted.
+    pub keep_last: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BackupSettingsUpdate {
+    pub enabled: bool,
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub prefix: String,
+    pub access_key: String,
+    /// Empty: keep the stored one.
+    pub secret_key: String,
+    pub path_style: bool,
+    pub time: String,
+    pub timezone: String,
+    pub keep_last: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BackupRun {
+    pub id: i64,
+    /// Unix milliseconds.
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    /// "schedule" or "manual"
+    pub trigger: String,
+    /// "running", "ok" or "failed"
+    pub status: String,
+    /// Where it is on the S3 server: bucket/folder/file.
+    pub location: Option<String>,
+    pub size_bytes: Option<i64>,
+    pub databases: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BackupDatabase {
+    pub name: String,
+    pub size_bytes: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BackupOverview {
+    /// None until the S3 server is set up.
+    pub settings: Option<BackupSettings>,
+    pub runs: Vec<BackupRun>,
+    /// The databases a backup takes now, with their size.
+    pub databases: Vec<BackupDatabase>,
+    /// The mail itself is in this Postgres (Stalwart's database is there).
+    pub mail_included: bool,
+    /// The backup tools (pg_dumpall, gzip) can't be used, and why.
+    pub tools_error: Option<String>,
+    /// Unix milliseconds of the next automatic backup.
+    pub next_run: Option<i64>,
 }

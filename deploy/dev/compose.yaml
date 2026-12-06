@@ -31,8 +31,12 @@ services:
       - stalwart-etc:/etc/stalwart
       - stalwart-data:/var/lib/stalwart
 
+  # Dex and Mailpit are for local development only: start them with
+  # `docker compose --profile dev up -d`. A live instance signs in with its
+  # own OIDC provider (Admin → System settings) and sends real mail.
   dex:
     image: ghcr.io/dexidp/dex:latest
+    profiles: ["dev"]
     network_mode: host
     restart: unless-stopped
     command: ["dex", "serve", "/etc/dex/config.yaml"]
@@ -45,6 +49,7 @@ services:
   # back into Stalwart, so you can play an external sender replying.
   mailpit:
     image: axllent/mailpit:latest
+    profiles: ["dev"]
     network_mode: host
     restart: unless-stopped
     environment:

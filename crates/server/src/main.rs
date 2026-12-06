@@ -29,6 +29,7 @@ mod setup;
 mod signatures;
 mod stats;
 mod threads;
+mod backup;
 mod workhours;
 
 use axum::{
@@ -133,6 +134,7 @@ async fn main() -> anyhow::Result<()> {
     auth::spawn_idp_refresh(state.clone());
     admin::spawn_reconciler(state.clone());
     health::spawn(state.clone());
+    backup::spawn(state.clone());
 
     let api = Router::new()
         .route("/me", get(threads::me))
@@ -169,6 +171,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/inboxes/{inbox}/stats", get(stats::get))
         .route("/inboxes/{inbox}/sender-kinds", put(stats::set_sender_kind))
         .route("/inboxes/{inbox}/work-hours", get(workhours::get).put(workhours::put))
+        .route("/work-hours", get(workhours::get_server).put(workhours::put_server))
+        .route("/admin/backup", get(backup::overview).put(backup::save))
+        .route("/admin/backup/test", post(backup::test))
+        .route("/admin/backup/run", post(backup::run_now))
         .route("/contacts", get(contacts::list))
         .route("/contacts/automatic", post(contacts::make_automatic))
         .route("/contacts/{id}", put(contacts::update).delete(contacts::delete))

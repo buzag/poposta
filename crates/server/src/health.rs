@@ -275,6 +275,12 @@ async fn server_checks(state: &AppState) -> Vec<Check> {
         out.push(queue_check(state).await);
         read_sizes(state).await;
     }
+    out.push(match crate::backup::health(&state.db).await {
+        Some((true, d)) => check("backup", None, Good, "Backup", d),
+        Some((false, d)) if d.starts_with("automatic backup is off") => check("backup", None, Note, "Backup", d),
+        Some((false, d)) => check("backup", None, Warn, "Backup", d),
+        None => check("backup", None, Note, "Backup", "no automatic backup: set one up in Admin → Backup"),
+    });
     out
 }
 

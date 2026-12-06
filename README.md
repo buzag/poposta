@@ -35,9 +35,12 @@ their own read state, role and history on top of it:
 - **Nothing falls through:** a Waiting for reply folder for conversations
   where a person is still waiting for an answer, and an activity panel that
   shows the team's replies (or everything that happened).
-- **Statistics:** median response time in working hours (with each
-  mailbox's own working days, time zone and national holidays), mail sent
-  and received, people vs automatic mail.
+- **Statistics:** median response time in working hours (one server-wide
+  calendar, or a mailbox's own: hours per weekday, time zone, national
+  holidays, extra days off and working days), mail sent and received,
+  people vs automatic mail.
+- **Backup:** daily backups of everything to your own S3-compatible
+  server, with restore instructions in Admin → Backup.
 - **Server health for everyone:** each mailbox has a Server health page in
   plain words (mail server, disk, outgoing queue, spam blocklists, the
   domain's DNS), with a coloured dot in the menu.
@@ -61,7 +64,8 @@ their own read state, role and history on top of it:
 | Plus addresses | `inbox+label@` applies a label (or creates it, capped at 200, when a Manager allows it). |
 | Compose | Rich text with attachments, reply-all by default, From limited to the mailbox's addresses, per-mailbox and personal signatures with `{{name}}` / `{{email}}` / `{{inbox}}` (new mailboxes start with a default one; click a tag to insert it), Send and Send & archive, 6-second server-side undo. |
 | Waiting for reply | Received mail is classified by rules (no LLM): from a person, automatic (Auto-Submitted, List-Id, bulk headers, noreply senders) or a bounce. Conversations in the Inbox whose last message from a person has no answer are Waiting for reply, with a team-wide count. A short "thank you" closes a conversation. Corrections per sender or @domain are remembered. |
-| Statistics | Per mailbox, last 7 or 30 days: waiting now, median response time in working hours and wall clock (team, you, and per person for PoPosta admins), mail sent, mail received per day (people vs automatic), top automatic senders. Working days, hours, time zone, national public holidays and extra days off are set per mailbox. |
+| Statistics | Per mailbox, last 7 or 30 days: waiting now, median response time in working hours and wall clock (team, you, and per person for PoPosta admins), mail sent, mail received per day (people vs automatic), top automatic senders. Working hours are set once for all mailboxes (Admin → System settings) and a Manager can give a mailbox its own: hours per day of the week, time zone, national public holidays (Nager.Date), extra days off and extra working days with notes, and a copy-paste check of the days with any AI chat. |
+| Backup | Admin → Backup: what is (and isn't) backed up and how to restore. Daily `pg_dumpall` + gzip of the whole Postgres server (PoPosta, and Stalwart's mail when it keeps it in Postgres) uploaded to any S3-compatible server (SigV4, path-style or virtual-host), keeping the last N; "Back up now", a connection test, the recent runs, and a Backup check on Server health. |
 | Activity | A side panel per mailbox: by default the team's replies to people with their response time, or everything (incoming mail, sends, archiving, labels, settings). |
 | Server health | Checked on the server: Stalwart, disk with a "full in N days" forecast, outgoing queue (every 15 minutes); MX, SPF, DKIM, DMARC, TLS-RPT, MTA-STS, reverse DNS and 8 spam blocklists, each verified with its test entry (hourly). Everyone in a mailbox sees its Server health page; problems that stop mail show as a banner with "Copy details for the admin". |
 | Live | One WebSocket per tab; Postgres LISTEN/NOTIFY fan-out across replicas; presence (viewing / replying / typing); a "N new conversations" pill. |
@@ -198,7 +202,7 @@ crates/
   stalwart/    JMAP + management client, EventSource push
   server/      Axum: /api/v1, /api/v1/live, /mcp (bot and admin tools), OIDC, sync, sender, reconciler
   web/         Leptos app (server-rendered, then hydrated as WASM)
-deploy/dev/      Docker Compose for Postgres, Stalwart, Dex, Mailpit; builder image
+deploy/dev/      Docker Compose for Postgres, Stalwart (+ Dex, Mailpit with --profile dev); builder image
 deploy/docker/   entrypoint of the all-in-one image (Dockerfile at the top level)
 deploy/firewall/ nftables example for a public server: only SMTP is public
 docs/          the project page (GitHub Pages)
@@ -289,7 +293,7 @@ Everything builds and runs in Docker on a Linux VM (here a Flatcar VM called
 ```bash
 ssh core@poposta.netbird.local
 cd ~/poposta/deploy/dev
-docker compose up -d                       # postgres, stalwart, dex, mailpit
+docker compose --profile dev up -d         # postgres, stalwart + dex, mailpit (dev only)
 cp poposta.example.env poposta.env         # then fill in the secrets
 ./run.sh seed                              # mailboxes, labels, invites, sample mail
 ./run.sh                                   # build + serve on :3000

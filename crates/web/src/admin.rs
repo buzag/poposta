@@ -114,6 +114,7 @@ pub fn AdminShell() -> impl IntoView {
                         {link("/admin/users", "users", "Users")}
                         {link("/admin/bots", "bot", "Bots and API keys")}
                         {link("/admin/system", "server", "System settings")}
+                        {link("/admin/backup", "archive", "Backup")}
                         {link("/admin/audit", "list", "Audit log")}
                     </Show>
                 </nav>
@@ -1457,6 +1458,7 @@ pub fn System() -> impl IntoView {
                     </table>
                 </section>
                 <SignInSettings/>
+                <crate::workhours::WorkHoursCard/>
                 <section class="card">
                     <h2>"Server"</h2>
                     <table class="kv">

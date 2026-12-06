@@ -1180,6 +1180,19 @@ img.avatar.brand { object-fit: contain; background: #fff; box-shadow: inset 0 0 
 .work-row label.grow { flex: 1 1 220px; }
 .work-row input, .work-row select, .work-row textarea { font: inherit; font-weight: 400; }
 .work-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.work-mode { display: grid; gap: 6px; }
+.work-week { border-collapse: collapse; width: auto; }
+.work-week th { text-align: left; font-size: .8rem; font-weight: 600; color: var(--ink-2); padding: 0 14px 4px 0; }
+.work-week td { padding: 3px 14px 3px 0; }
+.work-week tr.off td:first-child { color: var(--muted); }
+.work-week input[type=time] { font: inherit; }
+.work-week input[type=time]:disabled { opacity: .45; }
+.work-ai { display: grid; gap: 8px; }
+.work-ai .link { justify-self: start; display: inline-flex; gap: 6px; align-items: center; }
+.work-ai .link i { width: 16px; height: 16px; display: inline-flex; }
+.work-ai-steps { margin: 0; padding-left: 20px; display: grid; gap: 10px; font-size: .9rem; }
+.work-ai-steps textarea { display: block; width: 100%; margin: 6px 0; font: inherit; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; }
+.chip.work-day { background: var(--accent-soft); color: var(--accent-ink); }
 .warning-text { color: var(--danger); font-size: .88rem; }
 
 /* Status dots: server health for everyone, per-domain overview for admins. */
@@ -1299,3 +1312,14 @@ img.avatar.brand { object-fit: contain; background: #fff; box-shadow: inset 0 0 
 .pages-list .menu-item.active { background: var(--accent-soft); color: var(--accent-ink); font-weight: 650; }
 .pages-list .menu-item i svg { width: 18px; height: 18px; }
 .pages-list .menu-item .status-dot { width: 8px; height: 8px; margin-left: auto; }
+
+.ok-text { color: var(--online); }
+
+/* Admin → Backup */
+.backup-list { padding-left: 20px; margin: 6px 0 10px; display: grid; gap: 6px; line-height: 1.5; }
+.backup-steps { padding-left: 20px; display: grid; gap: 10px; line-height: 1.5; }
+.backup-steps pre { background: var(--sunken); border-radius: 8px; padding: 8px 10px; margin: 6px 0 0; overflow-x: auto; font-size: .82rem; white-space: pre; }
+.backup-runs td { vertical-align: top; }
+.backup-runs .mono { word-break: break-all; }
+input.narrow { width: 6em; }
+.table-scroll { overflow-x: auto; }

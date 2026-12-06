@@ -8,6 +8,7 @@
 mod activity;
 mod admin;
 mod avatar;
+mod backup;
 mod api;
 mod compose;
 mod contacts;
@@ -21,6 +22,7 @@ mod stats;
 mod thread;
 mod ui;
 mod util;
+mod workhours;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -113,6 +115,7 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("domains") view=admin::Mailboxes/>
                     <Route path=path!("system") view=admin::System/>
                     <Route path=path!("audit") view=admin::AuditLog/>
+                    <Route path=path!("backup") view=backup::BackupPage/>
                     <Route path=path!("") view=admin::Mailboxes/>
                 </ParentRoute>
                 <ParentRoute path=path!("/i/:inbox") view=shell::MailShell>
