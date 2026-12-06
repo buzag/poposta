@@ -217,8 +217,12 @@ pub fn human_size(b: i64) -> String {
         format!("{b} B")
     } else if b < 1024 * 1024 {
         format!("{} KB", b / 1024)
-    } else {
+    } else if b < 1024 * 1024 * 1024 {
         format!("{:.1} MB", b as f64 / 1_048_576.0)
+    } else if b < 1024_i64.pow(4) {
+        format!("{:.1} GB", b as f64 / 1_073_741_824.0)
+    } else {
+        format!("{:.2} TB", b as f64 / 1_099_511_627_776.0)
     }
 }
 

@@ -726,8 +726,8 @@ pub struct CurrentUser {
     pub session_id: String,
     /// Signed in with a bot key, not a browser session.
     pub is_bot: bool,
-    /// Signed in with an admin key (ppa_…): a PoPosta admin over the API or MCP.
-    pub admin_key: bool,
+    /// A bot's admin permissions (empty for people: `is_admin` covers them).
+    pub scopes: Vec<poposta_api_types::BotScope>,
 }
 
 /// Browser and address of the client, for the admin's session list.
@@ -775,18 +775,14 @@ impl FromRequestParts<AppState> for CurrentUser {
     type Rejection = AppError;
 
     async fn from_request_parts(parts: &mut Parts, s: &AppState) -> Result<Self, Self::Rejection> {
-        // Bots: "Authorization: Bearer ppb_…".
+        // Bots and API keys: "Authorization: Bearer ppb_…".
         if let Some(key) = parts
             .headers
             .get(axum::http::header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
         {
-            let key = key.trim();
-            if key.starts_with(crate::adminkeys::KEY_PREFIX) {
-                return crate::adminkeys::authenticate(&s.db, key).await;
-            }
-            return crate::bots::authenticate(&s.db, key).await;
+            return crate::bots::authenticate(&s.db, key.trim()).await;
         }
         let jar = CookieJar::from_headers(&parts.headers);
         let token = jar.get(SESSION_COOKIE).map(|c| c.value().to_string()).ok_or(AppError::Unauthorized)?;
@@ -812,7 +808,14 @@ impl FromRequestParts<AppState> for CurrentUser {
             .execute(&s.db)
             .await?;
         }
-        Ok(CurrentUser { id, email, name, is_admin, session_id, is_bot: false, admin_key: false })
+        Ok(CurrentUser { id, email, name, is_admin, session_id, is_bot: false, scopes: Vec::new() })
+    }
+}
+
+impl CurrentUser {
+    /// A PoPosta admin, or a bot with this admin permission.
+    pub fn may(&self, scope: poposta_api_types::BotScope) -> bool {
+        self.is_admin || self.scopes.contains(&scope)
     }
 }
 

@@ -673,7 +673,7 @@ async fn mirror_one(s: &AppState, id: Uuid, inbox_id: Uuid, editor: Uuid, old: O
             .fetch_optional(&s.db)
             .await?;
         let Some((name, email)) = user else { return Ok(()) };
-        let cu = CurrentUser { id: editor, email, name, is_admin: false, session_id: String::new(), is_bot: false, admin_key: false };
+        let cu = CurrentUser { id: editor, email, name, is_admin: false, session_id: String::new(), is_bot: false, scopes: Vec::new() };
         let input = DraftInput {
             inbox_id: d.inbox_id.clone(),
             thread_id: d.thread_id.clone(),

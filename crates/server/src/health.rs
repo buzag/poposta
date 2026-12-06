@@ -17,7 +17,7 @@ use chrono::{DateTime, Utc};
 use hickory_resolver::config::{NameServerConfigGroup, ResolverConfig, ResolverOpts};
 use hickory_resolver::error::ResolveErrorKind;
 use hickory_resolver::TokioAsyncResolver;
-use poposta_api_types::{ActionResult, Diagnostics, DiskUsage, HealthCheck, HealthNotice, HealthStatus, MailboxHealth, MailboxHealthItem, Role};
+use poposta_api_types::{ActionResult, BotScope, DiskUsage, HealthCheck, HealthNotice, HealthStatus, MailboxHealth, MailboxUsage, Role, StorageOverview};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -43,6 +43,33 @@ const DOMAIN_LISTS: &[(&str, &str)] = &[("dbl.spamhaus.org", "dbltest.com"), ("m
 const ASK_ADMIN: &str = "Please tell your PoPosta administrator.";
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+
+/// Mailbox sizes by Stalwart principal id, and when they were read. Stalwart
+/// keeps the counts itself, so reading them is cheap; it happens with the
+/// server checks every 15 minutes, never per page view.
+fn sizes() -> &'static Mutex<(HashMap<String, i64>, Option<DateTime<Utc>>)> {
+    static S: OnceLock<Mutex<(HashMap<String, i64>, Option<DateTime<Utc>>)>> = OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+/// Reads every mailbox's size from Stalwart into `sizes()`.
+async fn read_sizes(state: &AppState) {
+    match state.st.groups().await {
+        Ok(groups) => {
+            let mut s = sizes().lock().unwrap();
+            s.0 = groups.into_iter().map(|g| (g.id, g.used_bytes)).collect();
+            s.1 = Some(Utc::now());
+        }
+        Err(e) => tracing::warn!(error = %e, "health: could not read mailbox sizes"),
+    }
+}
+
+/// Right after a restart the sizes aren't read yet: read them once now.
+async fn ensure_sizes(state: &AppState) {
+    if sizes().lock().unwrap().1.is_none() {
+        read_sizes(state).await;
+    }
+}
 
 struct Check {
     id: String,
@@ -246,6 +273,7 @@ async fn server_checks(state: &AppState) -> Vec<Check> {
 
     if stalwart.is_ok() {
         out.push(queue_check(state).await);
+        read_sizes(state).await;
     }
     out
 }
@@ -290,7 +318,15 @@ async fn queue_check(state: &AppState) -> Check {
     let detail = if ids.is_empty() {
         "empty".to_string()
     } else {
-        format!("{} message(s) waiting, the oldest for at least {:.1} hours", ids.len(), hours)
+        let count = if ids.len() == 1 { "1 message".to_string() } else { format!("{} messages", ids.len()) };
+        let minutes = (hours * 60.0).round() as i64;
+        let age = match minutes {
+            0 => String::new(),
+            1 => ", the oldest for at least 1 minute".to_string(),
+            m if m < 60 => format!(", the oldest for at least {m} minutes"),
+            _ => format!(", the oldest for at least {hours:.1} hours"),
+        };
+        format!("{count} waiting to be delivered{age}")
     };
     let tell = if hours >= 1.0 {
         "Some mail sent from here has been waiting over an hour to be delivered to its recipients."
@@ -717,100 +753,105 @@ pub async fn notices(State(s): State<AppState>, user: CurrentUser) -> ApiResult<
     ))
 }
 
-/// GET /api/v1/inboxes/{inbox}/health — the checks that matter to one
-/// mailbox, summed up in plain words for everyone using it (notes count as
-/// fine here; only warnings and problems change the colour).
-pub async fn mailbox(State(s): State<AppState>, user: CurrentUser, Path(inbox): Path<String>) -> ApiResult<Json<MailboxHealth>> {
-    let (inbox, _) = access::require(&s.db, &user, &inbox, Role::Viewer).await?;
-    let dom = inbox.domain.to_lowercase();
-    let rows: Vec<CheckRow> = sqlx::query_as(
-        "SELECT id, section, domain, status, title, detail, user_message, checked_at FROM health_checks
-         WHERE domain IS NULL OR domain = $1 ORDER BY section, position",
-    )
-    .bind(&dom)
-    .fetch_all(&s.db)
-    .await?;
-    let checks: Vec<HealthCheck> = rows.into_iter().map(to_check).collect();
-    let checked_at = checks.iter().map(|c| c.checked_at).max();
-    let user_status = |st: HealthStatus| if st == Note { Good } else { st };
-    let worst = |cs: &[&HealthCheck]| cs.iter().map(|c| user_status(c.status)).max().unwrap_or(Good);
-    let pick = |f: &dyn Fn(&HealthCheck) -> bool| checks.iter().filter(|c| f(c)).collect::<Vec<_>>();
-    let mut items = Vec::new();
-
-    let server = pick(&|c| c.id == "server:stalwart");
-    if let Some(c) = server.first() {
-        items.push(MailboxHealthItem {
-            key: "server".into(),
-            title: "Mail server".into(),
-            status: user_status(c.status),
-            detail: if c.status == Good { "Answering".into() } else { "Not answering: mail may not arrive or go out".into() },
-        });
+/// Notes are fine for mailbox users: only warnings and problems count.
+fn user_status(st: HealthStatus) -> HealthStatus {
+    if st == Note {
+        Good
+    } else {
+        st
     }
-    let disks = pick(&|c| c.id.starts_with("server:disk:"));
-    if let Some(c) = disks.iter().max_by_key(|c| c.status) {
-        items.push(MailboxHealthItem { key: "storage".into(), title: "Storage space".into(), status: worst(&disks), detail: c.detail.clone() });
-    }
-    let queue = pick(&|c| c.id == "server:queue");
-    if let Some(c) = queue.first() {
-        items.push(MailboxHealthItem {
-            key: "queue".into(),
-            title: "Outgoing mail queue".into(),
-            status: user_status(c.status),
-            detail: if c.detail == "empty" { "Nothing waiting to be delivered".into() } else { c.detail.clone() },
-        });
-    }
-    let lists = pick(&|c| c.section == "blocklists");
-    if !lists.is_empty() {
-        let listed: Vec<String> = lists.iter().filter(|c| c.status == Fail).map(|c| c.title.clone()).collect();
-        let checked = lists.iter().filter(|c| c.status != Note).count();
-        items.push(MailboxHealthItem {
-            key: "blocklists".into(),
-            title: "Spam blocklists".into(),
-            status: worst(&lists),
-            detail: if !listed.is_empty() {
-                format!("Listed: {}", listed.join(", "))
-            } else if checked == 0 {
-                "Could not be checked this time".into()
-            } else {
-                format!("Not listed ({checked} checks against well-known lists)")
-            },
-        });
-    }
-    let dns = pick(&|c| c.section == "dns");
-    if !dns.is_empty() {
-        let bad: Vec<String> = dns.iter().filter(|c| c.status >= Warn).map(|c| c.title.clone()).collect();
-        items.push(MailboxHealthItem {
-            key: "dns".into(),
-            title: format!("Settings of @{dom} (DNS)"),
-            status: worst(&dns),
-            detail: if bad.is_empty() { "In order: mail can reach this mailbox and is signed when it leaves".into() } else { format!("Needs fixing: {}", bad.join(", ")) },
-        });
-    }
-    let status = items.iter().map(|i| i.status).max().unwrap_or(Good);
-    Ok(Json(MailboxHealth { status, items, checked_at }))
 }
 
-/// GET /api/v1/admin/diagnostics — every check, for PoPosta admins.
-pub async fn diagnostics(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<Diagnostics>> {
-    if !user.is_admin {
-        return Err(AppError::Forbidden("PoPosta admins only".into()));
-    }
+async fn all_checks(db: &sqlx::PgPool) -> ApiResult<Vec<HealthCheck>> {
     let rows: Vec<CheckRow> = sqlx::query_as(
         "SELECT id, section, domain, status, title, detail, user_message, checked_at FROM health_checks
-         ORDER BY CASE section WHEN 'server' THEN 0 WHEN 'dns' THEN 1 ELSE 2 END, domain NULLS FIRST, position",
+         ORDER BY CASE section WHEN 'server' THEN 0 WHEN 'blocklists' THEN 1 ELSE 2 END, domain NULLS FIRST, position",
     )
-    .fetch_all(&s.db)
+    .fetch_all(db)
     .await?;
-    let mut disk = Vec::new();
+    Ok(rows.into_iter().map(to_check).collect())
+}
+
+/// The checks that concern a mailbox on `domain`: server-wide ones and the domain's own.
+fn concerning<'a>(checks: &'a [HealthCheck], domain: &str) -> impl Iterator<Item = &'a HealthCheck> + 'a {
+    let d = domain.to_lowercase();
+    checks.iter().filter(move |c| c.domain.as_deref().is_none_or(|x| x == d))
+}
+
+fn mailbox_status(checks: &[HealthCheck], domain: &str) -> HealthStatus {
+    concerning(checks, domain).map(|c| user_status(c.status)).max().unwrap_or(Good)
+}
+
+async fn disk_usage_now(db: &sqlx::PgPool) -> Vec<DiskUsage> {
+    let mut out = Vec::new();
     for d in disks() {
-        disk.push(DiskUsage { days_left: days_left(&s.db, &d).await, path: d.path.clone(), used_bytes: d.used, total_bytes: d.total() });
+        out.push(DiskUsage { days_left: days_left(db, &d).await, path: d.path.clone(), used_bytes: d.used, total_bytes: d.total() });
     }
-    Ok(Json(Diagnostics { checks: rows.into_iter().map(to_check).collect(), disk, running: RUNNING.load(Ordering::SeqCst) }))
+    out
+}
+
+/// GET /api/v1/inboxes/{inbox}/health — everything that affects one
+/// mailbox: the mail server, queue and disk, the spam blocklists, and the
+/// DNS records of its domain. For its members and PoPosta admins.
+pub async fn mailbox(State(s): State<AppState>, user: CurrentUser, Path(inbox): Path<String>) -> ApiResult<Json<MailboxHealth>> {
+    let inbox = if user.may(BotScope::Health) {
+        access::inbox(&s.db, &inbox).await?
+    } else {
+        access::require(&s.db, &user, &inbox, Role::Viewer).await?.0
+    };
+    let checks = all_checks(&s.db).await?;
+    let mine: Vec<HealthCheck> = concerning(&checks, &inbox.domain).cloned().collect();
+    ensure_sizes(&s).await;
+    let mailbox_bytes = sizes().lock().unwrap().0.get(&inbox.stalwart_principal_id).copied();
+    Ok(Json(MailboxHealth {
+        status: mailbox_status(&checks, &inbox.domain),
+        checked_at: mine.iter().map(|c| c.checked_at).max(),
+        // Disk space is shown as a bar from the live numbers instead.
+        server: mine.iter().filter(|c| c.section == "server" && !c.id.starts_with("server:disk:")).cloned().collect(),
+        blocklists: mine.iter().filter(|c| c.section == "blocklists").cloned().collect(),
+        dns: mine.iter().filter(|c| c.section == "dns").cloned().collect(),
+        disks: disk_usage_now(&s.db).await,
+        mailbox_bytes,
+        address: inbox.address,
+        display_name: inbox.display_name,
+        domain: inbox.domain,
+        can_run: user.may(BotScope::Health),
+    }))
+}
+
+/// GET /api/v1/admin/storage — the disk, and each mailbox's size and
+/// health. PoPosta admins see every mailbox, Managers their own.
+pub async fn storage(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<StorageOverview>> {
+    let everything = user.may(BotScope::Health) || user.may(BotScope::Mailboxes);
+    let inboxes: Vec<access::InboxRow> = if everything {
+        access::all_inboxes(&s.db).await?
+    } else {
+        access::my_inboxes(&s.db, user.id).await?.into_iter().filter(|(_, r)| *r >= Role::Manager).map(|(i, _)| i).collect()
+    };
+    if inboxes.is_empty() && !everything {
+        return Err(AppError::Forbidden("Managers and PoPosta admins only".into()));
+    }
+    let checks = all_checks(&s.db).await?;
+    ensure_sizes(&s).await;
+    let (sz, measured) = { let g = sizes().lock().unwrap(); (g.0.clone(), g.1) };
+    Ok(Json(StorageOverview {
+        disks: disk_usage_now(&s.db).await,
+        mailboxes: inboxes
+            .into_iter()
+            .map(|i| MailboxUsage {
+                bytes: sz.get(&i.stalwart_principal_id).copied(),
+                status: mailbox_status(&checks, &i.domain),
+                inbox_id: i.id.to_string(),
+                slug: i.slug,
+            })
+            .collect(),
+        measured_at: measured.map(|t| t.timestamp_millis()),
+    }))
 }
 
 /// POST /api/v1/admin/diagnostics/run — check everything now.
 pub async fn run_now(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<ActionResult>> {
-    if !user.is_admin {
+    if !user.may(BotScope::Health) {
         return Err(AppError::Forbidden("PoPosta admins only".into()));
     }
     if RUNNING.load(Ordering::SeqCst) {

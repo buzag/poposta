@@ -24,11 +24,11 @@
 </head>
 <body><main>
 <h1>PoPosta API for bots</h1>
-<p class="lead">Bots read and write PoPosta mail through the JSON API or through MCP, with one key each. A bot can do exactly what its role allows in each mailbox.</p>
+<p class="lead">Bots read and write PoPosta mail, and can help run PoPosta, through the JSON API or through MCP, with one key each and under their own name. A bot can do exactly what its roles and admin permissions allow.</p>
 
 <h2>1. Get a key</h2>
-<p>In PoPosta, open <b>Admin → Mailboxes → (the mailbox)</b>, switch the add box to <b>Add bot</b>, give the bot a name, a role and an expiry date, and copy the key. Each bot belongs to exactly one mailbox; a mailbox can have several bots with different roles.</p>
-<p>The key is shown only once, together with a ready-to-paste prompt for ChatGPT, Claude or another assistant. The key and its expiry can't be changed afterwards: on the bot's page (click it in the members list) a Manager or PoPosta admin can generate a new key with a new expiry, which stops the old key at once, revoke the key, rename the bot, change its role or delete it.</p>
+<p>In PoPosta, a PoPosta admin opens <b>Admin → Bots and API keys → New bot</b>, gives the bot a name, a role in every mailbox or in chosen mailboxes, optional admin permissions (full admin, set up mailboxes, set up domains, manage people, view diagnostics, read the audit log) and an expiry date, and copies the key.</p>
+<p>The key is shown only once, together with a ready-to-paste prompt for ChatGPT, Claude or another assistant. The key and its expiry can't be changed afterwards: on the bot's page an admin can change its name and access at any time, generate a new key with a new expiry (which stops the old key at once), revoke the key or delete the bot.</p>
 <table>
   <tr><th>Role</th><th>The bot can</th></tr>
   <tr><td>Viewer</td><td>Read and search mail, mark conversations read or unread for itself.</td></tr>
@@ -80,7 +80,7 @@ codex mcp add poposta --url {{BASE}}/mcp --bearer-token-env-var POPOSTA_KEY</pre
 </table>
 
 <h3>Admin keys</h3>
-<p>An admin key (<code>Authorization: Bearer ppa_…</code>) acts as the PoPosta admin who owns it. Over MCP it gets the tools above in that admin's mailboxes plus the admin tools: <code>server_info</code>, <code>list_domains</code>, <code>add_domain</code>, <code>delete_domain</code>, <code>list_all_mailboxes</code>, <code>create_mailbox</code>, <code>update_mailbox</code>, <code>delete_mailbox</code>, <code>add_alias</code>, <code>remove_alias</code>, <code>add_members</code>, <code>set_member_role</code>, <code>list_users</code>, <code>set_admin</code>, <code>create_bot</code>, <code>list_bots</code>, <code>new_bot_key</code>, <code>delete_bot</code>, <code>sign_in_settings</code>, <code>set_sign_in_provider</code>, <code>browser_sign_in_link</code>, <code>audit_log</code>, <code>list_admin_keys</code>, <code>manage_admin_key</code>. The first admin key is printed in the server log on first start; <code>poposta-server admin-key</code> makes another. <code>create_bot</code> returns the bot's key with setup commands for Claude Code, Codex and Hermes.</p>
+<p>Bots with admin permissions also get the admin tools those permissions allow (<code>tools/list</code> shows exactly which): <code>server_info</code> (any permission); <code>list_domains</code>, <code>add_domain</code>, <code>delete_domain</code> (set up domains); <code>list_all_mailboxes</code>, <code>create_mailbox</code>, <code>update_mailbox</code>, <code>delete_mailbox</code>, <code>add_alias</code>, <code>remove_alias</code>, <code>add_members</code>, <code>set_member_role</code> (set up mailboxes); <code>list_users</code> (manage people); <code>server_health</code> (view diagnostics); <code>audit_log</code> (read the audit log); and with full admin also <code>set_admin</code>, <code>create_bot</code>, <code>list_bots</code>, <code>update_bot</code>, <code>new_bot_key</code>, <code>delete_bot</code>, <code>sign_in_settings</code>, <code>set_sign_in_provider</code>, <code>browser_sign_in_link</code>. The first full-admin key is printed in the server log on first start; <code>poposta-server admin-key</code> makes another. Older admin keys (<code>ppa_…</code>) became bots with full admin rights and keep working. <code>create_bot</code> returns the bot's key with setup commands for Claude Code, Codex and Hermes.</p>
 
 <h2>3b. JSON API</h2>
 <p>Base URL: <code>{{BASE}}/api/v1</code>. Times are Unix milliseconds. Mailboxes are referred to by slug (e.g. <code>support</code>), address or id.</p>

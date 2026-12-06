@@ -164,7 +164,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/inboxes/{inbox}/activity", get(activity::feed))
         .route("/health", get(health::notices))
         .route("/inboxes/{inbox}/health", get(health::mailbox))
-        .route("/admin/diagnostics", get(health::diagnostics))
+        .route("/admin/storage", get(health::storage))
         .route("/admin/diagnostics/run", post(health::run_now))
         .route("/inboxes/{inbox}/stats", get(stats::get))
         .route("/inboxes/{inbox}/sender-kinds", put(stats::set_sender_kind))
@@ -198,8 +198,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin/inboxes/{inbox}/icon", put(admin::set_icon))
         .route("/admin/domains", get(admin::domains).post(admin::add_domain))
         .route("/admin/domains/{name}", delete(admin::delete_domain))
-        .route("/admin/inboxes/{inbox}/bots", post(bots::create))
-        .route("/bots/{id}", get(bots::get).put(bots::rename).delete(bots::delete))
+        .route("/admin/bots", get(bots::list).post(bots::create))
+        .route("/admin/inboxes/{inbox}/bots", get(bots::for_inbox))
+        .route("/bots/{id}", get(bots::get).put(bots::update).delete(bots::delete))
         .route("/bots/{id}/key", post(bots::new_key).delete(bots::revoke_key))
         .route(
             "/inboxes/{inbox}/upload",

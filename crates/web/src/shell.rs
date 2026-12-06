@@ -256,17 +256,33 @@ fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoVie
                 </div>
                 <nav id="labels"><LabelLinks slug current/></nav>
             </Show>
-            <nav class="sidebar-foot">
-                <A href=move || format!("/i/{}/contacts", slug.get()) attr:class="nav-button">
-                    <i inner_html=icon("users")></i><span>"Address book"</span>
-                </A>
-                <Show when=move || current.get().is_some()>
-                    <A href=move || format!("/i/{}/stats", slug.get()) attr:class="nav-button">
-                        <i inner_html=icon("chart")></i><span>"Statistics"</span><crate::stats::HealthDot slug/>
-                    </A>
-                </Show>
-            </nav>
+            <nav class="sidebar-foot"><PageLinks slug current/></nav>
         </aside>
+    }
+}
+
+/// Address book, Statistics and Server health: at the foot of the side menu,
+/// at the end of the top tabs.
+#[component]
+fn PageLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoView {
+    let pathname = use_location().pathname;
+    let link = move |page: &'static str, glyph: &'static str, label: &'static str| {
+        let href = move || format!("/i/{}/{page}", slug.get());
+        view! {
+            <A href=href attr:class=move || if pathname.get() == href() { "nav-button active" } else { "nav-button" }>
+                <i inner_html=icon(glyph)></i><span>{label}</span>
+            </A>
+        }
+    };
+    let health_href = move || format!("/i/{}/health", slug.get());
+    view! {
+        {link("contacts", "users", "Address book")}
+        <Show when=move || current.get().is_some()>
+            {link("stats", "chart", "Statistics")}
+            <A href=health_href attr:class=move || if pathname.get() == health_href() { "nav-button active" } else { "nav-button" }>
+                <i inner_html=icon("activity")></i><span>"Server health"</span><crate::health::HealthDot slug/>
+            </A>
+        </Show>
     }
 }
 
@@ -282,6 +298,8 @@ fn TabBar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoView
                     <span class="tab-sep"></span>
                     <LabelLinks slug current/>
                 </Show>
+                <span class="tab-sep"></span>
+                <PageLinks slug current/>
             </div>
         </nav>
     }
@@ -697,7 +715,7 @@ fn MailboxSwitcher(slug: Memo<String>, current: Memo<Option<InboxInfo>>, #[prop(
                             let heading = (several && d != last).then(|| view! { <div class="menu-domain">{d.clone()}</div> });
                             last = d;
                             let s1 = i.slug.clone();
-                            let s2 = i.slug.clone();
+                            let s2 = i.address.clone();
                             let icon_src = i.icon.clone();
                             let can_manage = admin || i.role == Role::Manager;
                             view! {

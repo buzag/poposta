@@ -45,10 +45,20 @@ fn require_admin(user: &CurrentUser) -> ApiResult<()> {
     }
 }
 
+/// A PoPosta admin, or a bot with one of these admin permissions.
+pub(crate) fn require_scope(user: &CurrentUser, scopes: &[BotScope]) -> ApiResult<()> {
+    if scopes.iter().any(|s| user.may(*s)) {
+        Ok(())
+    } else {
+        let names = scopes.iter().map(|s| s.label()).collect::<Vec<_>>().join(" or ");
+        Err(AppError::Forbidden(format!("PoPosta admin rights required ({names})")))
+    }
+}
+
 /// Admins, or Managers of this inbox.
 pub(crate) async fn require_manager(s: &AppState, user: &CurrentUser, inbox_ref: &str) -> ApiResult<InboxRow> {
     let inbox = access::inbox(&s.db, inbox_ref).await?;
-    if user.is_admin {
+    if user.may(BotScope::Mailboxes) {
         return Ok(inbox);
     }
     match access::role_in(&s.db, user.id, inbox.id).await? {
@@ -114,7 +124,7 @@ async fn admin_inbox(db: &PgPool, i: &InboxRow) -> ApiResult<AdminInbox> {
 
 pub async fn overview(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<AdminOverview>> {
     // Admins see everything; Managers see the inboxes they manage.
-    let inboxes = if user.is_admin {
+    let inboxes = if user.may(BotScope::Mailboxes) {
         access::all_inboxes(&s.db).await?
     } else {
         access::my_inboxes(&s.db, user.id)
@@ -124,7 +134,7 @@ pub async fn overview(State(s): State<AppState>, user: CurrentUser) -> ApiResult
             .map(|(i, _)| i)
             .collect()
     };
-    if inboxes.is_empty() && !user.is_admin {
+    if inboxes.is_empty() && !user.may(BotScope::Mailboxes) {
         return Err(AppError::Forbidden("Manager role or PoPosta admin rights required".into()));
     }
     let mut out = Vec::new();
@@ -134,7 +144,7 @@ pub async fn overview(State(s): State<AppState>, user: CurrentUser) -> ApiResult
     let users: Vec<(Uuid, String, String)> = sqlx::query_as("SELECT id, name, email FROM users WHERE kind = 'person' ORDER BY lower(name)")
         .fetch_all(&s.db)
         .await?;
-    let domains = if user.is_admin {
+    let domains = if user.may(BotScope::Mailboxes) || user.may(BotScope::Domains) {
         s.st.domains().await?.into_iter().map(|(_, n)| n).collect()
     } else {
         vec![]
@@ -163,14 +173,13 @@ pub async fn provision_inbox(db: &PgPool, st: &Stalwart, req: &CreateInboxReques
     if !recipients::valid(&address) {
         return Err(AppError::BadRequest("That is not a valid address".into()));
     }
-    let taken: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM inboxes WHERE address = $1 OR slug = $2")
-        .bind(&address)
-        .bind(&local)
-        .fetch_optional(db)
-        .await?;
+    let taken: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM inboxes WHERE address = $1").bind(&address).fetch_optional(db).await?;
     if taken.is_some() {
         return Err(AppError::Conflict("An inbox with that address already exists".into()));
     }
+    // The short name in mail URLs (/i/info/...): the local part, or with the
+    // domain when another domain already has that local part (info-example-com).
+    let slug = unique_slug(db, &local, &domain).await?;
     let display = if req.display_name.trim().is_empty() { local.clone() } else { req.display_name.trim().to_string() };
     let existing = st.groups().await?.into_iter().find(|g| g.email.eq_ignore_ascii_case(&address));
     let principal = match existing {
@@ -181,22 +190,40 @@ pub async fn provision_inbox(db: &PgPool, st: &Stalwart, req: &CreateInboxReques
     let id = Uuid::new_v4();
     sqlx::query("INSERT INTO inboxes (id, slug, address, display_name, domain, stalwart_principal_id) VALUES ($1,$2,$3,$4,$5,$6)")
         .bind(id)
-        .bind(&local)
+        .bind(&slug)
         .bind(&address)
         .bind(&display)
         .bind(&domain)
         .bind(&principal)
         .execute(db)
         .await?;
-    if !req.signature_body.trim().is_empty() {
-        sqlx::query("UPDATE inboxes SET signature = $2 WHERE id = $1").bind(id).bind(req.signature_body.trim()).execute(db).await?;
-    }
+    // Every new mailbox starts with a signature (also when made over MCP or
+    // the command line); Managers change it on the mailbox's page.
+    let signature = if req.signature_body.trim().is_empty() { DEFAULT_SIGNATURE } else { req.signature_body.trim() };
+    sqlx::query("UPDATE inboxes SET signature = $2 WHERE id = $1").bind(id).bind(signature).execute(db).await?;
     audit(db, actor, Some(id), "inbox.created", None, Some(&address), "web").await?;
     access::inbox(db, &id.to_string()).await
 }
 
+/// A free slug: "info", else "info-example-com", else "info-example-com-2"...
+async fn unique_slug(db: &PgPool, local: &str, domain: &str) -> ApiResult<String> {
+    let with_domain = format!("{local}-{}", domain.replace('.', "-"));
+    let mut candidates = vec![local.to_string(), with_domain.clone()];
+    candidates.extend((2..100).map(|n| format!("{with_domain}-{n}")));
+    for c in candidates {
+        let used: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM inboxes WHERE slug = $1").bind(&c).fetch_optional(db).await?;
+        if used.is_none() {
+            return Ok(c);
+        }
+    }
+    Err(AppError::Conflict("Too many mailboxes with this name".into()))
+}
+
+/// The signature a new mailbox starts with.
+pub const DEFAULT_SIGNATURE: &str = "Best regards,\n{{name}}\n{{inbox}}";
+
 pub async fn create_inbox(State(s): State<AppState>, user: CurrentUser, Json(req): Json<CreateInboxRequest>) -> ApiResult<Json<AdminInbox>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::Mailboxes])?;
     let inbox = provision_inbox(&s.db, &s.st, &req, Some(user.id)).await?;
     // The creator manages it until they hand it over.
     sqlx::query("INSERT INTO memberships (principal_id, inbox_id, role) VALUES ($1, $2, 'manager') ON CONFLICT DO NOTHING")
@@ -316,7 +343,7 @@ pub async fn delete_inbox(
     Path(inbox_ref): Path<String>,
     Query(q): Query<DeleteInboxQuery>,
 ) -> ApiResult<Json<ActionResult>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::Mailboxes])?;
     let inbox = access::inbox(&s.db, &inbox_ref).await?;
     let members: Vec<(Uuid,)> = sqlx::query_as("SELECT principal_id FROM memberships WHERE inbox_id = $1")
         .bind(inbox.id)
@@ -325,8 +352,6 @@ pub async fn delete_inbox(
     if !q.keep_stalwart {
         st_delete(&s.st, &inbox.stalwart_principal_id).await;
     }
-    // Its bots belong to it alone and go with it.
-    sqlx::query("DELETE FROM users WHERE id IN (SELECT id FROM bots WHERE inbox_id = $1)").bind(inbox.id).execute(&s.db).await?;
     sqlx::query("DELETE FROM inboxes WHERE id = $1").bind(inbox.id).execute(&s.db).await?;
     let detail = if q.keep_stalwart { format!("{} (kept in Stalwart)", inbox.address) } else { inbox.address.clone() };
     audit(&s.db, Some(user.id), None, "inbox.deleted", None, Some(&detail), "web").await?;
@@ -360,7 +385,7 @@ async fn invite_one(s: &AppState, by: &CurrentUser, inbox: &InboxRow, raw: &str,
     let existing: Option<(Uuid, bool)> =
         sqlx::query_as("SELECT id, kind = 'bot' FROM users WHERE lower(email) = $1").bind(&email).fetch_optional(&s.db).await?;
     match existing {
-        Some((_, true)) => return Err(crate::bots::one_mailbox()),
+        Some((_, true)) => return Err(crate::bots::managed_elsewhere()),
         Some((uid, false)) => {
             sqlx::query(
                 "INSERT INTO memberships (principal_id, inbox_id, role) VALUES ($1, $2, $3)
@@ -399,7 +424,7 @@ pub async fn invite(State(s): State<AppState>, user: CurrentUser, Path(inbox_ref
 
 /// Admin "Invite person": one email, any number of mailboxes, a role each.
 pub async fn admin_invite(State(s): State<AppState>, user: CurrentUser, Json(req): Json<AdminInviteRequest>) -> ApiResult<Json<ActionResult>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::People])?;
     if req.mailboxes.is_empty() {
         return Err(AppError::BadRequest("Pick at least one mailbox".into()));
     }
@@ -417,7 +442,7 @@ pub async fn admin_invite(State(s): State<AppState>, user: CurrentUser, Json(req
 
 /// Mailbox icon: a small square image the browser already cropped/resized.
 pub async fn set_icon(State(s): State<AppState>, user: CurrentUser, Path(inbox_ref): Path<String>, Json(req): Json<IconRequest>) -> ApiResult<Json<AdminInbox>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::Mailboxes])?;
     let inbox = access::inbox(&s.db, &inbox_ref).await?;
     if let Some(url) = &req.data_url {
         let ok_type = ["data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,"].iter().any(|p| url.starts_with(p));
@@ -436,7 +461,7 @@ pub async fn set_icon(State(s): State<AppState>, user: CurrentUser, Path(inbox_r
 // ---------------------------------------------------------------------------
 
 pub async fn domains(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<Vec<DomainInfo>>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::Domains, BotScope::Mailboxes])?;
     let mut addresses: Vec<String> = sqlx::query_as::<_, (String,)>("SELECT address FROM inboxes UNION SELECT address FROM inbox_aliases")
         .fetch_all(&s.db)
         .await?
@@ -461,7 +486,7 @@ pub async fn domains(State(s): State<AppState>, user: CurrentUser) -> ApiResult<
 }
 
 pub async fn add_domain(State(s): State<AppState>, user: CurrentUser, Json(req): Json<DomainRequest>) -> ApiResult<Json<ActionResult>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::Domains])?;
     let name = req.name.trim().trim_end_matches('.').to_lowercase();
     let valid = name.contains('.')
         && name.len() <= 253
@@ -478,7 +503,7 @@ pub async fn add_domain(State(s): State<AppState>, user: CurrentUser, Json(req):
 }
 
 pub async fn delete_domain(State(s): State<AppState>, user: CurrentUser, Path(name): Path<String>) -> ApiResult<Json<ActionResult>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::Domains])?;
     let name = name.to_lowercase();
     let (used,): (i64,) = sqlx::query_as(
         "SELECT count(*) FROM (SELECT address FROM inboxes UNION SELECT address FROM inbox_aliases) a WHERE address LIKE '%@' || $1",
@@ -499,14 +524,9 @@ pub async fn change_role(State(s): State<AppState>, user: CurrentUser, Path(inbo
     let inbox = require_manager(&s, &user, &inbox_ref).await?;
     let email = req.email.trim().to_lowercase();
     let uid: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1").bind(&email).fetch_optional(&s.db).await?;
-    if let (Some(role), Some((id,))) = (req.role, uid) {
-        crate::bots::check_role(&s.db, id, role).await?;
-    }
-    if let (None, Some((id,))) = (req.role, uid) {
+    if let Some((id,)) = uid {
         if crate::bots::is_bot(&s.db, id).await? {
-            // A bot lives in this one mailbox: removing it deletes it.
-            crate::bots::remove(&s, &user, id).await?;
-            return Ok(Json(admin_inbox(&s.db, &inbox).await?));
+            return Err(crate::bots::managed_elsewhere());
         }
     }
     match (req.role, uid) {
@@ -551,7 +571,7 @@ pub async fn change_role(State(s): State<AppState>, user: CurrentUser, Path(inbo
 }
 
 pub async fn add_alias(State(s): State<AppState>, user: CurrentUser, Path(inbox_ref): Path<String>, Json(req): Json<AliasRequest>) -> ApiResult<Json<AdminInbox>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::Mailboxes])?;
     let inbox = access::inbox(&s.db, &inbox_ref).await?;
     // Aliases live on the mailbox's own domain: "gabor" means gabor@<domain>.
     let given = req.address.trim().to_lowercase();
@@ -581,7 +601,7 @@ pub async fn add_alias(State(s): State<AppState>, user: CurrentUser, Path(inbox_
 }
 
 pub async fn remove_alias(State(s): State<AppState>, user: CurrentUser, Path((inbox_ref, address)): Path<(String, String)>) -> ApiResult<Json<AdminInbox>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::Mailboxes])?;
     let inbox = access::inbox(&s.db, &inbox_ref).await?;
     let address = address.to_lowercase();
     let aliases: Vec<String> = access::aliases(&s.db, inbox.id).await?.into_iter().filter(|a| *a != address).collect();
@@ -602,7 +622,7 @@ pub async fn audit_log(s: &AppState, user: &CurrentUser, q: &AuditQuery) -> ApiR
     let inbox = match &q.inbox {
         Some(r) if !r.is_empty() => Some(require_manager(s, user, r).await?.id),
         _ => {
-            require_admin(user)?;
+            require_scope(user, &[BotScope::Audit])?;
             None
         }
     };
@@ -637,7 +657,7 @@ pub async fn audit_handler(State(s): State<AppState>, user: CurrentUser, Query(q
 /// GET /api/v1/admin/audit/size — how big the audit log is and how fast it
 /// grows (entries of the last 30 days, or since the first one).
 pub async fn audit_size(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<AuditSize>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::Audit])?;
     let (entries, bytes, since, recent, avg_row): (i64, i64, Option<DateTime<Utc>>, i64, Option<f64>) = sqlx::query_as(
         "SELECT count(*), pg_total_relation_size('audit_log'), min(at),
                 count(*) FILTER (WHERE at > now() - interval '30 days'),
@@ -770,7 +790,7 @@ async fn load_users(db: &PgPool) -> ApiResult<Vec<AdminUser>> {
 }
 
 pub async fn users(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<Vec<AdminUser>>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::People, BotScope::Mailboxes])?;
     Ok(Json(load_users(&s.db).await?))
 }
 
@@ -780,7 +800,7 @@ fn user_id(raw: &str) -> ApiResult<Uuid> {
 
 /// One person with their browser sessions.
 pub async fn user_detail(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<AdminUserDetail>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::People])?;
     let id = user_id(&id)?;
     let found = load_users(&s.db)
         .await?
@@ -814,7 +834,7 @@ pub async fn user_detail(State(s): State<AppState>, user: CurrentUser, Path(id):
 /// their own drafts go with them. Signing in again later only brings them
 /// back as a new person without mailboxes.
 pub async fn delete_user(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<ActionResult>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::People])?;
     let id = user_id(&id)?;
     if id == user.id {
         return Err(AppError::Conflict("You can't delete your own account. Ask another PoPosta admin.".into()));
@@ -845,7 +865,7 @@ pub async fn sign_out_session(
     user: CurrentUser,
     Path((id, session)): Path<(String, String)>,
 ) -> ApiResult<Json<ActionResult>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::People])?;
     let id = user_id(&id)?;
     let n = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND id = $2").bind(id).bind(&session).execute(&s.db).await?.rows_affected();
     if n == 0 {
@@ -862,7 +882,7 @@ pub async fn set_invite_membership(
     Path(email): Path<String>,
     Json(req): Json<UserMembershipUpdate>,
 ) -> ApiResult<Json<ActionResult>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::People, BotScope::Mailboxes])?;
     let email = email.trim().to_lowercase();
     let inbox = access::inbox(&s.db, &req.inbox_id).await?;
     match req.role {
@@ -883,7 +903,7 @@ pub async fn set_invite_membership(
 
 /// Withdraws a pending invitation for every mailbox.
 pub async fn delete_invite(State(s): State<AppState>, user: CurrentUser, Path(email): Path<String>) -> ApiResult<Json<ActionResult>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::People])?;
     let email = email.trim().to_lowercase();
     let n = sqlx::query("DELETE FROM invites WHERE lower(email) = $1").bind(&email).execute(&s.db).await?.rows_affected();
     if n == 0 {
@@ -926,7 +946,7 @@ pub async fn update_user(
 }
 
 pub async fn sign_out_user(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<ActionResult>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::People])?;
     let id = Uuid::parse_str(&id).map_err(|_| AppError::NotFound("User not found".into()))?;
     let n = sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&s.db).await?.rows_affected();
     audit(&s.db, Some(user.id), None, "user.signed_out", None, Some(&id.to_string()), "web").await?;
@@ -934,7 +954,7 @@ pub async fn sign_out_user(State(s): State<AppState>, user: CurrentUser, Path(id
 }
 
 pub async fn system(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<SystemInfo>> {
-    require_admin(&user)?;
+    require_scope(&user, &BotScope::ALL)?;
     let domains = s.st.domains().await;
     let count = |sql: &'static str| {
         let db = s.db.clone();
@@ -1063,7 +1083,7 @@ pub async fn set_user_membership(
     Path(id): Path<String>,
     Json(req): Json<UserMembershipUpdate>,
 ) -> ApiResult<Json<ActionResult>> {
-    require_admin(&user)?;
+    require_scope(&user, &[BotScope::People, BotScope::Mailboxes])?;
     let uid = Uuid::parse_str(&id).map_err(|_| AppError::NotFound("User not found".into()))?;
     let inbox = access::inbox(&s.db, &req.inbox_id).await?;
     let (email,): (String,) = sqlx::query_as("SELECT email FROM users WHERE id = $1")
@@ -1072,7 +1092,7 @@ pub async fn set_user_membership(
         .await?
         .ok_or_else(|| AppError::NotFound("User not found".into()))?;
     if crate::bots::is_bot(&s.db, uid).await? {
-        return Err(crate::bots::one_mailbox());
+        return Err(crate::bots::managed_elsewhere());
     }
     match req.role {
         Some(role) => {

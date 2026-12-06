@@ -61,6 +61,8 @@ pub struct GroupInfo {
     pub email: String,
     pub aliases: Vec<String>,
     pub description: Option<String>,
+    /// Bytes the mailbox takes on disk (Stalwart keeps this count up to date).
+    pub used_bytes: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -271,6 +273,7 @@ impl Stalwart {
                     email: s(&g["emailAddress"]),
                     aliases,
                     description: g["description"].as_str().map(str::to_string),
+                    used_bytes: g["usedDiskQuota"].as_i64().unwrap_or(0),
                 }
             })
             .collect())

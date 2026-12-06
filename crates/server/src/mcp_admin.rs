@@ -1,11 +1,12 @@
-//! Admin tools of the MCP server, for admin keys (ppa_…): set up and run a
-//! PoPosta installation from an AI assistant. Each tool calls the same
-//! handler as the admin pages, so the rules (and the audit log) are the same.
+//! Admin tools of the MCP server, for bots with admin permissions: set up
+//! and run a PoPosta installation from an AI assistant. Each tool calls the
+//! same handler as the admin pages, so the rules (and the audit log) are the
+//! same, and a bot sees only the tools its permissions allow.
 
 use crate::auth::CurrentUser;
 use crate::error::AppError;
 use crate::mcp::{arg, need, query};
-use crate::{admin, adminkeys, bots, AppState};
+use crate::{admin, adminkeys, bots, health, AppState};
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use chrono::{Duration, Utc};
@@ -13,22 +14,49 @@ use poposta_api_types::*;
 use serde_json::{json, Value};
 
 pub const INSTRUCTIONS: &str = "PoPosta admin access: shared mailboxes for teams on its own mail server (Stalwart). \
-    Start with server_info: it shows what is set up and what is missing. Typical setup: add_domain, publish the DNS \
-    records it returns at the DNS provider (check with list_domains), create_mailbox, add_members (people sign in to \
-    the web app through the sign-in provider: set_sign_in_provider), then create_bot for each AI assistant that should \
-    work in a mailbox; create_bot returns the key with copy-paste setup commands for Claude Code, Codex and Hermes. \
-    The mailbox tools (list_threads, get_thread, create_draft...) work in mailboxes this admin is a member of. \
-    Deleting things is permanent: confirm with the user first.";
+    Start with server_info: it shows what is set up, what is missing and which admin permissions this key has; \
+    tools/list shows only the tools it may use. Typical setup: add_domain, publish the DNS records it returns at the \
+    DNS provider (check with list_domains), create_mailbox, add_members (people sign in to the web app through the \
+    sign-in provider: set_sign_in_provider), then create_bot for each AI assistant, with only the access it needs \
+    (for example Drafter in one mailbox); create_bot returns the key with copy-paste setup commands for Claude Code, \
+    Codex and Hermes. The mailbox tools (list_threads, get_thread, create_draft...) work in the mailboxes this key \
+    has a role in. Deleting things is permanent: confirm with the user first.";
 
-const ADMIN_TOOLS: [&str; 24] = [
-    "server_info", "list_domains", "add_domain", "delete_domain", "list_all_mailboxes", "create_mailbox", "update_mailbox",
-    "delete_mailbox", "add_alias", "remove_alias", "add_members", "set_member_role", "list_users", "set_admin",
-    "create_bot", "list_bots", "new_bot_key", "delete_bot", "sign_in_settings", "set_sign_in_provider",
-    "browser_sign_in_link", "audit_log", "list_admin_keys", "manage_admin_key",
+/// Each admin tool and the permissions that unlock it (any one of them).
+const ADMIN_TOOLS: [(&str, &[BotScope]); 24] = [
+    ("server_info", &BotScope::ALL),
+    ("list_domains", &[BotScope::Domains, BotScope::Mailboxes]),
+    ("add_domain", &[BotScope::Domains]),
+    ("delete_domain", &[BotScope::Domains]),
+    ("list_all_mailboxes", &[BotScope::Mailboxes]),
+    ("create_mailbox", &[BotScope::Mailboxes]),
+    ("update_mailbox", &[BotScope::Mailboxes]),
+    ("delete_mailbox", &[BotScope::Mailboxes]),
+    ("add_alias", &[BotScope::Mailboxes]),
+    ("remove_alias", &[BotScope::Mailboxes]),
+    ("add_members", &[BotScope::Mailboxes]),
+    ("set_member_role", &[BotScope::Mailboxes]),
+    ("list_users", &[BotScope::People, BotScope::Mailboxes]),
+    ("set_admin", &[BotScope::Admin]),
+    ("create_bot", &[BotScope::Admin]),
+    ("list_bots", &[BotScope::Admin]),
+    ("update_bot", &[BotScope::Admin]),
+    ("new_bot_key", &[BotScope::Admin]),
+    ("delete_bot", &[BotScope::Admin]),
+    ("sign_in_settings", &[BotScope::Admin]),
+    ("set_sign_in_provider", &[BotScope::Admin]),
+    ("browser_sign_in_link", &[BotScope::Admin]),
+    ("audit_log", &[BotScope::Audit]),
+    ("server_health", &[BotScope::Health]),
 ];
 
 pub fn is_admin_tool(name: &str) -> bool {
-    ADMIN_TOOLS.contains(&name)
+    ADMIN_TOOLS.iter().any(|(n, _)| *n == name)
+}
+
+/// Whether this key may use the admin tool.
+pub fn allowed(user: &CurrentUser, name: &str) -> bool {
+    ADMIN_TOOLS.iter().find(|(n, _)| *n == name).is_some_and(|(_, scopes)| scopes.iter().any(|s| user.may(*s)))
 }
 
 pub fn tools() -> Value {
@@ -37,6 +65,13 @@ pub fn tools() -> Value {
         "description": "viewer: read; drafter: also write shared drafts; user: also send and organize; manager: also manage the mailbox's people and bots"});
     let bot_role = json!({"type": "string", "enum": ["viewer", "drafter", "user"],
         "description": "viewer: read and search; drafter: also write shared drafts (people review and send); user: also send and organize"});
+    let mailbox_roles = json!({"type": "array", "description": "Chosen mailboxes and the bot's role in each (wins over all_mailboxes_role)",
+        "items": {"type": "object", "properties": {"mailbox": mailbox.clone(), "role": bot_role.clone()}, "required": ["mailbox", "role"]}});
+    let all_role = json!({"type": "string", "enum": ["none", "viewer", "drafter", "user"],
+        "description": "A role in every mailbox, new ones included; none: only the chosen mailboxes"});
+    let scopes = json!({"type": "array", "items": {"type": "string", "enum": BotScope::ALL.iter().map(|s| s.as_str()).collect::<Vec<_>>()},
+        "description": "admin: everything (bots and keys too); mailboxes: set up mailboxes, aliases, members; domains: mail domains and DNS; \
+            people: list, invite, sign out, remove people; health: server health and disk; audit: read the audit log"});
     let days = json!({"type": "integer", "minimum": 1, "description": "Key expiry in days; leave out for a key that doesn't expire"});
     let ro = json!({"readOnlyHint": true});
     let destructive = json!({"destructiveHint": true});
@@ -100,17 +135,26 @@ pub fn tools() -> Value {
          "description": "Everyone who signed in or is invited, with admin rights, last sign-in and mailboxes.",
          "inputSchema": {"type": "object", "properties": {}}, "annotations": ro},
         {"name": "set_admin", "title": "Grant or remove PoPosta admin",
-         "description": "PoPosta admins create mailboxes, domains and bots and manage everyone (they read mail only where they are members).",
+         "description": "PoPosta admins create mailboxes and domains, manage everyone, and manage bots and API keys (they read mail only where they are members).",
          "inputSchema": {"type": "object", "properties": {"email": {"type": "string"}, "admin": {"type": "boolean"}}, "required": ["email", "admin"]}},
         {"name": "create_bot", "title": "Create a bot with a key",
-         "description": "A bot is an AI assistant's access to one mailbox with a restricted role. Returns its key (shown only now) \
-             with copy-paste setup commands for Claude Code, Codex, Hermes and other MCP clients, and a prompt for the assistant.",
+         "description": "A bot is an AI assistant's access under its own name: a role in every mailbox and/or in chosen mailboxes, \
+             plus admin permissions. Give it only what it needs. Returns its key (shown only now) with copy-paste setup commands \
+             for Claude Code, Codex, Hermes and other MCP clients, and a prompt for the assistant.",
          "inputSchema": {"type": "object", "properties": {
-             "mailbox": mailbox, "name": {"type": "string", "description": "e.g. \"Claude for Anna\""}, "role": bot_role, "expires_in_days": days,
-         }, "required": ["mailbox", "name", "role"]}},
-        {"name": "list_bots", "title": "List bots",
-         "description": "Bots with their mailbox, role, key prefix, expiry and last use.",
-         "inputSchema": {"type": "object", "properties": {"mailbox": {"type": "string", "description": "Only this mailbox's bots"}}}, "annotations": ro},
+             "name": {"type": "string", "description": "e.g. \"Claude for Anna\"; the bot acts under this name"},
+             "mailboxes": mailbox_roles.clone(), "all_mailboxes_role": all_role.clone(), "admin_permissions": scopes.clone(),
+             "expires_in_days": days,
+         }, "required": ["name"]}},
+        {"name": "list_bots", "title": "List bots and API keys",
+         "description": "Bots with their mailbox roles, admin permissions, key prefix, expiry and last use.",
+         "inputSchema": {"type": "object", "properties": {"mailbox": {"type": "string", "description": "Only bots with a role in this mailbox"}}}, "annotations": ro},
+        {"name": "update_bot", "title": "Change a bot's name or access",
+         "description": "Leave out what stays the same. mailboxes, when given, replaces the bot's list of chosen mailboxes.",
+         "inputSchema": {"type": "object", "properties": {
+             "bot_id": {"type": "string"}, "name": {"type": "string"},
+             "mailboxes": mailbox_roles, "all_mailboxes_role": all_role, "admin_permissions": scopes,
+         }, "required": ["bot_id"]}},
         {"name": "new_bot_key", "title": "Give a bot a new key",
          "description": "Replaces the bot's key (the old one stops at once) and returns the new key with setup commands.",
          "inputSchema": {"type": "object", "properties": {"bot_id": {"type": "string"}, "expires_in_days": days}, "required": ["bot_id"]}},
@@ -129,7 +173,7 @@ pub fn tools() -> Value {
              "client_secret": {"type": "string", "description": "Leave out to keep the current secret for the same client"},
          }, "required": ["issuer", "client_id"]}},
         {"name": "browser_sign_in_link", "title": "Sign in to the web app",
-         "description": "A one-time link (15 minutes) that signs this admin in to the web app for a day, even without a sign-in provider.",
+         "description": "A one-time link (15 minutes) that signs the PoPosta admin who made this key in to the web app for a day, even without a sign-in provider.",
          "inputSchema": {"type": "object", "properties": {"path": {"type": "string", "description": "Page to open, default /admin/system"}}}},
         {"name": "audit_log", "title": "Audit log",
          "description": "Newest first: sign-ins, sends, deletes, membership and settings changes, thread actions.",
@@ -137,16 +181,10 @@ pub fn tools() -> Value {
              "mailbox": {"type": "string", "description": "Only this mailbox"},
              "limit": {"type": "integer", "minimum": 1, "maximum": 500}, "offset": {"type": "integer", "minimum": 0},
          }}, "annotations": ro},
-        {"name": "list_admin_keys", "title": "List admin keys",
-         "description": "Admin keys (like the one in use) with owner, prefix, expiry and last use.",
-         "inputSchema": {"type": "object", "properties": {}}, "annotations": ro},
-        {"name": "manage_admin_key", "title": "Create or revoke an admin key",
-         "description": "create: a new admin key for a PoPosta admin (default this one), shown only now. revoke: stops a key at once.",
-         "inputSchema": {"type": "object", "properties": {
-             "action": {"type": "string", "enum": ["create", "revoke"]},
-             "name": {"type": "string", "description": "For create"}, "owner_email": {"type": "string", "description": "For create: a PoPosta admin"},
-             "expires_in_days": days, "key_id": {"type": "string", "description": "For revoke"},
-         }, "required": ["action"]}, "annotations": destructive},
+        {"name": "server_health", "title": "Server health",
+         "description": "Without mailbox: disk space and every mailbox's size and health. With mailbox: its mail server, outgoing queue, \
+             spam blocklist and DNS checks, as its users see them on the Server health page.",
+         "inputSchema": {"type": "object", "properties": {"mailbox": {"type": "string", "description": "Mailbox address or slug"}}}, "annotations": ro},
     ])
 }
 
@@ -171,25 +209,63 @@ fn expiry_ms(args: &Value) -> Result<Option<Millis>, AppError> {
 
 /// A bot key with everything needed to hand it over.
 fn key_handover(s: &AppState, issued: &BotKeyIssued) -> Value {
-    let setup = mcp_setup(&s.cfg.public_url, &format!("poposta-{}", issued.bot.inbox_slug), &issued.key);
+    let setup = mcp_setup(&s.cfg.public_url, &bot_server_name(&issued.bot.name), &issued.key);
     json!({
         "bot": bot_json(&issued.bot),
         "key": issued.key,
         "setup": setup,
         "prompt_for_the_assistant": issued.prompt,
         "note": "The key is shown only now. Give the user the setup command for their client (Claude Code, Codex or Hermes); \
-            the prompt tells their assistant how to work in the mailbox.",
+            the prompt tells their assistant what it may do.",
     })
 }
 
 fn bot_json(b: &BotInfo) -> Value {
     json!({
-        "bot_id": b.id, "name": b.name, "mailbox": b.inbox_address, "role": b.role.as_str(),
+        "bot_id": b.id, "name": b.name, "access": b.summary(),
+        "all_mailboxes_role": b.all_mailboxes.map(|r| r.as_str()),
+        "mailboxes": b.mailboxes.iter().map(|m| json!({"mailbox": m.address, "role": m.role.as_str()})).collect::<Vec<_>>(),
+        "admin_permissions": b.scopes.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
         "key_prefix": b.key.as_ref().map(|k| format!("{}…", k.prefix)),
         "expires_at": b.key.as_ref().and_then(|k| k.expires_at).map(crate::mcp::iso),
         "expired": b.key.as_ref().is_some_and(|k| k.expired),
         "last_used": b.key.as_ref().and_then(|k| k.last_used).map(crate::mcp::iso),
     })
+}
+
+/// Bot access from tool arguments; what is left out stays as in `cur`.
+fn bot_access(args: &Value, cur: Option<&BotInfo>) -> Result<(Option<Role>, Vec<BotMailboxRole>, Vec<BotScope>), AppError> {
+    let all = match arg(args, "all_mailboxes_role") {
+        None => cur.and_then(|c| c.all_mailboxes),
+        Some("none") | Some("") => None,
+        Some(r) => Some(Role::parse(&r.to_lowercase()).ok_or_else(|| AppError::BadRequest(format!("Unknown role: {r}")))?),
+    };
+    let mailboxes = match args.get("mailboxes") {
+        None | Some(Value::Null) => cur
+            .map(|c| c.mailboxes.iter().map(|m| BotMailboxRole { inbox_id: m.inbox_id.clone(), role: m.role }).collect())
+            .unwrap_or_default(),
+        Some(Value::Array(list)) => {
+            let mut out = Vec::new();
+            for m in list {
+                let mailbox = m["mailbox"].as_str().ok_or_else(|| AppError::BadRequest("Each mailbox needs \"mailbox\" and \"role\"".into()))?;
+                out.push(BotMailboxRole { inbox_id: mailbox.to_string(), role: role_arg(m, "role")? });
+            }
+            out
+        }
+        Some(_) => return Err(AppError::BadRequest("mailboxes must be a list of {mailbox, role}".into())),
+    };
+    let scopes = match args.get("admin_permissions") {
+        None | Some(Value::Null) => cur.map(|c| c.scopes.clone()).unwrap_or_default(),
+        Some(Value::Array(list)) => list
+            .iter()
+            .map(|v| {
+                let n = v.as_str().unwrap_or_default();
+                BotScope::parse(n).ok_or_else(|| AppError::BadRequest(format!("Unknown admin permission: {n}")))
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(AppError::BadRequest("admin_permissions must be a list".into())),
+    };
+    Ok((all, mailboxes, scopes))
 }
 
 async fn user_id_by_email(s: &AppState, email: &str) -> Result<String, AppError> {
@@ -206,8 +282,8 @@ pub async fn call(s: &AppState, user: &CurrentUser, name: &str, args: &Value) ->
     match name {
         "server_info" => {
             let sys = admin::system(st(), u()).await?.0;
-            let auth = admin::auth_settings(st(), u()).await?.0;
-            let domains = admin::domains(st(), u()).await?.0;
+            let auth = if user.is_admin { Some(admin::auth_settings(st(), u()).await?.0) } else { None };
+            let domains = if allowed(user, "list_domains") { admin::domains(st(), u()).await?.0 } else { Vec::new() };
             let mut todo = Vec::new();
             if domains.is_empty() {
                 todo.push("Add your mail domain with add_domain and publish the DNS records it returns.".to_string());
@@ -215,7 +291,7 @@ pub async fn call(s: &AppState, user: &CurrentUser, name: &str, args: &Value) ->
             if sys.inboxes == 0 {
                 todo.push("Create a shared mailbox with create_mailbox.".into());
             }
-            if auth.issuer.is_empty() {
+            if let Some(auth) = auth.as_ref().filter(|a| a.issuer.is_empty()) {
                 todo.push(format!(
                     "No sign-in provider yet, so people can't open the web app. Register {} as redirect URI at your OIDC provider, then set_sign_in_provider.",
                     auth.redirect_uri
@@ -227,10 +303,11 @@ pub async fn call(s: &AppState, user: &CurrentUser, name: &str, args: &Value) ->
             Ok(json!({
                 "version": sys.version, "public_url": sys.public_url, "mcp_url": format!("{}/mcp", sys.public_url.trim_end_matches('/')),
                 "mail_server_ok": sys.stalwart_ok, "domains": sys.domains,
-                "sign_in_provider": if auth.issuer.is_empty() { Value::Null } else { json!({"issuer": auth.issuer, "client_id": auth.client_id}) },
-                "pending_sign_in_provider": to_json(&auth.pending),
+                "sign_in_provider": auth.as_ref().filter(|a| !a.issuer.is_empty()).map(|a| json!({"issuer": a.issuer, "client_id": a.client_id})),
+                "pending_sign_in_provider": auth.as_ref().map(|a| to_json(&a.pending)),
                 "people": sys.users, "mailboxes": sys.inboxes, "messages": sys.messages, "pending_invitations": sys.pending_invites,
-                "acting_as": user.email,
+                "acting_as": user.name,
+                "admin_permissions": user.scopes.iter().map(|s| s.as_str()).collect::<Vec<_>>(),
                 "next_steps": todo,
             }))
         }
@@ -344,25 +421,27 @@ pub async fn call(s: &AppState, user: &CurrentUser, name: &str, args: &Value) ->
             Ok(json!({"message": admin::update_user(st(), u(), Path(id), Json(AdminUserUpdate { is_admin: admin_flag })).await?.0.message}))
         }
         "create_bot" => {
-            let mailbox = need(args, "mailbox")?;
-            let req = BotCreate { name: need(args, "name")?.to_string(), role: role_arg(args, "role")?, expires_at: expiry_ms(args)? };
-            let issued = bots::create(st(), u(), Path(mailbox.to_string()), Json(req)).await?.0;
+            let (all_mailboxes, mailboxes, scopes) = bot_access(args, None)?;
+            let req = BotCreate { name: need(args, "name")?.to_string(), all_mailboxes, mailboxes, scopes, expires_at: expiry_ms(args)? };
+            let issued = bots::create(st(), u(), Json(req)).await?.0;
             Ok(key_handover(s, &issued))
         }
         "list_bots" => {
             let filter = match arg(args, "mailbox") {
-                Some(m) => Some(crate::access::inbox(&s.db, m).await?.id),
+                Some(m) => Some(crate::access::inbox(&s.db, m).await?.id.to_string()),
                 None => None,
             };
-            let ids: Vec<(uuid::Uuid,)> = sqlx::query_as("SELECT id FROM bots WHERE $1::uuid IS NULL OR inbox_id = $1 ORDER BY created_at")
-                .bind(filter)
-                .fetch_all(&s.db)
-                .await?;
-            let mut out = Vec::new();
-            for (id,) in ids {
-                out.push(bot_json(&bots::get(st(), u(), Path(id.to_string())).await?.0));
-            }
-            Ok(json!({"bots": out}))
+            let list = bots::list(st(), u()).await?.0;
+            Ok(json!({"bots": list.iter()
+                .filter(|b| filter.as_ref().is_none_or(|f| b.all_mailboxes.is_some() || b.mailboxes.iter().any(|m| &m.inbox_id == f)))
+                .map(bot_json).collect::<Vec<_>>()}))
+        }
+        "update_bot" => {
+            let id = need(args, "bot_id")?.to_string();
+            let cur = bots::get(st(), u(), Path(id.clone())).await?.0;
+            let (all_mailboxes, mailboxes, scopes) = bot_access(args, Some(&cur))?;
+            let req = BotUpdate { name: arg(args, "name").unwrap_or(&cur.name).to_string(), all_mailboxes, mailboxes, scopes };
+            Ok(json!({"message": "Bot updated", "bot": bot_json(&bots::update(st(), u(), Path(id), Json(req)).await?.0)}))
         }
         "new_bot_key" => {
             let issued = bots::new_key(st(), u(), Path(need(args, "bot_id")?.to_string()), Json(BotKeyRequest { expires_at: expiry_ms(args)? })).await?.0;
@@ -377,18 +456,19 @@ pub async fn call(s: &AppState, user: &CurrentUser, name: &str, args: &Value) ->
                 client_secret: arg(args, "client_secret").map(str::to_string),
             };
             let a = admin::set_pending_auth(st(), u(), Json(req)).await?.0;
-            let link = adminkeys::login_link(s, user.id, "/auth/test").await?;
+            let link = adminkeys::login_link(s, bots::admin_behind(&s.db, user).await?, "/auth/test").await?;
             Ok(json!({
                 "message": "Saved. The provider answered; the settings become active after one successful test sign-in.",
                 "redirect_uri_to_register": a.redirect_uri,
                 "test_link": link,
-                "note": format!("Open test_link in a browser within 15 minutes and sign in at the provider with a PoPosta admin's email ({}). \
-                    The provider must send a verified email.", user.email),
+                "note": "Open test_link in a browser within 15 minutes and sign in at the provider with a PoPosta admin's email. \
+                    The provider must send a verified email.",
             }))
         }
         "browser_sign_in_link" => {
             let path = arg(args, "path").unwrap_or("/admin/system");
-            Ok(json!({"link": adminkeys::login_link(s, user.id, path).await?, "valid_minutes": 15, "note": "One-time link for this admin; don't share it."}))
+            let admin = bots::admin_behind(&s.db, user).await?;
+            Ok(json!({"link": adminkeys::login_link(s, admin, path).await?, "valid_minutes": 15, "note": "One-time link for the PoPosta admin who made this key; don't share it."}))
         }
         "audit_log" => {
             let q: Query<admin::AuditQuery> = query(json!({
@@ -402,23 +482,9 @@ pub async fn call(s: &AppState, user: &CurrentUser, name: &str, args: &Value) ->
                 "detail": e.detail, "thread_id": e.thread_id, "via": e.via,
             })).collect::<Vec<_>>()}))
         }
-        "list_admin_keys" => Ok(json!({"admin_keys": adminkeys::list(&s.db).await?})),
-        "manage_admin_key" => match need(args, "action")? {
-            "create" => {
-                let owner = match arg(args, "owner_email") {
-                    Some(e) => user_id_by_email(s, e).await?.parse().map_err(|_| AppError::NotFound("No such person".into()))?,
-                    None => user.id,
-                };
-                let expires = expiry_ms(args)?.and_then(chrono::DateTime::from_timestamp_millis);
-                let issued = adminkeys::issue(&s.db, owner, arg(args, "name").unwrap_or("Admin key"), Some(user.id), expires).await?;
-                Ok(json!({
-                    "key_id": issued.id, "key": issued.key,
-                    "setup": mcp_setup(&s.cfg.public_url, "poposta-admin", &issued.key),
-                    "note": "Shown only now. Anyone with this key is a PoPosta admin: keep it out of shared chats and repositories.",
-                }))
-            }
-            "revoke" => Ok(json!({"message": adminkeys::revoke(&s.db, user.id, need(args, "key_id")?).await?})),
-            other => Err(AppError::BadRequest(format!("Unknown action: {other}"))),
+        "server_health" => match arg(args, "mailbox") {
+            Some(m) => Ok(to_json(&health::mailbox(st(), u(), Path(m.to_string())).await?.0)),
+            None => Ok(to_json(&health::storage(st(), u()).await?.0)),
         },
         other => Err(AppError::BadRequest(format!("Unknown tool: {other}"))),
     }

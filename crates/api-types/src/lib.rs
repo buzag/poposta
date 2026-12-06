@@ -820,9 +820,82 @@ pub struct SystemInfo {
 }
 
 // ---------------------------------------------------------------------------
-// Bots: one mailbox each, one key each; the key and its expiry are made
-// together and can't be changed afterwards, only replaced.
+// Bots and API keys: a named bot with one key, a role in every mailbox or
+// in chosen ones, and admin permissions. It acts under its own name. The key
+// and its expiry are made together and can't be changed, only replaced.
 // ---------------------------------------------------------------------------
+
+/// Admin permissions a bot can hold, besides its mailbox roles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BotScope {
+    /// Everything a PoPosta admin can do, bots and keys included.
+    Admin,
+    /// Create, change and delete mailboxes, aliases, signatures and members.
+    Mailboxes,
+    /// Add and delete mail domains, read their DNS records.
+    Domains,
+    /// See and invite people, sign them out, remove them.
+    People,
+    /// Server health of every mailbox, disk space, run the checks.
+    Health,
+    /// Read the audit log.
+    Audit,
+}
+
+impl BotScope {
+    pub const ALL: [BotScope; 6] = [BotScope::Admin, BotScope::Mailboxes, BotScope::Domains, BotScope::People, BotScope::Health, BotScope::Audit];
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BotScope::Admin => "admin",
+            BotScope::Mailboxes => "mailboxes",
+            BotScope::Domains => "domains",
+            BotScope::People => "people",
+            BotScope::Health => "health",
+            BotScope::Audit => "audit",
+        }
+    }
+    pub fn parse(s: &str) -> Option<BotScope> {
+        BotScope::ALL.into_iter().find(|x| x.as_str() == s)
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            BotScope::Admin => "Full admin",
+            BotScope::Mailboxes => "Set up mailboxes",
+            BotScope::Domains => "Set up domains",
+            BotScope::People => "Manage people",
+            BotScope::Health => "View diagnostics",
+            BotScope::Audit => "Read the audit log",
+        }
+    }
+    pub fn help(self) -> &'static str {
+        match self {
+            BotScope::Admin => "Everything a PoPosta admin can do: domains, mailboxes, people, sign-in settings, bots and keys",
+            BotScope::Mailboxes => "Create, change and delete mailboxes, their aliases, signatures and members",
+            BotScope::Domains => "Add and delete mail domains and read the DNS records to publish",
+            BotScope::People => "List and invite people, sign them out, remove them (not admin rights)",
+            BotScope::Health => "Server health of every mailbox, disk space and mailbox sizes; run the checks",
+            BotScope::Audit => "Read the audit log of every mailbox",
+        }
+    }
+}
+
+/// A mailbox a bot was given, with its role there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BotMailbox {
+    pub inbox_id: String,
+    pub slug: String,
+    pub name: String,
+    pub address: String,
+    pub role: Role,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BotMailboxRole {
+    /// Mailbox id, slug or address.
+    pub inbox_id: String,
+    pub role: Role,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BotInfo {
@@ -830,15 +903,54 @@ pub struct BotInfo {
     pub name: String,
     /// Internal address, used where members are addressed by email.
     pub email: String,
-    pub inbox_id: String,
-    pub inbox_slug: String,
-    pub inbox_name: String,
-    pub inbox_address: String,
-    pub role: Role,
+    /// A role in every mailbox, new ones included; None: only `mailboxes`.
+    pub all_mailboxes: Option<Role>,
+    /// Chosen mailboxes; their role wins over `all_mailboxes`.
+    pub mailboxes: Vec<BotMailbox>,
+    pub scopes: Vec<BotScope>,
     pub created_at: Millis,
     pub created_by: Option<String>,
     /// None: no key (revoked, or never made).
     pub key: Option<BotKeyInfo>,
+}
+
+impl BotInfo {
+    /// "Drafter in all mailboxes · User in sales@ · Set up domains".
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if self.scopes.contains(&BotScope::Admin) {
+            parts.push("Full admin".to_string());
+        }
+        if let Some(r) = self.all_mailboxes {
+            parts.push(format!("{} in all mailboxes", r.label()));
+        }
+        for m in &self.mailboxes {
+            parts.push(format!("{} in {}", m.role.label(), m.address));
+        }
+        for s in self.scopes.iter().filter(|s| **s != BotScope::Admin) {
+            parts.push(s.label().to_string());
+        }
+        if parts.is_empty() {
+            "No access yet".into()
+        } else {
+            parts.join(" · ")
+        }
+    }
+}
+
+/// A bot as one mailbox's admin page shows it: its role there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MailboxBot {
+    pub id: String,
+    pub name: String,
+    pub role: Role,
+    /// The role comes from "every mailbox", not from this one.
+    pub everywhere: bool,
+    /// Admin permissions that reach this mailbox (full admin, set up mailboxes).
+    pub scopes: Vec<BotScope>,
+    /// It has a key that works.
+    pub active: bool,
+    pub last_used: Option<Millis>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -853,17 +965,28 @@ pub struct BotKeyInfo {
     pub last_used: Option<Millis>,
 }
 
+/// A new bot with its first key.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BotCreate {
     pub name: String,
-    pub role: Role,
+    pub all_mailboxes: Option<Role>,
+    #[serde(default)]
+    pub mailboxes: Vec<BotMailboxRole>,
+    #[serde(default)]
+    pub scopes: Vec<BotScope>,
     /// Expiry of the first key; None never expires.
     pub expires_at: Option<Millis>,
 }
 
+/// A bot's name and access, replaced as a whole.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct BotRename {
+pub struct BotUpdate {
     pub name: String,
+    pub all_mailboxes: Option<Role>,
+    #[serde(default)]
+    pub mailboxes: Vec<BotMailboxRole>,
+    #[serde(default)]
+    pub scopes: Vec<BotScope>,
 }
 
 /// A new key replaces the old one, with its own expiry.
@@ -883,23 +1006,29 @@ pub struct BotKeyIssued {
 
 /// What a bot needs to know to use the MCP server, as one message to paste
 /// into Claude, ChatGPT or another assistant. `base` is the server's URL;
-/// `role` None gives a version that works for any role.
-pub fn bot_prompt(base: &str, bot: &str, mailbox: &str, address: &str, role: Option<Role>, key: &str, expires: &str) -> String {
+/// `bot` None gives a generic version.
+pub fn bot_prompt(base: &str, bot: Option<&BotInfo>, key: &str, expires: &str) -> String {
     let base = base.trim_end_matches('/');
-    let who = match role {
-        Some(Role::Viewer) => "with the Viewer role: you can read and search mail; you can't write drafts, send or change anything".to_string(),
-        Some(Role::Drafter) => "with the Drafter role: you can read and search mail, and write, edit and discard shared drafts; you can't send or organize".to_string(),
-        Some(r) => format!("with the {} role: you can read and search mail, write drafts, send, and organize conversations (labels, archive, star, assign)", r.label()),
-        None => "with the role it was given in PoPosta (Viewer: read and search; Drafter: also write shared drafts; User: also send and organize). Call list_mailboxes to see what your role allows".to_string(),
-    };
-    let rules = match role {
-        Some(Role::Viewer) => "Only read. Quote what you find and say which conversation it came from.",
-        Some(Role::Drafter) => "Put every reply in a draft (create_draft with reply_to_thread_id); the team reviews and sends it in PoPosta.",
-        _ => "Put replies in drafts (create_draft with reply_to_thread_id) so the team can review them. Only send (send_draft) or archive, label or assign when I ask for it explicitly.",
-    };
-    let setup = mcp_setup(base, &format!("poposta-{mailbox}"), key).text();
+    let name = bot.map(|b| b.name.clone()).unwrap_or_else(|| "BOT NAME".into());
+    let access = bot.map(|b| b.summary()).unwrap_or_else(|| "as set on its page in PoPosta".into());
+    let top = bot
+        .map(|b| b.mailboxes.iter().map(|m| m.role).chain(b.all_mailboxes).max())
+        .unwrap_or(Some(Role::User));
+    let admin = bot.is_some_and(|b| !b.scopes.is_empty());
+    let example = bot.and_then(|b| b.mailboxes.first().map(|m| m.slug.clone())).unwrap_or_else(|| "MAILBOX".into());
+    let server = bot.map(|b| bot_server_name(&b.name)).unwrap_or_else(|| "poposta".into());
+    let mut rules = vec![match top {
+        None => "You have no mailbox access, so leave mail alone.",
+        Some(Role::Viewer) => "In the mailboxes: only read. Quote what you find and say which conversation it came from.",
+        Some(Role::Drafter) => "In the mailboxes: put every reply in a draft (create_draft with reply_to_thread_id); the team reviews and sends it in PoPosta.",
+        _ => "In the mailboxes: put replies in drafts (create_draft with reply_to_thread_id) so the team can review them. Only send (send_draft) or archive, label or assign when I ask for it explicitly.",
+    }];
+    if admin {
+        rules.push("Admin tools: start with server_info. Deleting things is permanent: ask me before you delete anything.");
+    }
+    let setup = mcp_setup(base, &server, key).text();
     format!(
-        r#"You can work with the shared mailbox {address} in PoPosta through its MCP server. You act as the bot "{bot}" {who}.
+        r#"You can work with PoPosta, a shared-mailbox app, through its MCP server. You act as the bot "{name}", and everything you do is shown under that name. Your access: {access}.
 
 MCP server: {base}/mcp  (Streamable HTTP, JSON-RPC 2.0, stateless; JSON responses)
 Send on every request: Authorization: Bearer {key}
@@ -909,14 +1038,25 @@ If you can add MCP servers, add this one:
 {setup}
 Otherwise call it directly with HTTP POST to {base}/mcp (Content-Type: application/json), for example:
 {{"jsonrpc":"2.0","id":1,"method":"tools/list"}}
-{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"list_threads","arguments":{{"mailbox":"{mailbox}"}}}}}}
+{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"list_threads","arguments":{{"mailbox":"{example}"}}}}}}
 
-Tools: list_mailboxes, list_threads, search_threads, get_thread, create_draft, update_draft, delete_draft, send_draft, update_thread. Mailbox: "{mailbox}". Documentation: {base}/api/docs
+tools/list shows exactly what you may use. Documentation: {base}/api/docs
 
 {rules}
 
-Start with list_mailboxes, then tell me what's new in the mailbox."#,
+Start with list_mailboxes{admin_start}, then tell me what you can do here."#,
+        rules = rules.join("\n"),
+        admin_start = if admin { " and server_info" } else { "" },
     )
+}
+
+/// The name an AI client lists a bot's MCP server under:
+/// "Claude for Anna" -> "poposta-claude-for-anna".
+pub fn bot_server_name(name: &str) -> String {
+    let s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    let s = s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+    let s: String = s.chars().take(40).collect();
+    if s.is_empty() { "poposta".into() } else { format!("poposta-{s}") }
 }
 
 /// Copy-paste commands that add PoPosta's MCP server, with a key, to the
@@ -1103,24 +1243,46 @@ pub struct DiskUsage {
     pub days_left: Option<f64>,
 }
 
-/// One line of a mailbox's health card, in plain words for every user.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct MailboxHealthItem {
-    /// server | storage | queue | blocklists | dns
-    pub key: String,
-    pub title: String,
-    pub status: HealthStatus,
-    pub detail: String,
-}
-
-/// The server's health as it affects one mailbox (GET /inboxes/{inbox}/health).
+/// The server's health as it affects one mailbox (GET /inboxes/{inbox}/health),
+/// for everyone who uses the mailbox.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MailboxHealth {
-    /// The worst item: Ok, Warn or Fail (notes count as Ok here).
+    pub address: String,
+    pub display_name: String,
+    pub domain: String,
+    /// The worst check: Ok, Warn or Fail (notes count as Ok here).
     pub status: HealthStatus,
-    pub items: Vec<MailboxHealthItem>,
+    /// The mail server and the outgoing queue.
+    pub server: Vec<HealthCheck>,
+    pub disks: Vec<DiskUsage>,
+    /// What this mailbox takes on disk (measured every 15 minutes).
+    pub mailbox_bytes: Option<i64>,
+    /// Spam blocklists: the server's address and the mailbox's domain.
+    pub blocklists: Vec<HealthCheck>,
+    /// DNS records of the mailbox's domain and of the mail server's name.
+    pub dns: Vec<HealthCheck>,
     /// When the server last checked; None before the first run.
     pub checked_at: Option<Millis>,
+    /// PoPosta admins may start a new check.
+    pub can_run: bool,
+}
+
+/// One mailbox's size and health, for the admin mailbox list.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MailboxUsage {
+    pub inbox_id: String,
+    pub slug: String,
+    pub bytes: Option<i64>,
+    pub status: HealthStatus,
+}
+
+/// GET /admin/storage: the disk and every mailbox the caller manages.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StorageOverview {
+    pub disks: Vec<DiskUsage>,
+    pub mailboxes: Vec<MailboxUsage>,
+    /// When the mailbox sizes were measured.
+    pub measured_at: Option<Millis>,
 }
 
 /// How big the audit log is and how fast it grows (GET /admin/audit/size).
@@ -1137,13 +1299,6 @@ pub struct AuditSize {
     pub yearly_bytes: i64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Diagnostics {
-    pub checks: Vec<HealthCheck>,
-    pub disk: Vec<DiskUsage>,
-    /// A run is in progress right now.
-    pub running: bool,
-}
 
 // ---------------------------------------------------------------------------
 // Mailbox statistics

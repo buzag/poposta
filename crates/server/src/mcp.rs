@@ -1,11 +1,10 @@
 //! MCP (Model Context Protocol) server: POST /mcp, Streamable HTTP transport
 //! answering with plain JSON (no SSE), stateless.
 //!
-//! - Bot keys ("Authorization: Bearer ppb_…") get the mailbox tools for the
-//!   bot's one mailbox.
-//! - Admin keys ("ppa_…") get the mailbox tools for the mailboxes their admin
-//!   belongs to, plus the admin tools in `mcp_admin` (domains, mailboxes,
-//!   people, bots, sign-in, audit log).
+//! Every key belongs to a bot ("Authorization: Bearer ppb_…"; older admin
+//! keys "ppa_…" too). It gets the mailbox tools for the mailboxes it has a
+//! role in, plus the admin tools in `mcp_admin` its admin permissions allow
+//! (domains, mailboxes, people, bots, sign-in, health, audit log).
 //!
 //! Every tool calls the same handlers as the web app, so a key can do
 //! exactly what its role allows and nothing more.
@@ -29,8 +28,8 @@ pub async fn get() -> Response {
 }
 
 pub async fn handle(State(s): State<AppState>, user: CurrentUser, Json(body): Json<Value>) -> Response {
-    if !user.is_bot && !user.admin_key {
-        return AppError::Forbidden("The MCP endpoint needs a key: send \"Authorization: Bearer ppb_…\" (bot) or \"ppa_…\" (admin)".into())
+    if !user.is_bot {
+        return AppError::Forbidden("The MCP endpoint needs a key: send \"Authorization: Bearer ppb_…\" (make one in Admin → Bots and API keys)".into())
             .into_response();
     }
     match body {
@@ -63,7 +62,7 @@ async fn one(s: &AppState, user: &CurrentUser, msg: Value) -> Option<Value> {
         "initialize" => {
             let asked = params["protocolVersion"].as_str().unwrap_or_default();
             let version = PROTOCOLS.iter().find(|v| **v == asked).copied().unwrap_or(PROTOCOLS[0]);
-            let instructions = if user.admin_key {
+            let instructions = if !user.scopes.is_empty() {
                 crate::mcp_admin::INSTRUCTIONS
             } else {
                 "PoPosta shared mailboxes. Start with list_mailboxes to see the mailboxes and your role in each \
@@ -83,18 +82,20 @@ async fn one(s: &AppState, user: &CurrentUser, msg: Value) -> Option<Value> {
                 Value::Array(a) => a,
                 _ => Vec::new(),
             };
-            if user.admin_key {
-                if let Value::Array(a) = crate::mcp_admin::tools() {
-                    list.extend(a);
-                }
+            if let Value::Array(a) = crate::mcp_admin::tools() {
+                list.extend(a.into_iter().filter(|t| crate::mcp_admin::allowed(user, t["name"].as_str().unwrap_or_default())));
             }
             Ok(json!({"tools": list}))
         }
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or_default().to_string();
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-            let result = if user.admin_key && crate::mcp_admin::is_admin_tool(&name) {
-                crate::mcp_admin::call(s, user, &name, &args).await
+            let result = if crate::mcp_admin::is_admin_tool(&name) {
+                if crate::mcp_admin::allowed(user, &name) {
+                    crate::mcp_admin::call(s, user, &name, &args).await
+                } else {
+                    Err(AppError::Forbidden(format!("This key has no permission for {name}")))
+                }
             } else {
                 call(s, user, &name, &args).await
             };

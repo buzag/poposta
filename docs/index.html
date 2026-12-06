@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PoPosta: shared inboxes for small teams, self-hosted</title>
-<meta name="description" content="PoPosta is a self-hosted mail platform where every mailbox is a shared group inbox, with roles, live presence, shared drafts, and bots that work through an API and MCP.">
+<meta name="description" content="PoPosta is a self-hosted mail platform where every mailbox is a shared group inbox, with roles, live presence, shared drafts, response-time statistics, server health, and bots that work through an API and MCP.">
 <link rel="canonical" href="https://poposta.com/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <meta property="og:title" content="PoPosta: shared inboxes for small teams">
@@ -139,7 +139,7 @@
     <div>
       <span class="eyebrow">Self-hosted · Open source (AGPL-3.0) · Rust</span>
       <h1>Shared inboxes for <em>small teams</em>, on your own server.</h1>
-      <p class="lead">Every mailbox in PoPosta is a group inbox: support@, hello@, billing@. Your team reads, replies and organizes together, sees who is working on what, and hands drafts to each other. Bots and AI assistants can join too, with their own key.</p>
+      <p class="lead">Every mailbox in PoPosta is a group inbox: support@, hello@, billing@. Your team reads, replies and organizes together, sees who is working on what, and hands drafts to each other, sees what is still waiting for a reply and how fast it answers. Bots and AI assistants work in it too, under their own name and key.</p>
       <div class="cta">
         <a class="btn primary" href="#start">Get started</a>
         <a class="btn" href="https://github.com/buzag/poposta">
@@ -153,6 +153,7 @@
       <div class="mock-body">
         <div class="mock-side">
           <span class="on">Inbox <b>3</b></span>
+          <span>Waiting for reply <b>2</b></span>
           <span>Starred</span>
           <span>Assigned to me</span>
           <span>Drafts <b>2</b></span>
@@ -207,7 +208,13 @@
       <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z"/></svg></div>
         <h3>Roles per mailbox</h3><p>Viewer, Drafter, User and Manager. Drafters write replies for others to review and send. One permission check behind every request.</p></div>
       <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01M3 13v2M21 13v2"/></svg></div>
-        <h3>Bots and AI</h3><p>Give a bot one mailbox, a role and a key. It works through the JSON API or MCP, so Claude or ChatGPT can read mail and draft replies.</p></div>
+        <h3>Bots and AI</h3><p>A bot has a name, a key, a role in every mailbox or in chosen ones, and optional admin permissions. It works through the JSON API or MCP, so Claude or Codex can read mail and draft replies.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
+        <h3>Waiting for reply</h3><p>Mail from people is told apart from newsletters, notifications and bounces, by rules, not an LLM. Conversations where a person still waits for an answer get their own folder and count.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></div>
+        <h3>Statistics</h3><p>Median response time in working hours, with each mailbox's working days, time zone and national holidays. Mail sent and received, people vs automatic. An activity panel shows the team's replies as they happen.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></div>
+        <h3>Server health</h3><p>Everyone sees whether mail works: mail server, disk, outgoing queue, spam blocklists and the domain's DNS, in plain words, with a coloured dot in the menu.</p></div>
       <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
         <h3>Your sign-in</h3><p>Standard OIDC with any provider: Zitadel, Keycloak, Dex, Authentik… Configured and tested from the admin screen.</p></div>
       <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></div>
@@ -227,7 +234,7 @@
         <tr><td>Drafter</td><td>Everything a Viewer can, plus write, edit and discard shared drafts. Can't send: a User reviews and sends.</td></tr>
         <tr><td>User</td><td>Everything a Drafter can, plus send, label, archive, star, trash, spam and assign.</td></tr>
         <tr><td>Manager</td><td>Everything a User can, plus manage the mailbox's people, bots and settings.</td></tr>
-        <tr><td>Bot</td><td>Viewer, Drafter or User in exactly one mailbox, through its API key. Never a Manager.</td></tr>
+        <tr><td>Bot</td><td>Viewer, Drafter or User in every mailbox or in chosen ones, through its API key; never a Manager. Admin permissions are chosen one by one.</td></tr>
         <tr><td>PoPosta admin</td><td>Creates mailboxes, domains and aliases, manages everyone, sees system settings and the audit log. Reads mail only where they are a member.</td></tr>
       </tbody>
     </table>
@@ -238,13 +245,14 @@
   <div class="wrap two">
     <div>
       <h2>Bots, the API and MCP</h2>
-      <p class="sub">A bot is a member of one mailbox that signs in with a key instead of a password. It sees and does exactly what its role allows.</p>
+      <p class="sub">A bot is an AI assistant's or a program's access under its own name. It signs in with a key instead of a password and sees and does exactly what its roles and permissions allow.</p>
       <ol class="steps">
-        <li>On the mailbox's admin page, open <b>Add bot</b> and pick a name, a role and a key expiry.</li>
+        <li>In <b>Admin → Bots and API keys</b>, open <b>New bot</b>: pick a name, a role in every mailbox or in chosen ones, any admin permissions, and a key expiry.</li>
         <li>Copy the key with its <b>setup command for Claude Code, Codex or Hermes</b> and a ready-made prompt, right away: like any secure API key, it is shown once.</li>
         <li>The key and its expiry can't be changed. Generate a new pair on the bot's page whenever you need to; the old key stops at once.</li>
+        <li>Each mailbox's admin page lists the bots that can reach it, with their roles.</li>
         <li>Programs call the JSON API at <code>/api/v1</code>. AI agents connect to <code>/mcp</code> (Streamable HTTP).</li>
-        <li>An <b>admin key</b> gives your own assistant the admin tools: domains and DNS records, mailboxes, people and bots. Bots can be created from there too.</li>
+        <li>Admin permissions (Mailboxes, Domains, People, Health, Audit, or full Admin) give an assistant the matching admin tools, so you can run PoPosta by asking.</li>
       </ol>
     </div>
     <div>
@@ -260,6 +268,7 @@
           <tr><td><code>create_draft</code></td><td>A reply for the team to review</td></tr>
           <tr><td><code>send_draft</code></td><td>Send (User role only)</td></tr>
           <tr><td><code>update_thread</code></td><td>Archive, label, star, assign…</td></tr>
+          <tr><td><code>server_health</code></td><td>Disk, mailbox sizes and health (Health permission)</td></tr>
         </tbody>
       </table>
     </div>
@@ -273,7 +282,7 @@
     <div class="arch">
       <div class="layer"><span class="tag">Clients</span><span class="box">Web app (Leptos, SSR + WASM)</span><span class="box">Programs: JSON API</span><span class="box">AI agents: MCP</span></div>
       <div class="layer"><span class="tag">PoPosta</span><span class="box hl">Axum server: /api/v1 · /api/v1/live WebSocket · /mcp · OIDC · sender · reconciler</span></div>
-      <div class="layer"><span class="tag">Data</span><span class="box">Postgres: users, roles, read state, drafts, audit</span><span class="box">Stalwart 1.2: mail over JMAP</span></div>
+      <div class="layer"><span class="tag">Data</span><span class="box">Postgres: users, bots, roles, read state, drafts, statistics, health checks, audit</span><span class="box">Stalwart 1.2: mail over JMAP</span></div>
     </div>
   </div>
 </section>
@@ -294,7 +303,7 @@ docker run -d --name poposta -p 3000:3000 -p 25:25 \
   -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
   -e POPOSTA_FIRST_ADMIN=you@example.com poposta
-docker logs poposta     # admin key + MCP setup commands</code></pre>
+docker logs poposta     # admin bot key + MCP setup commands</code></pre>
     </div>
   </div>
 </section>

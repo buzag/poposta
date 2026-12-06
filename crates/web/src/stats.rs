@@ -10,7 +10,7 @@ use leptos::task::spawn_local;
 use leptos_meta::Title;
 use leptos_router::components::A;
 use leptos_router::hooks::use_params_map;
-use poposta_api_types::{ActionResult, HealthNotice, HealthStatus, MailboxHealth, MailboxStats, SenderKindUpdate, WorkHours, WorkHoursUpdate};
+use poposta_api_types::{ActionResult, HealthNotice, HealthStatus, MailboxStats, SenderKindUpdate, WorkHours, WorkHoursUpdate};
 
 /// "45 min", "3 h 20 min", "2 days 4 h".
 pub fn duration(secs: i64) -> String {
@@ -65,7 +65,7 @@ pub fn HealthBanner() -> impl IntoView {
             on_cleanup(move || h.clear());
         }
     });
-    let is_admin = move || ctx.me.with(|m| m.as_ref().map(|m| m.is_admin).unwrap_or(false));
+    let params = use_params_map();
     view! {
         <Show when=move || !notices.with(|n| n.is_empty()) && !hidden.get()>
             {move || {
@@ -83,9 +83,12 @@ pub fn HealthBanner() -> impl IntoView {
                             <button class="icon-text" on:click=move |_| { crate::ui::copy_text(&details); ctx.toast("Details copied: send them to your administrator", None); }>
                                 <i inner_html=icon("copy")></i>"Copy details for the admin"
                             </button>
-                            <Show when=is_admin>
-                                <A href="/admin/diagnostics" attr:class="icon-text">"Diagnostics"</A>
-                            </Show>
+                            {move || {
+                                let s = params.read().get("inbox").unwrap_or_default();
+                                (!s.is_empty() && s != "all").then(|| view! {
+                                    <A href=format!("/i/{s}/health") attr:class="icon-text">"Server health"</A>
+                                })
+                            }}
                             <button class="icon" aria-label="Hide until the next page load" data-tip="Hide for now" on:click=move |_| hidden.set(true)>
                                 <i inner_html=icon("close")></i>
                             </button>
@@ -279,7 +282,6 @@ pub fn StatsPage() -> impl IntoView {
                         </section>
                         <WorkHoursCard slug=s.clone() on_saved=move || reload.update(|n| *n += 1)/>
                         <StatsHelp/>
-                        <MailboxHealthCard slug=s.clone()/>
                     }.into_any()
                 }}
             </div>
@@ -320,98 +322,6 @@ fn StatsHelp() -> impl IntoView {
             </div>
         </details>
     }
-}
-
-/// The server's health as it affects this mailbox, for everyone using it:
-/// a green dot when all is well, so users notice first when it is not.
-#[component]
-fn MailboxHealthCard(slug: String) -> impl IntoView {
-    let health = RwSignal::new(None::<MailboxHealth>);
-    let s2 = slug.clone();
-    let load = move || {
-        let s = s2.clone();
-        spawn_local(async move {
-            if let Ok(h) = api::get::<MailboxHealth>(&format!("/inboxes/{}/health", api::enc(&s))).await {
-                health.set(Some(h));
-            }
-        });
-    };
-    Effect::new({
-        let load = load.clone();
-        move |_| {
-            load();
-            if let Ok(h) = set_interval_with_handle(load.clone(), std::time::Duration::from_secs(5 * 60)) {
-                on_cleanup(move || h.clear());
-            }
-        }
-    });
-    let ctx = ctx();
-    let is_admin = move || ctx.me.with(|m| m.as_ref().map(|m| m.is_admin).unwrap_or(false));
-    view! {
-        <section class="card mailbox-health">
-            {move || health.get().map(|h| {
-                let (text, class) = match h.status {
-                    HealthStatus::Fail => ("Mail is not working properly: please tell your administrator", "fail"),
-                    HealthStatus::Warn => ("Something needs attention: please tell your administrator", "warn"),
-                    _ => ("The mail server is healthy", "ok"),
-                };
-                view! {
-                    <div class="card-head">
-                        <h2><span class=format!("status-dot {class}")></span>"Server health"</h2>
-                        <Show when=is_admin><A href="/admin/diagnostics" attr:class="link small">"Diagnostics"</A></Show>
-                    </div>
-                    <p class=format!("health-summary {class}")>{text}</p>
-                    {if h.items.is_empty() {
-                        view! { <p class="muted">"The first checks run a few minutes after the server starts."</p> }.into_any()
-                    } else {
-                        view! {
-                            <ul class="health-items">{h.items.into_iter().map(|i| view! {
-                                <li>
-                                    <span class=format!("status-dot {}", match i.status { HealthStatus::Fail => "fail", HealthStatus::Warn => "warn", _ => "ok" })></span>
-                                    <span class="health-title">{i.title}</span>
-                                    <span class="health-detail">{i.detail}</span>
-                                </li>
-                            }).collect_view()}</ul>
-                        }.into_any()
-                    }}
-                    {h.checked_at.map(|t| view! { <p class="muted small">{format!("Checked {} · the server checks itself every 15 minutes, DNS and blocklists every hour", util::full_time(t))}</p> })}
-                }
-            })}
-        </section>
-    }
-}
-
-/// A small coloured dot for the mailbox's server health (green, amber, red),
-/// refreshed every 5 minutes. Shown next to Statistics in the menu.
-#[component]
-pub fn HealthDot(slug: Memo<String>) -> impl IntoView {
-    let status = RwSignal::new(None::<HealthStatus>);
-    let tick = RwSignal::new(0u64);
-    Effect::new(move |_| {
-        if let Ok(h) = set_interval_with_handle(move || tick.update(|n| *n += 1), std::time::Duration::from_secs(5 * 60)) {
-            on_cleanup(move || h.clear());
-        }
-    });
-    Effect::new(move |_| {
-        let (s, _) = (slug.get(), tick.get());
-        if s == "all" {
-            status.set(None);
-            return;
-        }
-        spawn_local(async move {
-            if let Ok(h) = api::get::<MailboxHealth>(&format!("/inboxes/{}/health", api::enc(&s))).await {
-                status.set(if h.items.is_empty() { None } else { Some(h.status) });
-            }
-        });
-    });
-    move || status.get().map(|st| {
-        let (class, label) = match st {
-            HealthStatus::Fail => ("status-dot fail", "Server health: problem"),
-            HealthStatus::Warn => ("status-dot warn", "Server health: needs attention"),
-            _ => ("status-dot ok", "Server health: OK"),
-        };
-        view! { <span class=class role="img" aria-label=label data-tip=label></span> }
-    })
 }
 
 /// Mail received per day: from people (accent) and automatic (gray), stacked.

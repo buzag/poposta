@@ -20,6 +20,10 @@ use uuid::Uuid;
 #[derive(Deserialize)]
 pub struct ActivityQuery {
     limit: Option<i64>,
+    /// Only the team's replies to mail from people (no incoming mail, no
+    /// automatic mail, no other actions).
+    #[serde(default)]
+    replies: bool,
 }
 
 /// What an audit action says in the feed.
@@ -107,16 +111,28 @@ type AuditRow = (
 pub async fn feed(State(s): State<AppState>, user: CurrentUser, Path(inbox): Path<String>, Query(q): Query<ActivityQuery>) -> ApiResult<Json<Vec<ActivityItem>>> {
     let (inbox, _) = access::require(&s.db, &user, &inbox, Role::Viewer).await?;
     let limit = q.limit.unwrap_or(40).clamp(1, 200);
-    let received: Vec<(DateTime<Utc>, Option<String>, String, String, String, String)> = sqlx::query_as(
-        "SELECT received_at, from_name, from_email, subject, preview, thread_id FROM mail_index
-         WHERE inbox_id = $1 AND NOT is_sent AND NOT is_draft AND NOT in_spam
-         ORDER BY received_at DESC LIMIT $2",
-    )
-    .bind(inbox.id)
-    .bind(limit)
-    .fetch_all(&s.db)
-    .await?;
-    let audits: Vec<AuditRow> = sqlx::query_as(
+    let received: Vec<(DateTime<Utc>, Option<String>, String, String, String, String)> = if q.replies {
+        Vec::new()
+    } else {
+        sqlx::query_as(
+            "SELECT received_at, from_name, from_email, subject, preview, thread_id FROM mail_index
+             WHERE inbox_id = $1 AND NOT is_sent AND NOT is_draft AND NOT in_spam
+             ORDER BY received_at DESC LIMIT $2",
+        )
+        .bind(inbox.id)
+        .bind(limit)
+        .fetch_all(&s.db)
+        .await?
+    };
+    // Replies: sent messages in conversations where a person wrote before.
+    let only_replies = if q.replies {
+        " AND a.action = 'message.sent' AND EXISTS (SELECT 1 FROM mail_index h
+            WHERE h.inbox_id = a.inbox_id AND h.thread_id = a.thread_id AND NOT h.is_sent AND NOT h.is_draft
+              AND h.kind = 'human' AND h.received_at < a.at)"
+    } else {
+        ""
+    };
+    let audits: Vec<AuditRow> = sqlx::query_as(&format!(
         "SELECT a.at, a.action, a.thread_id, a.reason, u.id, u.name, u.email, u.kind,
                 m.subject, m.to_json, m.preview,
                 (SELECT max(r.received_at) FROM mail_index r
@@ -127,9 +143,9 @@ pub async fn feed(State(s): State<AppState>, user: CurrentUser, Path(inbox): Pat
          LEFT JOIN users u ON u.id = a.principal_id
          LEFT JOIN mail_index m ON m.inbox_id = a.inbox_id AND m.email_id = a.email_id
          WHERE a.inbox_id = $1 AND a.action NOT LIKE 'auth.%' AND a.action NOT LIKE 'sessions.%'
-           AND a.action NOT IN ('thread.read', 'thread.unread', 'user.session_ended')
+           AND a.action NOT IN ('thread.read', 'thread.unread', 'user.session_ended'){only_replies}
          ORDER BY a.at DESC LIMIT $2",
-    )
+    ))
     .bind(inbox.id)
     .bind(limit)
     .fetch_all(&s.db)

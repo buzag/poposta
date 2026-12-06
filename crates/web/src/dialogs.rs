@@ -165,16 +165,58 @@ fn EditLabel(inbox: String, label: String) -> impl IntoView {
 
 /// The placeholders a signature can use.
 #[component]
-pub fn PlaceholderHelp() -> impl IntoView {
+pub fn PlaceholderHelp(target: NodeRef<leptos::html::Textarea>, value: RwSignal<String>) -> impl IntoView {
     view! {
         <div class="placeholders">
-            <small>"Placeholders, filled in when a message is written (hover for details):"</small>
+            <small>"Placeholders, filled in when a message is written. Click one to insert it at the cursor (hover for details):"</small>
             <div class="chips">
                 {signature::PLACEHOLDERS.iter().map(|(p, d)| view! {
-                    <span class="chip" data-tip=*d><code>{*p}</code></span>
+                    <button type="button" class="chip" data-tip=*d
+                        on:mousedown=|ev| ev.prevent_default()
+                        on:click=move |_| insert_at_cursor(target, value, p)><code>{*p}</code></button>
                 }).collect_view()}
             </div>
         </div>
+    }
+}
+
+/// Byte offset of the `units`-th UTF-16 code unit (what the browser counts in).
+fn utf16_to_byte(s: &str, units: u32) -> usize {
+    let mut n = 0u32;
+    for (i, c) in s.char_indices() {
+        if n >= units {
+            return i;
+        }
+        n += c.len_utf16() as u32;
+    }
+    s.len()
+}
+
+/// Puts `text` where the textarea's cursor is (replacing a selection), or at
+/// the end, and leaves the cursor right after it.
+fn insert_at_cursor(target: NodeRef<leptos::html::Textarea>, value: RwSignal<String>, text: &str) {
+    #[cfg(feature = "hydrate")]
+    {
+        let current = value.get_untracked();
+        let Some(el) = target.get_untracked() else {
+            value.set(current + text);
+            return;
+        };
+        let len = current.encode_utf16().count() as u32;
+        let start = el.selection_start().ok().flatten().unwrap_or(len).min(len);
+        let end = el.selection_end().ok().flatten().unwrap_or(start).clamp(start, len);
+        let (a, b) = (utf16_to_byte(&current, start), utf16_to_byte(&current, end));
+        let next = format!("{}{}{}", &current[..a], text, &current[b..]);
+        el.set_value(&next);
+        value.set(next);
+        let caret = start + text.encode_utf16().count() as u32;
+        let _ = el.focus();
+        let _ = el.set_selection_range(caret, caret);
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = (target, utf16_to_byte as fn(&str, u32) -> usize);
+        value.update(|v| v.push_str(text));
     }
 }
 
@@ -190,6 +232,7 @@ pub fn preview(template: &str, inbox: &InboxInfo, me: &Me) -> String {
 fn SignatureDialog(inbox: String) -> impl IntoView {
     let ctx = ctx();
     let body = RwSignal::new(String::new());
+    let sig_area = NodeRef::<leptos::html::Textarea>::new();
     let loaded = RwSignal::new(false);
     let inbox_ref = StoredValue::new(inbox);
     Effect::new(move |_| {
@@ -220,9 +263,9 @@ fn SignatureDialog(inbox: String) -> impl IntoView {
     view! {
         <form class="sig-form" on:submit=save>
             <p class="hint">{move || format!("Used instead of the {} signature when you start a new message there. You can still edit it in each message.", mailbox_name())}</p>
-            <textarea prop:value=move || body.get() on:input=move |ev| body.set(event_target_value(&ev)) prop:disabled=move || !loaded.get()
+            <textarea node_ref=sig_area prop:value=move || body.get() on:input=move |ev| body.set(event_target_value(&ev)) prop:disabled=move || !loaded.get()
                 placeholder="Best regards,\n{{name}}"></textarea>
-            <PlaceholderHelp/>
+            <PlaceholderHelp target=sig_area value=body/>
             <div class="sig-preview-box">
                 <small>"Preview"</small>
                 <pre>{move || match (ctx.me.get(), ctx.inbox(&inbox_ref.get_value())) {

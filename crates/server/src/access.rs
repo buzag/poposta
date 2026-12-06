@@ -58,12 +58,16 @@ pub async fn all_inboxes(db: &PgPool) -> ApiResult<Vec<InboxRow>> {
 }
 
 pub async fn role_in(db: &PgPool, user: Uuid, inbox: Uuid) -> ApiResult<Option<Role>> {
-    let r: Option<(String,)> = sqlx::query_as("SELECT role FROM memberships WHERE principal_id = $1 AND inbox_id = $2")
-        .bind(user)
-        .bind(inbox)
-        .fetch_optional(db)
-        .await?;
-    Ok(r.and_then(|(r,)| Role::parse(&r)))
+    // A membership; for bots, else their role in every mailbox.
+    let (r,): (Option<String>,) = sqlx::query_as(
+        "SELECT COALESCE((SELECT role FROM memberships WHERE principal_id = $1 AND inbox_id = $2),
+                         (SELECT all_mailboxes_role FROM bots WHERE id = $1))",
+    )
+    .bind(user)
+    .bind(inbox)
+    .fetch_one(db)
+    .await?;
+    Ok(r.and_then(|r| Role::parse(&r)))
 }
 
 /// Resolves the inbox and checks the user's role is at least `min`.
@@ -84,12 +88,14 @@ pub async fn my_inboxes(db: &PgPool, user: Uuid) -> ApiResult<Vec<(InboxRow, Rol
         .bind(user)
         .fetch_all(db)
         .await?;
+    // Bots can have a role in every mailbox; their memberships win.
+    let everywhere: Option<(Option<String>,)> = sqlx::query_as("SELECT all_mailboxes_role FROM bots WHERE id = $1").bind(user).fetch_optional(db).await?;
+    let everywhere = everywhere.and_then(|(r,)| r).and_then(|r| Role::parse(&r));
     let mut out = Vec::new();
     for inbox in all_inboxes(db).await? {
-        if let Some((_, r)) = rows.iter().find(|(id, _)| *id == inbox.id) {
-            if let Some(role) = Role::parse(r) {
-                out.push((inbox, role));
-            }
+        let role = rows.iter().find(|(id, _)| *id == inbox.id).and_then(|(_, r)| Role::parse(r)).or(everywhere);
+        if let Some(role) = role {
+            out.push((inbox, role));
         }
     }
     Ok(out)

@@ -11,8 +11,8 @@ mod avatar;
 mod api;
 mod compose;
 mod contacts;
-mod diagnostics;
 mod dialogs;
+mod health;
 mod live;
 mod mailbox;
 mod shell;
@@ -106,12 +106,12 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("mailboxes/:slug") view=admin::ManageMailbox/>
                     <Route path=path!("mailboxes") view=admin::Mailboxes/>
                     <Route path=path!("bots/:id") view=admin::BotDetail/>
+                    <Route path=path!("bots") view=admin::BotsPage/>
                     <Route path=path!("users/:id") view=admin::UserDetail/>
                     <Route path=path!("users") view=admin::Users/>
                     <Route path=path!("invites/:email") view=admin::InviteDetail/>
                     <Route path=path!("domains") view=admin::Mailboxes/>
                     <Route path=path!("system") view=admin::System/>
-                    <Route path=path!("diagnostics") view=diagnostics::DiagnosticsPage/>
                     <Route path=path!("audit") view=admin::AuditLog/>
                     <Route path=path!("") view=admin::Mailboxes/>
                 </ParentRoute>
@@ -119,6 +119,7 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("t/:thread") view=thread::ThreadPage/>
                     <Route path=path!("contacts") view=contacts::AddressBook/>
                     <Route path=path!("stats") view=stats::StatsPage/>
+                    <Route path=path!("health") view=health::HealthPage/>
                     <Route path=path!("label/:label") view=mailbox::MailboxPage/>
                     <Route path=path!("search") view=mailbox::MailboxPage/>
                     <Route path=path!(":folder") view=mailbox::MailboxPage/>

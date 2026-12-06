@@ -3,8 +3,9 @@
 **Shared inboxes for small teams, self-hosted.** Every mailbox in PoPosta is a
 group inbox: support@, hello@, billing@. Nobody has a personal mailbox. The
 team reads, replies and organizes together, sees who is looking at what, and
-hands drafts to each other. Bots and AI assistants can join a mailbox with
-their own key.
+hands drafts to each other. It shows what is waiting for a reply, how fast
+the team answers, and whether the mail server is healthy. Bots and AI
+assistants work in it too, under their own name and key.
 
 Start it with one `docker run`, then set up everything (domains, mailboxes,
 people, bots) by talking to your AI assistant over MCP.
@@ -31,12 +32,22 @@ their own read state, role and history on top of it:
 - **Team awareness:** live presence ("Judit is replying"), shared drafts with
   one editor at a time and **Take over**, warnings when someone else just
   replied.
+- **Nothing falls through:** a Waiting for reply folder for conversations
+  where a person is still waiting for an answer, and an activity panel that
+  shows the team's replies (or everything that happened).
+- **Statistics:** median response time in working hours (with each
+  mailbox's own working days, time zone and national holidays), mail sent
+  and received, people vs automatic mail.
+- **Server health for everyone:** each mailbox has a Server health page in
+  plain words (mail server, disk, outgoing queue, spam blocklists, the
+  domain's DNS), with a coloured dot in the menu.
 - **Clear permissions:** Viewer, Drafter, User and Manager per mailbox.
-- **Bots:** an API key per bot, scoped to one mailbox, plus an MCP server so
-  Claude, Codex, Hermes or other assistants can read and draft replies.
-- **Run it from your assistant:** an admin key gives an AI assistant the admin
-  tools: add domains and get their DNS records, create mailboxes, invite
-  people, hand out bot keys.
+- **Bots:** each bot has a name, a key, a role in every mailbox or in chosen
+  ones, and optional admin permissions. Claude, Codex, Hermes or other
+  assistants connect over MCP to read mail and draft replies.
+- **Run it from your assistant:** a bot with admin permissions gives an AI
+  assistant the admin tools: add domains and get their DNS records, create
+  mailboxes, invite people, create bots, check server health.
 
 ## Features
 
@@ -48,15 +59,19 @@ their own read state, role and history on top of it:
 | Read state | Per person: read rows, "mark all read" watermark, unread exceptions. |
 | Gmail behaviour | Labels, shared Inbox / Archive / Trash / Spam, archive for everyone, replies bring a thread back to the Inbox, Starred, Assigned to me, All mail. |
 | Plus addresses | `inbox+label@` applies a label (or creates it, capped at 200, when a Manager allows it). |
-| Compose | Rich text with attachments, reply-all by default, From limited to the mailbox's addresses, per-mailbox and personal signatures with `{{name}}` / `{{email}}` / `{{inbox}}`, Send and Send & archive, 6-second server-side undo. |
+| Compose | Rich text with attachments, reply-all by default, From limited to the mailbox's addresses, per-mailbox and personal signatures with `{{name}}` / `{{email}}` / `{{inbox}}` (new mailboxes start with a default one; click a tag to insert it), Send and Send & archive, 6-second server-side undo. |
+| Waiting for reply | Received mail is classified by rules (no LLM): from a person, automatic (Auto-Submitted, List-Id, bulk headers, noreply senders) or a bounce. Conversations in the Inbox whose last message from a person has no answer are Waiting for reply, with a team-wide count. A short "thank you" closes a conversation. Corrections per sender or @domain are remembered. |
+| Statistics | Per mailbox, last 7 or 30 days: waiting now, median response time in working hours and wall clock (team, you, and per person for PoPosta admins), mail sent, mail received per day (people vs automatic), top automatic senders. Working days, hours, time zone, national public holidays and extra days off are set per mailbox. |
+| Activity | A side panel per mailbox: by default the team's replies to people with their response time, or everything (incoming mail, sends, archiving, labels, settings). |
+| Server health | Checked on the server: Stalwart, disk with a "full in N days" forecast, outgoing queue (every 15 minutes); MX, SPF, DKIM, DMARC, TLS-RPT, MTA-STS, reverse DNS and 8 spam blocklists, each verified with its test entry (hourly). Everyone in a mailbox sees its Server health page; problems that stop mail show as a banner with "Copy details for the admin". |
 | Live | One WebSocket per tab; Postgres LISTEN/NOTIFY fan-out across replicas; presence (viewing / replying / typing); a "N new conversations" pill. |
 | Shared drafts | Live read-only preview for the team, one editor at a time with **Take over**, mirrored to Stalwart's Drafts folder. |
 | Search | Gmail operators (`from:`, `to:`, `subject:`, `has:attachment`, `in:`, `label:`, `is:unread`, `is:starred`, `before:`, `after:`) translated to JMAP queries. |
-| Bots and API | Bots belong to one mailbox and use one key (`Authorization: Bearer ppb_…`). The key and its expiry are made together and shown once, with copy-paste setup for Claude Code, Codex and Hermes and a prompt for the assistant. JSON API at `/api/v1`, MCP server at `/mcp`, docs at `/api/docs`. |
-| Admin over MCP | Admin keys (`ppa_…`) act as a PoPosta admin: 24 admin tools for domains and DNS records, mailboxes, aliases, members, bots, sign-in provider and audit log. The first key is printed on first start. |
-| Safety | HTML cleaned with ammonia and shown in a sandboxed iframe with a no-script CSP; remote images blocked until asked, then fetched through a signed proxy. Bot and admin keys stored as hashes. Append-only audit log, including every sign-in and sign-out. |
-| Admin | Mailboxes grouped by domain, aliases, icons, invites and roles, bots, sign-in settings, sessions, audit log. Deleting a mailbox can keep its mail on the mail server. A reconciler repairs Stalwart drift every 5 minutes. |
-| Look | Light and dark themes, works on phones. |
+| Bots and API | A bot has a name and one key (`Authorization: Bearer ppb_…`), a role in every mailbox (new ones included) and/or in chosen mailboxes, and optional admin permissions: Admin (everything), Mailboxes, Domains, People, Health, Audit. The key and its expiry are made together and shown once, with copy-paste setup for Claude Code, Codex and Hermes and a prompt for the assistant. PoPosta admins manage bots under Admin → Bots and API keys; each mailbox's admin page lists the bots that can reach it. JSON API at `/api/v1`, MCP server at `/mcp`, docs at `/api/docs`. |
+| Admin over MCP | A bot with admin permissions gets the admin tools that match them: domains and DNS records, mailboxes, aliases, members, bots, sign-in provider, server health and audit log. The first one, with full admin rights, is printed on first start. |
+| Safety | HTML cleaned with ammonia and shown in a sandboxed iframe with a no-script CSP; remote images blocked until asked, then fetched through a signed proxy. Bot keys stored as hashes. Append-only audit log, including every sign-in and sign-out, with its size on disk and growth per year. |
+| Admin | Mailboxes grouped by domain with storage use, size and a health dot per mailbox; aliases, icons, invites and roles, bots and API keys, sign-in settings, sessions, audit log. Admin pages use the full address (`/admin/mailboxes/info@example.com`), so info@ can exist on several domains. Deleting a mailbox can keep its mail on the mail server. A reconciler repairs Stalwart drift every 5 minutes. |
+| Look | Light and dark themes, side menu or top tabs (Address book, Statistics and Server health in both), works on phones. |
 
 ## Quick start: one container, set up from your assistant
 
@@ -72,17 +87,18 @@ docker run -d --name poposta --restart unless-stopped -p 3000:3000 -p 25:25 -v p
 docker logs poposta
 ```
 
-On first start the log shows an **admin key** (`ppa_…`, shown only once) with
-ready-to-paste commands for your AI assistant:
+On first start the log shows an **admin key** (`ppb_…`, shown only once): a
+bot with full admin rights, with ready-to-paste commands for your AI
+assistant:
 
 ```bash
-claude mcp add --transport http poposta-admin https://mail.example.com/mcp --header "Authorization: Bearer ppa_…"
+claude mcp add --transport http poposta-admin https://mail.example.com/mcp --header "Authorization: Bearer ppb_…"
 ```
 
 Then ask your assistant, for example: *"Set up PoPosta for example.com: add
 the domain and tell me which DNS records to publish, create support@ and
-info@, add anna@example.com as a User to support@, and create a Drafter bot
-for support@ that I can give to Anna's Claude."* It works through the admin
+info@, add anna@example.com as a User to support@, and create a bot called
+'Claude for Anna' that is a Drafter in support@."* It works through the admin
 tools below; `create_bot` returns the bot's key with setup commands for
 Claude Code, Codex and Hermes, ready to hand over.
 
@@ -96,18 +112,23 @@ Lost the key? `docker exec poposta poposta-server admin-key` prints a new one.
 | Drafter | Everything a Viewer can, plus write, edit and discard shared drafts. Can't send: a User reviews and sends. |
 | User | Everything a Drafter can, plus send, label, archive, star, trash, spam and assign. |
 | Manager | Everything a User can, plus manage the mailbox's people, bots and settings. |
-| Bot | Viewer, Drafter or User in exactly one mailbox, through its API key. Never a Manager. |
+| Bot | Viewer, Drafter or User in every mailbox or in chosen ones, through its API key; never a Manager. Admin permissions are separate and chosen one by one. |
 | PoPosta admin | Creates mailboxes, domains and aliases, manages everyone, sees system settings and the audit log. Reads mail only where they are a member. |
 
 ## MCP: bots and admins
 
-The MCP server is at `/mcp` (Streamable HTTP, stateless, JSON responses). Two
-kinds of key work there:
+The MCP server is at `/mcp` (Streamable HTTP, stateless, JSON responses).
+Every key is a bot's key (`ppb_…`; keys from older versions starting with
+`ppa_` keep working). What a bot gets:
 
-| Key | Gets | Made by |
-| --- | --- | --- |
-| Bot key `ppb_…` | The mailbox tools, in the bot's one mailbox, limited by its role (Viewer, Drafter or User) | `create_bot` / `new_bot_key`, or a mailbox's admin page (**Add bot**) |
-| Admin key `ppa_…` | The mailbox tools in the mailboxes its admin belongs to, plus the admin tools | First start (printed in the log), `manage_admin_key`, or `poposta-server admin-key` |
+| Bot has | Gets |
+| --- | --- |
+| A role in mailboxes (Viewer, Drafter or User) | The mailbox tools there, limited by the role. A role in chosen mailboxes wins over the role in every mailbox. |
+| Admin permissions | The admin tools for those permissions: Admin (all of them, bots and keys too), Mailboxes, Domains, People, Health, Audit. |
+
+Bots are made with `create_bot` / `new_bot_key`, in Admin → Bots and API
+keys, or with `poposta-server admin-key` (full admin rights). The first one is
+printed in the log on first start.
 
 **Mailbox tools:** `list_mailboxes`, `list_threads`, `search_threads`,
 `find_contacts`, `get_thread`, `create_draft`, `update_draft`, `delete_draft`, `send_draft`,
@@ -118,17 +139,19 @@ kinds of key work there:
 `create_mailbox`, `update_mailbox`, `delete_mailbox` (asks for the address
 again; can keep the mail on the server), `add_alias`, `remove_alias`,
 `add_members`, `set_member_role`, `list_users`, `set_admin`, `create_bot`,
-`list_bots`, `new_bot_key`, `delete_bot`, `sign_in_settings`,
+`list_bots`, `update_bot`, `new_bot_key`, `delete_bot`, `sign_in_settings`,
 `set_sign_in_provider`, `browser_sign_in_link`, `audit_log`,
-`list_admin_keys`, `manage_admin_key`.
+`server_health` (disk and every mailbox's size and health, or one mailbox's
+checks).
 
 Every call goes through the same permission checks and audit log as the web
-app. An admin key stops working when its owner loses admin rights.
+app. Only bots with the Admin permission can create or change bots.
 
 ### Giving a bot to someone
 
-`create_bot` (or **Add bot** on the mailbox's admin page) returns the key once,
-with the setup for each client. For a bot on `support@` (`poposta-support`):
+`create_bot` (or **New bot** in Admin → Bots and API keys) returns the key
+once, with the setup for each client. For a bot on `support@`
+(`poposta-support`):
 
 ```bash
 claude mcp add --transport http poposta-support https://mail.example.com/mcp --header "Authorization: Bearer ppb_…"
@@ -152,8 +175,9 @@ mcp_servers:
       Authorization: "Bearer ppb_…"
 ```
 
-It also returns a prompt for the assistant that explains the bot's role and
-rules (a Drafter puts every reply in a shared draft for the team to send).
+It also returns a prompt for the assistant that explains the bot's mailboxes,
+roles and rules (a Drafter puts every reply in a shared draft for the team to
+send).
 A new key replaces the old one at once.
 
 ### Sign-in for people
@@ -178,6 +202,8 @@ deploy/dev/      Docker Compose for Postgres, Stalwart, Dex, Mailpit; builder im
 deploy/docker/   entrypoint of the all-in-one image (Dockerfile at the top level)
 deploy/firewall/ nftables example for a public server: only SMTP is public
 docs/          the project page (GitHub Pages)
+tools/mail-health/ weekly report run from a laptop: the server's checks plus DMARC reports, Stalwart version, SMTP certificate, Postgres, errors, backup age
+tools/site-report/ analytics snapshot of the project page
 ```
 
 ## Install with Docker
