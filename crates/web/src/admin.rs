@@ -1714,7 +1714,7 @@ fn SignInSettings() -> impl IntoView {
                             {row("Scopes", i.scopes.clone())}
                             {row("Managed in", match i.source.as_str() {
                                 "database" => "This page".to_string(),
-                                "setup" => "Not set up yet: click Change, enter your provider, then sign in with your own account. The first person who signs in becomes the PoPosta admin.".to_string(),
+                                "setup" => "Not set up yet: enter your provider above, press Save and test sign-in, and sign in with your own account. The first person who signs in becomes the PoPosta admin.".to_string(),
                                 _ => "poposta.env on the server".to_string(),
                             })}
                             <tr><th>"Last test"</th><td>{last}</td></tr>

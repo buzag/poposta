@@ -1,6 +1,5 @@
-# Compile and test every push to dev and every pull request into it (Renovate
-# opens its PRs against dev). Builds no images: that is release.yml, on main
-# and tags only. See RELEASING.md.
+# Compile and test every push to dev and every pull request into it. Builds no
+# images: that is release.yml, on main and tags only. See RELEASING.md.
 name: Check
 
 on:

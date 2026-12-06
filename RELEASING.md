@@ -12,10 +12,6 @@ a minor version may break things; the release notes say how to upgrade.
 - **`main`** only moves when a version is published: merge `dev`, set the
   version, tag. Every push to `main` builds `edge`, so don't push work in
   progress there.
-- **Renovate** (`renovate.json`) opens its update PRs against `dev`, weekly
-  and grouped; Stalwart updates wait for approval on the Dependency
-  Dashboard issue. Merging them changes nothing for users until the next
-  release.
 
 ## What gets built
 

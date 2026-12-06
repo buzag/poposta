@@ -45,8 +45,10 @@ pub struct Mail {
 /// The email for `to`, invited by `by` to `mailboxes`.
 pub fn compose(public_url: &str, issuer: &str, by: &CurrentUser, to: &str, mailboxes: &[(InboxRow, Role)]) -> Mail {
     let inviter = if by.name.trim().is_empty() { by.email.clone() } else { by.name.clone() };
-    let inviter_full = if by.is_bot || by.email.is_empty() || inviter == by.email { inviter.clone() } else { format!("{inviter} ({})", by.email) };
-    let ask = if by.is_bot { "your PoPosta admin".to_string() } else { inviter_full.clone() };
+    // Bots and the setup admin (no real address) can't be asked for help.
+    let reachable = !by.is_bot && by.email.contains('@');
+    let inviter_full = if !reachable || inviter == by.email { inviter.clone() } else { format!("{inviter} ({})", by.email) };
+    let ask = if reachable { inviter_full.clone() } else { "your PoPosta admin".to_string() };
     let (subject, access) = match mailboxes {
         [(i, r)] => (
             format!("{inviter} invited you to {} on PoPosta", i.address),
@@ -183,5 +185,16 @@ mod tests {
         assert!(m.text.contains("  - billing@example.com (Billing), as Manager"));
         assert!(m.text.contains("with your organization's sign-in service,\n"));
         assert!(m.text.contains("ask your PoPosta admin to set it up"));
+    }
+
+    #[test]
+    fn from_the_setup_admin() {
+        let mut setup = person();
+        setup.name = "Setup admin".into();
+        setup.email = "setup".into();
+        let m = compose("https://mail.example.com", "https://auth.example.com", &setup, "bob@example.com", &[(inbox("support@example.com", "Support"), Role::User)]);
+        assert!(m.text.contains("Setup admin gave you access"));
+        assert!(m.text.contains("ask your PoPosta admin to set it up"));
+        assert!(!m.text.contains("(setup)"));
     }
 }
