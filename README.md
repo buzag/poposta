@@ -390,8 +390,8 @@ outbound route `mailpit` for test domains (everything else goes out over MX).
 
 ## Not yet
 
-A published image (it is built locally for now), HTTPS inside the container,
-mobile apps, push notifications, webhooks, sharing one socket between tabs.
+Native mobile apps (the web app installs on phones), webhooks, sharing one
+socket between tabs.
 
 ## License
 
