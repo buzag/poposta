@@ -1,6 +1,5 @@
 # PoPosta all-in-one image: the PoPosta server with a bundled Postgres and
-# Stalwart, set up automatically on first start. See "Install with Docker"
-# in README.md.
+# Stalwart, set up automatically on first start. See INSTALL.md.
 #
 #   docker build -t poposta .
 #   docker run -d --name poposta -p 443:443 -p 25:25 -v poposta:/data \

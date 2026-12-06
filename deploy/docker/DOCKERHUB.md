@@ -101,7 +101,7 @@ shows how to restore.
 | `DATABASE_URL` | bundled Postgres | Use your own Postgres. |
 | `STALWART_URL` | bundled Stalwart | Use your own Stalwart 1.2 (plus its admin and service credentials). |
 
-More in the [README](https://github.com/buzag/poposta#install-with-docker).
+Step by step, with DNS, sign-in and upgrades: the [install guide](https://github.com/buzag/poposta/blob/main/INSTALL.md).
 
 ## On a public server
 

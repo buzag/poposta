@@ -3,26 +3,34 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PoPosta: shared inboxes for small teams, self-hosted</title>
-<meta name="description" content="PoPosta is a self-hosted mail platform where every mailbox is a shared group inbox, with roles, live presence, shared drafts, response-time statistics, server health, and bots that work through an API and MCP.">
+<title>PoPosta: the shared inbox that is its own mail server</title>
+<meta name="description" content="PoPosta is a self-hosted shared inbox with its own mail server, in one Docker container. Group inboxes for support@ and hello@, live presence, shared drafts, AI assistants that draft over MCP while people send, response times in working hours. Free for teams.">
 <link rel="canonical" href="https://poposta.com/">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<meta property="og:title" content="PoPosta: shared inboxes for small teams">
-<meta property="og:description" content="Self-hosted group inboxes with roles, live presence, shared drafts, and AI bots over MCP.">
+<meta name="theme-color" content="#5746a3">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://poposta.com/">
+<meta property="og:title" content="PoPosta: the shared inbox that is its own mail server">
+<meta property="og:description" content="support@ and hello@ for your whole team, on your own server, in one Docker container. AI drafts, people send. No per-seat fees.">
+<meta name="twitter:card" content="summary">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"PoPosta","applicationCategory":"BusinessApplication","operatingSystem":"Linux (Docker)","description":"Self-hosted shared inbox with its own mail server, live presence, shared drafts and AI assistants over MCP.","url":"https://poposta.com/","softwareVersion":"0.1.0","license":"https://github.com/buzag/poposta/blob/main/LICENSE","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+</script>
 <style>
   :root {
-    --bg: #fbfbfd; --surface: #ffffff; --sunken: #f0f0f3; --line: #e7e7ec;
-    --ink: #24242a; --ink-2: #555560; --muted: #74747f;
-    --accent: #5746a3; --accent-ink: #402d79; --accent-soft: #eeebf9; --accent-line: #e4dff2;
-    --lilac: #d3c7f7; --green: #1f8a5b; --amber: #b7791f; --code: #f3f2f7;
-    --shadow: rgba(40, 30, 80, .10);
+    --bg: #fbfbfd; --surface: #ffffff; --sunken: #f3f2f7; --line: #e7e7ec;
+    --ink: #1f1e26; --ink-2: #51505c; --muted: #74747f;
+    --accent: #5746a3; --accent-2: #7b5cf0; --accent-ink: #402d79; --accent-soft: #eeebf9; --accent-line: #e0daf3;
+    --lilac: #d3c7f7; --green: #1f8a5b; --amber: #b7791f; --red: #c2410c; --code: #f3f2f7;
+    --shadow: rgba(40, 30, 80, .12); --glow: rgba(123, 92, 240, .22);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #16151c; --surface: #1d1c25; --sunken: #23222c; --line: #2e2d38;
-      --ink: #ecebf2; --ink-2: #c3c2cf; --muted: #9897a6;
-      --accent: #a594f0; --accent-ink: #cfc5ff; --accent-soft: #2b2840; --accent-line: #3a3555;
-      --code: #23222c; --shadow: rgba(0, 0, 0, .35);
+      --bg: #14131a; --surface: #1c1b24; --sunken: #23222c; --line: #2e2d38;
+      --ink: #efeef5; --ink-2: #c3c2cf; --muted: #9897a6;
+      --accent: #a594f0; --accent-2: #c0b2ff; --accent-ink: #d6ceff; --accent-soft: #2a2740; --accent-line: #3a3555;
+      --green: #4ccf92; --amber: #e8b04f; --red: #f08a5d; --code: #23222c;
+      --shadow: rgba(0, 0, 0, .45); --glow: rgba(165, 148, 240, .18);
     }
   }
   * { box-sizing: border-box; }
@@ -31,92 +39,212 @@
   a { color: var(--accent); }
   code, pre { font: .86em/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   code { background: var(--code); padding: 1px 6px; border-radius: 5px; }
-  pre { background: var(--code); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; overflow-x: auto; margin: 12px 0; }
-  pre code { background: none; padding: 0; }
-  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 22px; }
+  pre { margin: 0; white-space: pre; overflow-x: auto; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 22px; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 
   /* Top bar */
-  header.top { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--bg) 85%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
-  header.top .wrap { display: flex; align-items: center; gap: 22px; height: 60px; }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.1rem; color: var(--ink); text-decoration: none; }
+  header.top { position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
+  header.top .wrap { display: flex; align-items: center; gap: 22px; height: 62px; }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 750; font-size: 1.15rem; letter-spacing: -.03em; color: var(--ink); text-decoration: none; }
   .brand .logo { width: 30px; height: 30px; }
-  .brand .logo.small { width: 22px; height: 22px; }
-  header.top nav { display: flex; gap: 18px; margin-left: auto; font-size: .93rem; }
+  header.top nav { display: flex; align-items: center; gap: 20px; margin-left: auto; font-size: .93rem; }
   header.top nav a { color: var(--ink-2); text-decoration: none; }
   header.top nav a:hover { color: var(--accent); }
-  @media (max-width: 680px) { header.top nav a:not(.gh) { display: none; } }
+  header.top nav .btn { padding: 7px 14px; font-size: .9rem; }
+  @media (max-width: 760px) { header.top nav a:not(.keep) { display: none; } }
+
+  /* Buttons */
+  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 12px 20px; border-radius: 11px; font-weight: 650; text-decoration: none; border: 1px solid var(--line); color: var(--ink); background: var(--surface); transition: transform .15s, box-shadow .15s, filter .15s; }
+  .btn:hover { transform: translateY(-1px); box-shadow: 0 8px 24px var(--shadow); }
+  .btn.primary { background: linear-gradient(135deg, var(--accent), var(--accent-2)); border-color: transparent; color: #fff; }
+  @media (prefers-color-scheme: dark) { .btn.primary { color: #16131f; } }
+  .btn svg { width: 18px; height: 18px; }
 
   /* Hero */
-  .hero { padding: 72px 0 40px; display: grid; grid-template-columns: 1.05fr 1fr; gap: 48px; align-items: center; }
-  .eyebrow { display: inline-block; font-size: .8rem; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--accent-ink); background: var(--accent-soft); border: 1px solid var(--accent-line); padding: 3px 10px; border-radius: 99px; }
-  h1 { font-size: clamp(2.1rem, 4.6vw, 3.3rem); line-height: 1.08; letter-spacing: -.02em; margin: 16px 0 16px; }
-  h1 em { font-style: normal; color: var(--accent); }
-  .lead { font-size: 1.15rem; color: var(--ink-2); margin: 0 0 26px; max-width: 34em; }
+  .hero { position: relative; overflow: hidden; }
+  .hero::before { content: ""; position: absolute; inset: -30% -10% auto; height: 620px; background: radial-gradient(closest-side, var(--glow), transparent 70%), radial-gradient(closest-side at 80% 40%, color-mix(in srgb, var(--lilac) 45%, transparent), transparent 70%); filter: blur(30px); z-index: -1; }
+  .hero .wrap { display: grid; grid-template-columns: 1.05fr 1fr; gap: 52px; align-items: center; padding-top: 76px; padding-bottom: 64px; }
+  .eyebrow { display: inline-flex; gap: 8px; align-items: center; font-size: .8rem; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--accent-ink); background: var(--accent-soft); border: 1px solid var(--accent-line); padding: 4px 12px; border-radius: 99px; }
+  .eyebrow .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 25%, transparent); }
+  h1 { font-size: clamp(2.3rem, 5vw, 3.7rem); line-height: 1.04; letter-spacing: -.035em; margin: 18px 0 18px; }
+  h1 .grad { background: linear-gradient(120deg, var(--accent), var(--accent-2) 60%, #c06ae8); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lead { font-size: 1.18rem; color: var(--ink-2); margin: 0 0 28px; max-width: 33em; }
   .cta { display: flex; flex-wrap: wrap; gap: 12px; }
-  .btn { display: inline-flex; align-items: center; gap: 8px; padding: 11px 18px; border-radius: 10px; font-weight: 600; text-decoration: none; border: 1px solid var(--line); color: var(--ink); background: var(--surface); }
-  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .btn svg { width: 18px; height: 18px; }
-  .btn:hover { filter: brightness(1.06); }
-  @media (max-width: 900px) { .hero { grid-template-columns: 1fr; padding-top: 48px; } }
+  .trust { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 26px; color: var(--muted); font-size: .88rem; }
+  .trust span { display: inline-flex; gap: 6px; align-items: center; }
+  .trust svg { width: 16px; height: 16px; color: var(--green); }
+  @media (max-width: 920px) { .hero .wrap { grid-template-columns: 1fr; padding-top: 52px; } }
 
   /* App mock */
-  .mock { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 24px 60px var(--shadow); overflow: hidden; font-size: .86rem; }
-  .mock-bar { display: flex; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--sunken); }
+  .mock { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; box-shadow: 0 30px 80px var(--shadow); overflow: hidden; font-size: .86rem; transform: perspective(1400px) rotateY(-4deg) rotateX(2deg); }
+  @media (max-width: 920px) { .mock { transform: none; } }
+  .mock-bar { display: flex; align-items: center; gap: 6px; padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--sunken); }
   .mock-bar i { width: 10px; height: 10px; border-radius: 50%; background: var(--line); }
-  .mock-body { display: grid; grid-template-columns: 138px 1fr; min-height: 300px; }
+  .mock-bar b { margin-left: 10px; font-size: .78rem; color: var(--muted); font-weight: 600; }
+  .mock-body { display: grid; grid-template-columns: 150px 1fr; min-height: 330px; }
   .mock-side { border-right: 1px solid var(--line); padding: 12px 10px; display: grid; align-content: start; gap: 3px; }
   .mock-side span { padding: 5px 8px; border-radius: 7px; color: var(--ink-2); display: flex; justify-content: space-between; }
-  .mock-side span.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
-  .mock-side b { font-weight: 600; font-size: .78rem; }
-  .mock-list { display: grid; align-content: start; }
-  .row { display: grid; grid-template-columns: 28px 1fr auto; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+  .mock-side span.on { background: var(--accent-soft); color: var(--accent-ink); font-weight: 650; }
+  .mock-side b { font-weight: 650; font-size: .78rem; }
+  .mock-side hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+  .row { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 11px 14px; border-bottom: 1px solid var(--line); }
   .row.unread .who, .row.unread .subj { font-weight: 700; }
-  .av { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: .7rem; font-weight: 700; color: #fff; }
-  .row .who { color: var(--ink); }
+  .av { width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font-size: .7rem; font-weight: 700; color: #fff; }
   .row .subj { color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .row small { color: var(--muted); font-size: .76rem; }
   .row .meta { display: grid; justify-items: end; gap: 3px; }
-  .pill { font-size: .68rem; font-weight: 600; padding: 1px 7px; border-radius: 99px; white-space: nowrap; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; font-size: .68rem; font-weight: 650; padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
   .pill.live { color: var(--green); background: color-mix(in srgb, var(--green) 14%, transparent); }
   .pill.draft { color: var(--amber); background: color-mix(in srgb, var(--amber) 15%, transparent); }
   .pill.bot { color: var(--accent-ink); background: var(--accent-soft); }
-  .pill.label { color: var(--ink-2); background: var(--sunken); }
-  @media (max-width: 520px) { .mock-body { grid-template-columns: 1fr; } .mock-side { display: none; } }
+  .pill.wait { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); }
+  .typing { display: inline-flex; gap: 2px; }
+  .typing i { width: 4px; height: 4px; border-radius: 50%; background: currentColor; animation: blink 1.2s infinite; }
+  .typing i:nth-child(2) { animation-delay: .2s; } .typing i:nth-child(3) { animation-delay: .4s; }
+  @keyframes blink { 0%, 80%, 100% { opacity: .25; } 40% { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .typing i { animation: none; } .btn:hover { transform: none; } }
+  @media (max-width: 540px) { .mock-body { grid-template-columns: 1fr; } .mock-side { display: none; } }
+
+  /* Replaces strip */
+  .replaces { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--surface); }
+  .replaces .wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px 14px; padding: 20px 22px; font-size: .95rem; color: var(--muted); }
+  .replaces s { color: var(--ink-2); background: var(--sunken); border-radius: 8px; padding: 3px 10px; text-decoration-color: var(--red); }
+  .replaces .arrow { font-weight: 700; color: var(--accent); }
+  .replaces b { color: var(--accent-ink); background: var(--accent-soft); border: 1px solid var(--accent-line); border-radius: 8px; padding: 3px 10px; }
 
   /* Sections */
-  section { padding: 56px 0; }
-  section + section { border-top: 1px solid var(--line); }
-  h2 { font-size: 1.75rem; letter-spacing: -.01em; margin: 0 0 8px; }
-  .sub { color: var(--ink-2); margin: 0 0 30px; max-width: 42em; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; }
-  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 18px 18px 16px; }
-  .card h3 { margin: 10px 0 6px; font-size: 1.02rem; }
+  section { padding: 84px 0; }
+  .kicker { font-size: .8rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+  h2 { font-size: clamp(1.7rem, 3.2vw, 2.4rem); line-height: 1.12; letter-spacing: -.025em; margin: 8px 0 12px; }
+  .sub { color: var(--ink-2); margin: 0 0 36px; max-width: 44em; font-size: 1.06rem; }
+  .center { text-align: center; } .center .sub { margin-left: auto; margin-right: auto; }
+
+  /* Spotlights */
+  .spot { display: grid; grid-template-columns: 1fr 1fr; gap: 56px; align-items: center; padding: 44px 0; }
+  .spot + .spot { border-top: 1px dashed var(--line); }
+  .spot.flip .copy { order: 2; }
+  .spot h3 { font-size: 1.55rem; letter-spacing: -.02em; line-height: 1.2; margin: 6px 0 10px; }
+  .spot p { color: var(--ink-2); margin: 0 0 14px; }
+  .spot ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+  .spot li { display: flex; gap: 10px; color: var(--ink-2); }
+  .spot li::before { content: ""; flex: none; width: 18px; height: 18px; margin-top: 3px; border-radius: 50%; background: var(--accent-soft) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237b5cf0' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12l5 5 9-10'/%3E%3C/svg%3E") center/12px no-repeat; }
+  @media (max-width: 880px) { .spot { grid-template-columns: 1fr; gap: 26px; } .spot.flip .copy { order: 0; } }
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 18px 50px var(--shadow); padding: 18px; font-size: .9rem; }
+
+  /* Stack visual */
+  .stack { display: grid; gap: 10px; }
+  .stack .layer { display: flex; align-items: center; gap: 12px; padding: 13px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--sunken); }
+  .stack .layer b { min-width: 86px; }
+  .stack .layer span { color: var(--ink-2); font-size: .86rem; }
+  .stack .layer.hl { background: var(--accent-soft); border-color: var(--accent-line); }
+  .stack .cap { display: flex; justify-content: space-between; color: var(--muted); font-size: .8rem; padding: 0 4px; }
+  .badge { margin-left: auto; font-size: .7rem; font-weight: 700; color: var(--green); background: color-mix(in srgb, var(--green) 13%, transparent); padding: 2px 8px; border-radius: 99px; white-space: nowrap; }
+
+  /* Chat visual */
+  .chat { display: grid; gap: 10px; }
+  .msg { max-width: 88%; padding: 10px 13px; border-radius: 14px; line-height: 1.45; }
+  .msg.me { justify-self: end; background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #fff; border-bottom-right-radius: 4px; }
+  @media (prefers-color-scheme: dark) { .msg.me { color: #16131f; } }
+  .msg.ai { background: var(--sunken); border-bottom-left-radius: 4px; }
+  .msg.ai small { display: block; color: var(--muted); font-size: .74rem; margin-bottom: 3px; font-weight: 650; }
+  .tool { font: .78rem/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--muted); padding-left: 4px; }
+  .draftcard { border: 1px solid var(--accent-line); background: var(--accent-soft); border-radius: 12px; padding: 10px 12px; display: grid; gap: 6px; }
+  .draftcard .top { display: flex; align-items: center; gap: 8px; }
+  .draftcard p { margin: 0; color: var(--ink-2); font-size: .86rem; }
+  .draftcard .acts { display: flex; gap: 8px; }
+  .mini { font-size: .76rem; font-weight: 650; padding: 4px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+  .mini.go { background: var(--accent); border-color: var(--accent); color: #fff; }
+  @media (prefers-color-scheme: dark) { .mini.go { color: #16131f; } }
+
+  /* Terminal visual */
+  .term { background: #15131d; color: #e9e6f5; border-radius: 16px; box-shadow: 0 18px 50px var(--shadow); overflow: hidden; font: .82rem/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .term .bar { display: flex; gap: 6px; padding: 10px 12px; background: #201d2b; }
+  .term .bar i { width: 10px; height: 10px; border-radius: 50%; background: #3a3550; }
+  .term pre { padding: 14px 16px; font: inherit; white-space: pre-wrap; }
+  .term .p { color: #8f86b8; } .term .k { color: #c0b2ff; } .term .ok { color: #6be0a6; } .term .c { color: #8f86b8; }
+
+  /* Stats visual */
+  .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .tile { border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: var(--sunken); }
+  .tile small { display: block; color: var(--muted); font-size: .74rem; line-height: 1.3; }
+  .tile b { display: block; font-size: 1.5rem; letter-spacing: -.02em; margin: 4px 0 0; }
+  .tile em { font-style: normal; font-size: .74rem; color: var(--muted); }
+  .bars { display: flex; align-items: flex-end; gap: 6px; height: 86px; margin-top: 14px; padding: 0 2px; }
+  .bars i { flex: 1; border-radius: 5px 5px 2px 2px; background: linear-gradient(to top, var(--accent), var(--accent-2)); opacity: .85; }
+  .bars i.auto { background: var(--line); }
+  .legend { display: flex; justify-content: space-between; color: var(--muted); font-size: .74rem; margin-top: 6px; }
+
+  /* Health visual */
+  .checks { display: grid; gap: 2px; }
+  .check { display: flex; align-items: center; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); }
+  .check:last-child { border-bottom: 0; }
+  .check .s { width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; color: #fff; font-size: .7rem; font-weight: 800; background: var(--green); flex: none; }
+  .check span { color: var(--ink-2); }
+  .check small { margin-left: auto; color: var(--muted); }
+
+  /* Feature grid */
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+  @media (max-width: 560px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 20px; transition: border-color .15s, transform .15s; }
+  .card:hover { border-color: var(--accent-line); transform: translateY(-2px); }
+  .card h3 { margin: 12px 0 6px; font-size: 1.04rem; }
   .card p { margin: 0; color: var(--ink-2); font-size: .94rem; }
-  .ico { width: 36px; height: 36px; border-radius: 10px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
+  .ico { width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: var(--accent-soft); color: var(--accent); }
   .ico svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
-  table { width: 100%; border-collapse: collapse; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: .95rem; }
-  th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  /* Compare */
+  .tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+  table { width: 100%; border-collapse: collapse; font-size: .94rem; min-width: 720px; }
+  th, td { text-align: left; padding: 13px 16px; border-bottom: 1px solid var(--line); vertical-align: top; }
   tr:last-child td { border-bottom: 0; }
-  td:first-child { font-weight: 600; white-space: nowrap; width: 1%; }
-  thead th { background: var(--sunken); color: var(--muted); font-size: .8rem; text-transform: uppercase; letter-spacing: .04em; }
+  thead th { font-size: .82rem; color: var(--muted); font-weight: 650; background: var(--sunken); }
+  thead th small { display: block; font-weight: 400; }
+  th.us, td.us { background: color-mix(in srgb, var(--accent-soft) 70%, transparent); }
+  thead th.us { color: var(--accent-ink); }
+  td:first-child { font-weight: 650; color: var(--ink); width: 24%; }
+  td { color: var(--ink-2); }
+  .y { color: var(--green); font-weight: 700; } .n { color: var(--muted); }
+  .foot { color: var(--muted); font-size: .82rem; margin-top: 10px; }
 
-  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; align-items: start; }
-  @media (max-width: 860px) { .two { grid-template-columns: 1fr; } }
-  ol.steps { padding-left: 1.2em; margin: 0; }
-  ol.steps li { margin: 0 0 10px; color: var(--ink-2); }
-  ol.steps b { color: var(--ink); }
+  /* Install */
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; counter-reset: s; }
+  .step { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 20px; }
+  .step::before { counter-increment: s; content: counter(s); position: absolute; top: -14px; left: 18px; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: .85rem; color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+  .step h3 { margin: 6px 0 6px; font-size: 1.04rem; }
+  .step p { margin: 0; color: var(--ink-2); font-size: .94rem; }
+  @media (max-width: 880px) { .steps { grid-template-columns: 1fr; } }
+  .code { position: relative; margin-top: 22px; background: #15131d; color: #e9e6f5; border-radius: 14px; padding: 16px 18px; font: .86rem/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .code pre { font: inherit; }
+  .code .c { color: #8f86b8; }
+  .copy-btn { position: absolute; top: 10px; right: 10px; font: 600 .78rem Inter, system-ui, sans-serif; padding: 5px 10px; border-radius: 8px; border: 1px solid #3a3550; background: #201d2b; color: #e9e6f5; cursor: pointer; }
+  .copy-btn:hover { border-color: #7b5cf0; }
 
-  .arch { display: grid; gap: 10px; }
-  .layer { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-  .layer .tag { min-width: 120px; font-size: .78rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
-  .box { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font-size: .9rem; }
-  .box.hl { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-ink); font-weight: 600; }
+  /* License */
+  .free { display: grid; grid-template-columns: 1.1fr 1fr; gap: 40px; align-items: center; background: linear-gradient(135deg, var(--accent-soft), var(--surface)); border: 1px solid var(--accent-line); border-radius: 22px; padding: 36px; }
+  .free .price { font-size: 3.4rem; font-weight: 800; letter-spacing: -.04em; line-height: 1; }
+  .free .price small { font-size: 1rem; font-weight: 600; color: var(--muted); letter-spacing: 0; }
+  @media (max-width: 880px) { .free { grid-template-columns: 1fr; padding: 26px; } }
 
-  footer { border-top: 1px solid var(--line); padding: 28px 0 40px; color: var(--muted); font-size: .9rem; }
+  /* FAQ */
+  .faq { display: grid; gap: 10px; max-width: 820px; margin: 0 auto; }
+  details { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 4px 18px; }
+  details[open] { border-color: var(--accent-line); }
+  summary { cursor: pointer; font-weight: 650; padding: 13px 0; list-style: none; display: flex; justify-content: space-between; gap: 12px; }
+  summary::-webkit-details-marker { display: none; }
+  summary::after { content: "+"; color: var(--accent); font-size: 1.3rem; line-height: 1; }
+  details[open] summary::after { content: "–"; }
+  details p { margin: 0 0 14px; color: var(--ink-2); }
+
+  /* Final CTA */
+  .final { text-align: center; padding: 70px 22px; border-radius: 24px; background: radial-gradient(closest-side at 50% 0%, var(--glow), transparent), var(--surface); border: 1px solid var(--line); }
+  .final .cta { justify-content: center; }
+
+  footer { border-top: 1px solid var(--line); padding: 30px 0 44px; color: var(--muted); font-size: .9rem; margin-top: 84px; }
   footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; }
-  footer .brand { font-size: 1rem; }
-  .note { border-left: 3px solid var(--accent); background: var(--accent-soft); padding: 10px 14px; border-radius: 0 10px 10px 0; color: var(--ink-2); margin: 22px 0 0; }
+  footer a { color: var(--ink-2); text-decoration: none; }
+  footer a:hover { color: var(--accent); }
 </style>
 </head>
 <body>
@@ -125,199 +253,371 @@
   <div class="wrap">
     <a class="brand" href="#"><svg class="logo" viewBox="0 0 40 40" aria-hidden="true"><rect x="4" y="8" width="27" height="23" rx="6" fill="#d3c7f7" transform="rotate(-17 17 20)"/><g transform="rotate(8 22 21)"><rect x="9" y="10" width="27" height="23" rx="6" fill="#4b388e"/><rect x="15" y="16" width="15" height="11" rx="2.5" fill="none" stroke="#fff" stroke-width="1.5"/><path d="m16 18 6.5 4.5L29 18" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></g></svg>PoPosta</a>
     <nav>
-      <a href="#features">Features</a>
-      <a href="#roles">Roles</a>
-      <a href="#bots">Bots &amp; MCP</a>
-      <a href="#start">Get started</a>
-      <a class="gh" href="https://github.com/buzag/poposta">GitHub</a>
+      <a href="#why">Why PoPosta</a>
+      <a href="#compare">Compare</a>
+      <a href="#install">Install</a>
+      <a href="#faq">FAQ</a>
+      <a class="keep" href="https://github.com/buzag/poposta">GitHub</a>
+      <a class="keep btn primary" href="#install">Get started</a>
     </nav>
   </div>
 </header>
 
-<main class="wrap">
-  <div class="hero">
+<main>
+<div class="hero">
+  <div class="wrap">
     <div>
-      <span class="eyebrow">Self-hosted · Source-available (FSL-1.1) · Rust</span>
-      <h1>Shared inboxes for <em>small teams</em>, on your own server.</h1>
-      <p class="lead">Every mailbox in PoPosta is a group inbox: support@, hello@, billing@. Your team reads, replies and organizes together, sees who is working on what, and hands drafts to each other, sees what is still waiting for a reply and how fast it answers. Bots and AI assistants work in it too, under their own name and key.</p>
+      <span class="eyebrow"><span class="dot"></span>v0.1 · Self-hosted · Free for teams</span>
+      <h1>The shared inbox that is <span class="grad">its own mail server.</span></h1>
+      <p class="lead">support@, hello@ and billing@ for your whole team, on your own server. Everyone sees who is replying, nothing waits unnoticed, and AI assistants draft while people send. One Docker container, mail server included.</p>
       <div class="cta">
-        <a class="btn primary" href="#start">Get started</a>
+        <a class="btn primary" href="#install">Install in one command</a>
         <a class="btn" href="https://github.com/buzag/poposta">
           <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
           Source on GitHub</a>
       </div>
+      <div class="trust">
+        <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg>No per-seat fees</span>
+        <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg>Your data on your server</span>
+        <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg>amd64 and arm64</span>
+      </div>
     </div>
 
-    <div class="mock" role="img" aria-label="Sketch of the PoPosta inbox: a conversation list with live presence, a shared draft and a bot's draft">
-      <div class="mock-bar"><i></i><i></i><i></i></div>
+    <div class="mock" role="img" aria-label="The PoPosta inbox: a conversation list with live presence, a draft written by a bot, a teammate's draft and a conversation waiting for a reply">
+      <div class="mock-bar"><i></i><i></i><i></i><b>support@example.com</b></div>
       <div class="mock-body">
         <div class="mock-side">
-          <span class="on">Inbox <b>3</b></span>
+          <span class="on">Inbox <b>4</b></span>
           <span>Waiting for reply <b>2</b></span>
+          <span>Assigned to me <b>1</b></span>
           <span>Starred</span>
-          <span>Assigned to me</span>
           <span>Drafts <b>2</b></span>
           <span>Sent</span>
           <span>Archive</span>
+          <hr>
+          <span>Statistics</span>
+          <span>Server health <b style="color:var(--green)">●</b></span>
         </div>
-        <div class="mock-list">
+        <div>
           <div class="row unread">
             <span class="av" style="background:#c2410c">AK</span>
             <div><div class="who">Anna Kovač</div><div class="subj">Order 1234 hasn't arrived yet</div></div>
-            <div class="meta"><small>9:41</small><span class="pill live">Judit is replying</span></div>
+            <div class="meta"><small>9:41</small><span class="pill live">Judit is replying <span class="typing"><i></i><i></i><i></i></span></span></div>
           </div>
           <div class="row unread">
             <span class="av" style="background:#0f766e">MR</span>
             <div><div class="who">Marco Rossi</div><div class="subj">Invoice question for March</div></div>
             <div class="meta"><small>9:12</small><span class="pill bot">Draft by Support bot</span></div>
           </div>
+          <div class="row unread">
+            <span class="av" style="background:#1d4ed8">TB</span>
+            <div><div class="who">Tom Baker</div><div class="subj">Export button does nothing</div></div>
+            <div class="meta"><small>Mon</small><span class="pill wait">Waiting 2 days</span></div>
+          </div>
           <div class="row">
             <span class="av" style="background:#4b388e">LP</span>
             <div><div class="who">Lena Park</div><div class="subj">Re: Onboarding call next week</div></div>
-            <div class="meta"><small>Yesterday</small><span class="pill draft">Szabi's draft</span></div>
-          </div>
-          <div class="row unread">
-            <span class="av" style="background:#1d4ed8">TB</span>
-            <div><div class="who">Tom Baker</div><div class="subj">Bug: export button does nothing</div></div>
-            <div class="meta"><small>Mon</small><span class="pill label">Bugs</span></div>
+            <div class="meta"><small>Mon</small><span class="pill draft">Szabi's draft</span></div>
           </div>
           <div class="row">
             <span class="av" style="background:#be185d">SN</span>
-            <div><div class="who">Studio North</div><div class="subj">Welcome to the team inbox</div></div>
-            <div class="meta"><small>Mar 2</small></div>
+            <div><div class="who">Studio North</div><div class="subj">Thanks, all sorted!</div></div>
+            <div class="meta"><small>Sun</small></div>
           </div>
         </div>
       </div>
     </div>
   </div>
-</main>
+</div>
 
-<section id="features">
+<div class="replaces">
   <div class="wrap">
-    <h2>Everything a team inbox needs</h2>
-    <p class="sub">One copy of the mail, with each person's own read state, role and history on top. Familiar Gmail habits, plus the things shared mail always lacked.</p>
+    Instead of <s>Gmail or Microsoft 365 seats</s> <s>a shared-inbox subscription</s> <s>a help desk</s> <s>a separate mail server</s>
+    <span class="arrow">→</span> <b>one container</b>
+  </div>
+</div>
+
+<section id="why">
+  <div class="wrap">
+    <div class="center">
+      <div class="kicker">Why PoPosta</div>
+      <h2>Five reasons teams pick PoPosta</h2>
+      <p class="sub">Most shared inboxes sit on top of someone else's mail service and charge per person. Self-hosted help desks turn every email into a ticket. PoPosta is a team inbox that brings its own mail server, and welcomes AI as a teammate with rules.</p>
+    </div>
+
+    <div class="spot">
+      <div class="copy">
+        <div class="kicker">1 · All in one</div>
+        <h3>It is the mail server</h3>
+        <p>No Gmail or Microsoft 365 accounts to buy, no IMAP connectors to babysit. PoPosta brings the Stalwart mail server, a Postgres database and its own HTTPS certificate, and sets them up on first start.</p>
+        <ul>
+          <li>One <code>docker run</code>, about 300 MB of RAM for a small team</li>
+          <li>Mail and settings in one database, so one backup holds everything</li>
+          <li>The same Let's Encrypt certificate protects the web app and incoming mail</li>
+        </ul>
+      </div>
+      <div class="panel stack" aria-label="What is inside the PoPosta container">
+        <div class="cap"><span>one container</span><span>ghcr.io/buzag/poposta</span></div>
+        <div class="layer hl"><b>PoPosta</b><span>team inbox, roles, presence, drafts, statistics</span></div>
+        <div class="layer"><b>Stalwart</b><span>SMTP in and out, mail storage</span><span class="badge">built in</span></div>
+        <div class="layer"><b>Postgres</b><span>your data and the mail, backed up daily</span><span class="badge">built in</span></div>
+        <div class="layer"><b>HTTPS</b><span>Let's Encrypt, renewed by itself</span><span class="badge">automatic</span></div>
+      </div>
+    </div>
+
+    <div class="spot flip">
+      <div class="copy">
+        <div class="kicker">2 · AI with guardrails</div>
+        <h3>AI teammates that draft, people who send</h3>
+        <p>Claude, Codex or any assistant that speaks MCP joins a mailbox as a bot, under its own name and key. Give it the Drafter role and it writes replies into shared drafts; a person reviews them and presses Send.</p>
+        <ul>
+          <li>Roles per bot: Viewer, Drafter or User, in every mailbox or chosen ones</li>
+          <li>Every step of every bot is in the audit log</li>
+          <li>Keys expire and can be replaced in one click</li>
+        </ul>
+      </div>
+      <div class="panel chat" aria-label="A conversation with an AI assistant that drafts replies in PoPosta">
+        <div class="msg me">Draft replies for everything waiting in support@. Keep it short and friendly.</div>
+        <div class="tool">→ search_threads in:waiting · get_thread ×3 · create_draft ×3</div>
+        <div class="msg ai"><small>Claude · Support bot (Drafter)</small>Done: 3 drafts are waiting for review in support@. Tom's export bug needs a developer, so I left that one for you.</div>
+        <div class="draftcard">
+          <div class="top"><span class="pill bot">Draft by Support bot</span><small style="color:var(--muted)">Re: Invoice question for March</small></div>
+          <p>Hi Marco, thanks for asking! The March invoice includes the extra seat you added on the 12th…</p>
+          <div class="acts"><span class="mini go">Review &amp; send</span><span class="mini">Edit</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="spot">
+      <div class="copy">
+        <div class="kicker">3 · Set up by asking</div>
+        <h3>Your assistant is the admin console</h3>
+        <p>The first start prints an admin key with a ready-made command for your AI assistant. From then on, you set up domains, mailboxes, people and bots by asking, and the assistant tells you which DNS records to publish.</p>
+        <ul>
+          <li>Admin tools for domains, mailboxes, people, bots, sign-in and health</li>
+          <li>Prefer clicking? Everything is in the admin pages too</li>
+        </ul>
+      </div>
+      <div class="term" aria-label="Terminal: adding PoPosta to Claude Code and setting up a domain by asking">
+        <div class="bar"><i></i><i></i><i></i></div>
+<pre><span class="p">$</span> claude mcp add --transport http poposta-admin \
+    https://mail.example.com/mcp --header "Authorization: Bearer ppb_…"
+<span class="ok">Added HTTP MCP server poposta-admin</span>
+
+<span class="k">›</span> Set up example.com: create support@ and info@,
+  invite anna@example.com to support@ as a User.
+
+<span class="c">  add_domain · create_mailbox ×2 · add_members</span>
+<span class="ok">✓</span> example.com added. Publish these DNS records: MX, SPF, DKIM, …
+<span class="ok">✓</span> support@ and info@ created, Anna invited.</pre>
+      </div>
+    </div>
+
+    <div class="spot flip">
+      <div class="copy">
+        <div class="kicker">4 · Nothing falls through</div>
+        <h3>See who is waiting, and how fast you answer</h3>
+        <p>PoPosta tells mail from people apart from newsletters and notifications, by rules, not an AI guess. Conversations where someone still waits for you get their own folder. Response times count only your working hours, holidays included.</p>
+        <ul>
+          <li>Live presence and shared drafts: no two people answer the same mail</li>
+          <li>Working hours per mailbox, with national public holidays</li>
+        </ul>
+      </div>
+      <div class="panel" aria-label="Statistics: conversations waiting, median response time in working hours, answers this week">
+        <div class="tiles">
+          <div class="tile"><small>Waiting for reply</small><b>2</b><em>0 over 3 days</em></div>
+          <div class="tile"><small>Median response, working hours</small><b>1 h 12 m</b><em>wall clock 3 h 40 m</em></div>
+          <div class="tile"><small>Answered this week</small><b>48</b><em>you: 17</em></div>
+        </div>
+        <div class="bars" aria-hidden="true"><i style="height:62%"></i><i style="height:80%"></i><i style="height:55%"></i><i style="height:92%"></i><i style="height:70%"></i><i class="auto" style="height:18%"></i><i class="auto" style="height:12%"></i></div>
+        <div class="legend"><span>Mon</span><span>Mail from people per day</span><span>Sun</span></div>
+      </div>
+    </div>
+
+    <div class="spot">
+      <div class="copy">
+        <div class="kicker">5 · Mail that arrives</div>
+        <h3>Deliverability, explained in plain words</h3>
+        <p>Running your own mail is scary when you can't see what is wrong. Every mailbox has a Server health page that checks the things that make mail arrive, and DMARC and TLS reports from Gmail and others are read for you.</p>
+        <ul>
+          <li>MX, SPF, DKIM, DMARC, MTA-STS, TLS-RPT and reverse DNS</li>
+          <li>8 spam blocklists, disk with a "full in N days" forecast, outgoing queue</li>
+          <li>Problems show as a banner with "Copy details for the admin"</li>
+        </ul>
+      </div>
+      <div class="panel checks" aria-label="Server health checks, all passing">
+        <div class="check"><span class="s">✓</span><b>Mail server</b><small>running</small></div>
+        <div class="check"><span class="s">✓</span><span>SPF, DKIM and DMARC</span><small>published</small></div>
+        <div class="check"><span class="s">✓</span><span>MTA-STS and TLS reports</span><small>testing mode</small></div>
+        <div class="check"><span class="s">✓</span><span>Spam blocklists</span><small>0 of 8 list you</small></div>
+        <div class="check"><span class="s">✓</span><span>DMARC reports, last 30 days</span><small>12 senders, 0 failed</small></div>
+        <div class="check"><span class="s">✓</span><span>Disk</span><small>full in 2+ years</small></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="features" style="padding-top:20px">
+  <div class="wrap">
+    <div class="center">
+      <div class="kicker">And everything a team inbox needs</div>
+      <h2>Feels like Gmail. Works like a team.</h2>
+      <p class="sub">One copy of the mail, with each person's own read state, role and history on top.</p>
+    </div>
     <div class="grid">
-      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M3 7l9 6 9-6"/><rect x="3" y="5" width="18" height="14" rx="2"/></svg></div>
-        <h3>Group inboxes only</h3><p>Nobody has a personal mailbox. support@, hello@ and billing@ belong to the team, with aliases and plus addresses that apply labels.</p></div>
-      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/></svg></div>
-        <h3>Live presence</h3><p>See who is viewing, replying or typing in a conversation, and get warned when someone replied a few seconds ago.</p></div>
-      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13 7l4 4"/></svg></div>
-        <h3>Shared drafts</h3><p>Drafts are visible to the team as a live preview. One editor at a time, with <b>Take over</b> when someone else should finish it.</p></div>
       <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg></div>
-        <h3>Gmail habits</h3><p>Archive, labels, stars, Assigned to me, search operators like <code>from:</code> and <code>is:unread</code>, and a 6-second undo on everything.</p></div>
+        <h3>Gmail habits</h3><p>Archive, labels, stars, Assigned to me, search like <code>from:</code> and <code>is:unread</code>, and undo.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16v4z"/><path d="M13 7l4 4"/></svg></div>
+        <h3>Shared drafts</h3><p>The team sees drafts as a live preview. One editor at a time, with Take over when someone else should finish.</p></div>
       <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z"/></svg></div>
-        <h3>Roles per mailbox</h3><p>Viewer, Drafter, User and Manager. Drafters write replies for others to review and send. One permission check behind every request.</p></div>
-      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01M3 13v2M21 13v2"/></svg></div>
-        <h3>Bots and AI</h3><p>A bot has a name, a key, a role in every mailbox or in chosen ones, and optional admin permissions. It works through the JSON API or MCP, so Claude or Codex can read mail and draft replies.</p></div>
-      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
-        <h3>Waiting for reply</h3><p>Mail from people is told apart from newsletters, notifications and bounces, by rules, not an LLM. Conversations where a person still waits for an answer get their own folder and count.</p></div>
-      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></div>
-        <h3>Statistics</h3><p>Median response time in working hours, with each mailbox's working days, time zone and national holidays. Mail sent and received, people vs automatic. An activity panel shows the team's replies as they happen.</p></div>
-      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg></div>
-        <h3>Server health</h3><p>Everyone sees whether mail works: mail server, disk, outgoing queue, spam blocklists and the domain's DNS, in plain words, with a coloured dot in the menu.</p></div>
+        <h3>Roles per mailbox</h3><p>Viewer, Drafter, User and Manager. A Manager in support@ can be a Viewer in billing@.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18h2"/></svg></div>
+        <h3>App with notifications</h3><p>Installs on iPhone, iPad, Android and desktop. Choose per mailbox: every mail, new conversations, or assigned to you.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 7c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3z"/><path d="M4 7v10c0 1.7 3.6 3 8 3s8-1.3 8-3V7"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg></div>
+        <h3>Backups, mail included</h3><p>Daily to any S3-compatible storage, incremental or full, with step-by-step restore instructions.</p></div>
       <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></div>
-        <h3>Your sign-in</h3><p>Standard OIDC with any provider: Zitadel, Keycloak, Dex, Authentik… Configured and tested from the admin screen.</p></div>
+        <h3>Your sign-in</h3><p>Any OpenID Connect provider: Zitadel, Keycloak, Authentik… Set up and tested from the admin page.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M20 12H4M14 6l6 6-6 6"/></svg></div>
+        <h3>Plus addresses</h3><p>Mail to <code>support+invoices@</code> gets the label "invoices" automatically. Aliases send with their own name.</p></div>
       <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg></div>
-        <h3>Audit log</h3><p>Every action by a person or a bot is recorded. HTML mail is cleaned and sandboxed, remote images load only when asked.</p></div>
+        <h3>Audit log and safety</h3><p>Every action by a person or a bot is recorded. HTML mail is cleaned and sandboxed; remote images load only when asked.</p></div>
+      <div class="card"><div class="ico"><svg viewBox="0 0 24 24"><path d="M8 9l-4 3 4 3M16 9l4 3-4 3M13 6l-2 12"/></svg></div>
+        <h3>API and MCP</h3><p>A JSON API at <code>/api/v1</code> and an MCP server at <code>/mcp</code>, with the same permission checks as the web app.</p></div>
     </div>
   </div>
 </section>
 
-<section id="roles">
+<section id="compare" style="background:var(--surface);border-top:1px solid var(--line);border-bottom:1px solid var(--line)">
   <div class="wrap">
-    <h2>Roles</h2>
-    <p class="sub">Roles are set per mailbox. Someone can be a Manager in support@ and a Viewer in billing@.</p>
-    <table>
-      <thead><tr><th>Role</th><th>Can</th></tr></thead>
-      <tbody>
-        <tr><td>Viewer</td><td>Read and search the mailbox, with their own read/unread state.</td></tr>
-        <tr><td>Drafter</td><td>Everything a Viewer can, plus write, edit and discard shared drafts. Can't send: a User reviews and sends.</td></tr>
-        <tr><td>User</td><td>Everything a Drafter can, plus send, label, archive, star, trash, spam and assign.</td></tr>
-        <tr><td>Manager</td><td>Everything a User can, plus manage the mailbox's people, bots and settings.</td></tr>
-        <tr><td>Bot</td><td>Viewer, Drafter or User in every mailbox or in chosen ones, through its API key; never a Manager. Admin permissions are chosen one by one.</td></tr>
-        <tr><td>PoPosta admin</td><td>Creates mailboxes, domains and aliases, manages everyone, sees system settings and the audit log. Reads mail only where they are a member.</td></tr>
-      </tbody>
-    </table>
-  </div>
-</section>
-
-<section id="bots">
-  <div class="wrap two">
-    <div>
-      <h2>Bots, the API and MCP</h2>
-      <p class="sub">A bot is an AI assistant's or a program's access under its own name. It signs in with a key instead of a password and sees and does exactly what its roles and permissions allow.</p>
-      <ol class="steps">
-        <li>In <b>Admin → Bots and API keys</b>, open <b>New bot</b>: pick a name, a role in every mailbox or in chosen ones, any admin permissions, and a key expiry.</li>
-        <li>Copy the key with its <b>setup command for Claude Code, Codex or Hermes</b> and a ready-made prompt, right away: like any secure API key, it is shown once.</li>
-        <li>The key and its expiry can't be changed. Generate a new pair on the bot's page whenever you need to; the old key stops at once.</li>
-        <li>Each mailbox's admin page lists the bots that can reach it, with their roles.</li>
-        <li>Programs call the JSON API at <code>/api/v1</code>. AI agents connect to <code>/mcp</code> (Streamable HTTP).</li>
-        <li>Admin permissions (Mailboxes, Domains, People, Health, Audit, or full Admin) give an assistant the matching admin tools, so you can run PoPosta by asking.</li>
-      </ol>
+    <div class="center">
+      <div class="kicker">Compare</div>
+      <h2>Where PoPosta fits</h2>
+      <p class="sub">Hosted shared inboxes are polished but rent you seats on top of someone else's mail. Self-hosted help desks are free but turn mail into tickets and still need a mailbox somewhere. PoPosta is both the inbox and the mail.</p>
     </div>
-    <div>
-      <pre><code>claude mcp add --transport http poposta \
-  https://mail.example.com/mcp \
-  --header "Authorization: Bearer ppb_…"</code></pre>
+    <div class="tablewrap">
       <table>
-        <thead><tr><th>MCP tool</th><th>Does</th></tr></thead>
+        <thead><tr>
+          <th></th>
+          <th class="us">PoPosta</th>
+          <th>Hosted shared inboxes<small>Front, Help Scout, Missive, Hiver</small></th>
+          <th>Self-hosted help desks<small>FreeScout, Zammad, Chatwoot</small></th>
+        </tr></thead>
         <tbody>
-          <tr><td><code>list_threads</code></td><td>Conversations in a folder or label</td></tr>
-          <tr><td><code>search_threads</code></td><td>Gmail-style search</td></tr>
-          <tr><td><code>get_thread</code></td><td>Messages as text, plus drafts</td></tr>
-          <tr><td><code>create_draft</code></td><td>A reply for the team to review</td></tr>
-          <tr><td><code>send_draft</code></td><td>Send (User role only)</td></tr>
-          <tr><td><code>update_thread</code></td><td>Archive, label, star, assign…</td></tr>
-          <tr><td><code>server_health</code></td><td>Disk, mailbox sizes and health (Health permission)</td></tr>
+          <tr><td>Mail server included</td><td class="us"><span class="y">Yes</span>, built in</td><td><span class="n">No:</span> runs on Gmail or Microsoft 365</td><td><span class="n">No:</span> connects to an existing mailbox</td></tr>
+          <tr><td>Cost for a team of 10</td><td class="us"><span class="y">$0</span>, plus your server</td><td>About $140–$850 a month</td><td>Free core; some features are paid add-ons</td></tr>
+          <tr><td>Where your mail lives</td><td class="us"><span class="y">Your server</span></td><td>The vendor's cloud</td><td>Your server, plus your mail provider</td></tr>
+          <tr><td>Works like</td><td class="us">Email: archive, labels, drafts</td><td>Email</td><td>Tickets</td></tr>
+          <tr><td>AI drafts, a person sends</td><td class="us"><span class="y">Built in:</span> Drafter role over MCP</td><td>On some plans</td><td>Varies</td></tr>
+          <tr><td>Deliverability checks</td><td class="us"><span class="y">Built in:</span> DNS, blocklists, DMARC reports</td><td>Your mail provider's job</td><td>Your mail provider's job</td></tr>
+          <tr><td>Setup</td><td class="us">One container</td><td>Sign up</td><td>One to several services</td></tr>
         </tbody>
       </table>
     </div>
+    <p class="foot">Prices from vendor pages and reviews, December 2026 ($14–$85 per person per month); they change often. Product names are trademarks of their owners.</p>
   </div>
 </section>
 
-<section id="how">
+<section id="install">
   <div class="wrap">
-    <h2>How it's built</h2>
-    <p class="sub">A Rust workspace on top of the Stalwart mail server. Stalwart handles SMTP and storage; PoPosta owns identity, permissions, read state, presence, drafts and sync.</p>
-    <div class="arch">
-      <div class="layer"><span class="tag">Clients</span><span class="box">Web app (Leptos, SSR + WASM)</span><span class="box">Programs: JSON API</span><span class="box">AI agents: MCP</span></div>
-      <div class="layer"><span class="tag">PoPosta</span><span class="box hl">Axum server: /api/v1 · /api/v1/live WebSocket · /mcp · OIDC · sender · reconciler</span></div>
-      <div class="layer"><span class="tag">Data</span><span class="box">Postgres: users, bots, roles, read state, drafts, statistics, health checks, audit</span><span class="box">Stalwart 1.2: mail over JMAP</span></div>
+    <div class="center">
+      <div class="kicker">Install</div>
+      <h2>Running in three steps</h2>
+      <p class="sub">You need a Linux server with Docker, a domain, and ports 25 and 443 open. 1 CPU and 1 GB of RAM are enough to start.</p>
+    </div>
+    <div class="steps">
+      <div class="step"><h3>Point a name at your server</h3><p>An A record for <code>mail.example.com</code>, and the same name as the IP address's reverse DNS at your hosting provider.</p></div>
+      <div class="step"><h3>Run one command</h3><p>PoPosta sets up its database and mail server and gets its HTTPS certificate. The log shows an admin key and a setup link.</p></div>
+      <div class="step"><h3>Ask, or click</h3><p>Give the key to your AI assistant and ask it to set things up, or open the setup link. Then publish the DNS records it lists.</p></div>
+    </div>
+    <div class="code">
+      <button class="copy-btn" type="button" data-copy="install-cmd">Copy</button>
+<pre id="install-cmd">docker run -d --name poposta --restart unless-stopped \
+  -p 443:443 -p 25:25 -v poposta:/data \
+  -e POPOSTA_PUBLIC_URL=https://mail.example.com \
+  -e POPOSTA_FIRST_ADMIN=you@example.com \
+  ghcr.io/buzag/poposta:0.1</pre>
+    </div>
+    <p class="center" style="margin-top:22px"><a class="btn" href="https://github.com/buzag/poposta/blob/main/INSTALL.md">Read the step-by-step install guide →</a></p>
+  </div>
+</section>
+
+<section id="pricing" style="padding-top:20px">
+  <div class="wrap">
+    <div class="free">
+      <div>
+        <div class="kicker">Pricing</div>
+        <h2>Free for your team. However big it gets.</h2>
+        <p class="sub" style="margin-bottom:16px">PoPosta is source-available under the Functional Source License. Use it, change it and run it for your company at no cost, in production, with as many people and mailboxes as you like.</p>
+        <p style="color:var(--ink-2);margin:0">Selling PoPosta, or offering it to others as a hosted service, needs a commercial license: <a href="https://github.com/buzag/poposta/issues">just ask</a>. Two years after each release, that version becomes Apache-2.0 open source.</p>
+      </div>
+      <div class="center">
+        <div class="price">$0 <small>per person, per month</small></div>
+        <p style="color:var(--muted);margin:10px 0 0">You pay only for your server.</p>
+      </div>
     </div>
   </div>
 </section>
 
-<section id="start">
-  <div class="wrap two">
-    <div>
-      <h2>Get started</h2>
-      <p class="sub">One container runs PoPosta with its own Postgres and Stalwart. On first start its log shows an admin key with the command that adds it to your AI assistant; from there you set up domains, mailboxes, people and bots by asking.</p>
-      <p>See the <a href="https://github.com/buzag/poposta#quick-start-one-container-set-up-from-your-assistant">README</a> for the options, DNS records and the dev setup.</p>
-      <p class="note">PoPosta is in active development. There are no release builds yet (you build the image yourself), so treat it as a preview.</p>
+<section id="faq" style="padding-top:20px">
+  <div class="wrap">
+    <div class="center">
+      <div class="kicker">FAQ</div>
+      <h2>Questions</h2>
     </div>
-    <div>
-      <pre><code>git clone https://github.com/buzag/poposta
-cd poposta
-docker build -t poposta .
-docker run -d --name poposta -p 3000:3000 -p 25:25 \
-  -v poposta:/data \
-  -e POPOSTA_PUBLIC_URL=https://mail.example.com \
-  -e POPOSTA_FIRST_ADMIN=you@example.com poposta
-docker logs poposta     # admin bot key + MCP setup commands</code></pre>
+    <div class="faq">
+      <details><summary>Do I still need Gmail or Microsoft 365?</summary>
+        <p>Not for the shared mailboxes: PoPosta sends and receives the mail itself. It receives all mail for the domains you add, so if people's personal mail for your domain stays at Google or Microsoft, give PoPosta its own domain or a subdomain such as help.example.com.</p></details>
+      <details><summary>Is it ready for production?</summary>
+        <p>PoPosta is young (version 0.1) and in active development. It handles real mail every day at poposta.com. Turn on the daily backups, and back up before every upgrade.</p></details>
+      <details><summary>What kind of server do I need?</summary>
+        <p>Any Linux server with Docker and a fixed public IP address, Intel/AMD or ARM. A small team uses about 300 MB of RAM, so 1 GB is enough to start. Your hosting provider must allow port 25 and let you set reverse DNS.</p></details>
+      <details><summary>Do I have to use AI?</summary>
+        <p>No. Everything works in the web app and on phones. Bots and MCP are there when you want them, with roles that decide what each one may do.</p></details>
+      <details><summary>How do people sign in?</summary>
+        <p>With an OpenID Connect provider you already use or run, such as Zitadel, Keycloak or Authentik. You set it up and test it from the admin page.</p></details>
+      <details><summary>Can I get my mail out again?</summary>
+        <p>Yes. The mail is kept by Stalwart, a standard mail server, in a Postgres database on your own server. Backups are plain database dumps and mail files in your own S3 storage.</p></details>
     </div>
   </div>
 </section>
+
+<section style="padding-top:20px;padding-bottom:0">
+  <div class="wrap">
+    <div class="final">
+      <h2>Give your team one inbox it actually shares.</h2>
+      <p class="sub">One container, your server, no seats to count.</p>
+      <div class="cta">
+        <a class="btn primary" href="https://github.com/buzag/poposta/blob/main/INSTALL.md">Install PoPosta</a>
+        <a class="btn" href="https://github.com/buzag/poposta">Star on GitHub</a>
+      </div>
+    </div>
+  </div>
+</section>
+</main>
 
 <footer>
   <div class="wrap">
-    <span class="brand"><svg class="logo small" viewBox="0 0 40 40" aria-hidden="true"><rect x="4" y="8" width="27" height="23" rx="6" fill="#d3c7f7" transform="rotate(-17 17 20)"/><g transform="rotate(8 22 21)"><rect x="9" y="10" width="27" height="23" rx="6" fill="#4b388e"/><rect x="15" y="16" width="15" height="11" rx="2.5" fill="none" stroke="#fff" stroke-width="1.5"/><path d="m16 18 6.5 4.5L29 18" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></g></svg>PoPosta</span>
+    <span class="brand"><svg class="logo" style="width:22px;height:22px" viewBox="0 0 40 40" aria-hidden="true"><rect x="4" y="8" width="27" height="23" rx="6" fill="#d3c7f7" transform="rotate(-17 17 20)"/><g transform="rotate(8 22 21)"><rect x="9" y="10" width="27" height="23" rx="6" fill="#4b388e"/><rect x="15" y="16" width="15" height="11" rx="2.5" fill="none" stroke="#fff" stroke-width="1.5"/><path d="m16 18 6.5 4.5L29 18" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"/></g></svg>PoPosta</span>
     <a href="https://github.com/buzag/poposta">GitHub</a>
-    <a href="https://github.com/buzag/poposta#readme">README</a>
+    <a href="https://github.com/buzag/poposta/blob/main/INSTALL.md">Install guide</a>
+    <a href="https://github.com/buzag/poposta/blob/main/FEATURES.md">All features</a>
+    <a href="https://github.com/buzag/poposta/releases">Releases</a>
     <a href="https://github.com/buzag/poposta/blob/main/LICENSE">FSL-1.1 license</a>
     <span>Built with Rust, Leptos and Stalwart.</span>
   </div>
 </footer>
 
+<script>
+  document.querySelectorAll('[data-copy]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      var text = document.getElementById(b.dataset.copy).innerText;
+      navigator.clipboard.writeText(text).then(function () {
+        b.textContent = 'Copied';
+        setTimeout(function () { b.textContent = 'Copy'; }, 1600);
+      });
+    });
+  });
+</script>
 <!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "5c2d4663c64c47cdaf5a710b8f6fd1b9"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>

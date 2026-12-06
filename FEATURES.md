@@ -1,0 +1,117 @@
+# PoPosta: features and reference
+
+Everything PoPosta does, the roles, and how bots and AI assistants connect.
+New here? Start with the [README](README.md) and the [install guide](INSTALL.md).
+
+## Everything, by area
+
+| Area | What you get |
+| --- | --- |
+| Mail engine | [Stalwart](https://stalw.art) 1.2 on Postgres does SMTP and storage. Group inboxes only; one service account reaches every inbox through one JMAP session. |
+| Sign-in | Standard OIDC (code flow + PKCE) with any provider (Zitadel, Dex, Keycloak, …). Settings are edited and tested from the admin UI; IdP refresh every 15 minutes ends sessions of disabled users. |
+| Roles | Viewer, Drafter, User and Manager per mailbox, plus a global PoPosta admin flag. One permission check behind every API path. |
+| Read state | Per person: read rows, "mark all read" watermark, unread exceptions. |
+| Gmail behaviour | Labels, shared Inbox / Archive / Trash / Spam, archive for everyone, replies bring a thread back to the Inbox, Starred, Assigned to me, All mail. |
+| Plus addresses | `inbox+label@` applies a label (or creates it, capped at 200, when a Manager allows it). |
+| Compose | Rich text with attachments, reply-all by default, From limited to the mailbox's addresses, per-mailbox and personal signatures with `{{name}}` / `{{email}}` / `{{inbox}}` (new mailboxes start with a default one; click a tag to insert it), Send and Send & archive, 6-second server-side undo. |
+| Waiting for reply | Received mail is classified by rules (no LLM): from a person, automatic (Auto-Submitted, List-Id, bulk headers, noreply senders) or a bounce. Conversations in the Inbox whose last message from a person has no answer are Waiting for reply, with a team-wide count. A short "thank you" closes a conversation. Corrections per sender or @domain are remembered. |
+| Statistics | Per mailbox, last 7 or 30 days: waiting now, median response time in working hours and wall clock (team, you, and per person for PoPosta admins), mail sent, mail received per day (people vs automatic), top automatic senders. Working hours are set once for all mailboxes (Admin → System settings) and a Manager can give a mailbox its own: hours per day of the week, time zone, national public holidays (Nager.Date), extra days off and extra working days with notes, and a copy-paste check of the days with any AI chat. |
+| App and notifications | Installable web app (PWA) on iPhone, iPad (iOS 16.4+, Add to Home Screen) and Android, and desktop browsers. Web Push (VAPID, RFC 8291 encryption) when new mail arrives; each person chooses per mailbox: every message, new conversations, assigned to me, or nothing; only mail from people; only during working hours; with or without sender and subject on the lock screen; test notification and device list. |
+| HTTPS | Built in: on an `https://` public URL PoPosta listens on 443 and gets and renews its Let's Encrypt certificate itself (TLS-ALPN-01); plain HTTP on :3000 redirects. `POPOSTA_TLS=off` behind a reverse proxy. |
+| Backup | Admin → Backup: what is (and isn't) backed up and how to restore. Daily backup of the whole Postgres server (PoPosta, and Stalwart's mail when it keeps it in Postgres) to any S3-compatible server (SigV4, path-style or virtual-host). Three ways to keep them: **incremental** (a small daily SQL file without the mail; each mail file uploaded once under `mail-files/`, deleted when no kept backup lists it; `poposta-server restore-mail-files` puts them back), **full copies** (keep the last N) or **one file, overwritten** (`poposta-latest.sql.gz`, history left to the S3 server). "Back up now", a connection test, the recent runs, and a Backup check on Server health. |
+| Activity | A side panel per mailbox: by default the team's replies to people with their response time, or everything (incoming mail, sends, archiving, labels, settings). |
+| Server health | Checked on the server: Stalwart, disk with a "full in N days" forecast, outgoing queue (every 15 minutes); MX, SPF, DKIM, DMARC, TLS-RPT, MTA-STS, reverse DNS and 8 spam blocklists, each verified with its test entry (hourly). Everyone in a mailbox sees its Server health page; problems that stop mail show as a banner with "Copy details for the admin". |
+| DMARC and TLS reports | Report mails (DMARC aggregate, TLS-RPT) that arrive in a mailbox are read every few minutes: the zip/gzip attachment is unpacked and parsed, the results are shown on Server health and in full under Server health → Reports (who sends as your domain and whether it passed, failed encrypted deliveries), and the mail is archived or moved to Trash, per domain (archive by default). They don't count as automatic mail in the statistics. |
+| Live | One WebSocket per tab; Postgres LISTEN/NOTIFY fan-out across replicas; presence (viewing / replying / typing); a "N new conversations" pill. |
+| Shared drafts | Live read-only preview for the team, one editor at a time with **Take over**, mirrored to Stalwart's Drafts folder. |
+| Search | Gmail operators (`from:`, `to:`, `subject:`, `has:attachment`, `in:`, `label:`, `is:unread`, `is:starred`, `before:`, `after:`) translated to JMAP queries. |
+| Bots and API | A bot has a name and one key (`Authorization: Bearer ppb_…`), a role in every mailbox (new ones included) and/or in chosen mailboxes, and optional admin permissions: Admin (everything), Mailboxes, Domains, People, Health, Audit. The key and its expiry are made together and shown once, with copy-paste setup for Claude Code, Codex and Hermes and a prompt for the assistant. PoPosta admins manage bots under Admin → Bots and API keys; each mailbox's admin page lists the bots that can reach it. JSON API at `/api/v1`, MCP server at `/mcp`, docs at `/api/docs`. |
+| Admin over MCP | A bot with admin permissions gets the admin tools that match them: domains and DNS records, mailboxes, aliases, members, bots, sign-in provider, server health and audit log. The first one, with full admin rights, is printed on first start. |
+| Safety | HTML cleaned with ammonia and shown in a sandboxed iframe with a no-script CSP; remote images blocked until asked, then fetched through a signed proxy. Bot keys stored as hashes. Append-only audit log, including every sign-in and sign-out, with its size on disk and growth per year. |
+| Admin | Mailboxes grouped by domain with storage use, size and a health dot per mailbox; aliases, icons, invites and roles, bots and API keys, sign-in settings, sessions, audit log. Admin pages use the full address (`/admin/mailboxes/info@example.com`), so info@ can exist on several domains. Deleting a mailbox can keep its mail on the mail server. A reconciler repairs Stalwart drift every 5 minutes. |
+| Look | Light and dark themes, side menu or top tabs (Address book, Statistics and Server health at the foot of the menu, or behind ⋮ at the end of the tabs), works on phones. |
+
+## Roles
+
+| Role | Can |
+| --- | --- |
+| Viewer | Read and search the mailbox, with their own read/unread state. |
+| Drafter | Everything a Viewer can, plus write, edit and discard shared drafts. Can't send: a User reviews and sends. |
+| User | Everything a Drafter can, plus send, label, archive, star, trash, spam and assign. |
+| Manager | Everything a User can, plus manage the mailbox's people, bots and settings. |
+| Bot | Viewer, Drafter or User in every mailbox or in chosen ones, through its API key; never a Manager. Admin permissions are separate and chosen one by one. |
+| PoPosta admin | Creates mailboxes, domains and aliases, manages everyone, sees system settings and the audit log. Reads mail only where they are a member. |
+
+## Bots, the API and MCP
+
+The MCP server is at `/mcp` (Streamable HTTP, stateless, JSON responses).
+Every key is a bot's key (`ppb_…`; keys from older versions starting with
+`ppa_` keep working). What a bot gets:
+
+| Bot has | Gets |
+| --- | --- |
+| A role in mailboxes (Viewer, Drafter or User) | The mailbox tools there, limited by the role. A role in chosen mailboxes wins over the role in every mailbox. |
+| Admin permissions | The admin tools for those permissions: Admin (all of them, bots and keys too), Mailboxes, Domains, People, Health, Audit. |
+
+Bots are made with `create_bot` / `new_bot_key`, in Admin → Bots and API
+keys, or with `poposta-server admin-key` (full admin rights). The first one is
+printed in the log on first start.
+
+**Mailbox tools:** `list_mailboxes`, `list_threads`, `search_threads`,
+`find_contacts`, `get_thread`, `create_draft`, `update_draft`, `delete_draft`, `send_draft`,
+`update_thread`.
+
+**Admin tools:** `server_info` (what is set up and what is missing),
+`list_domains`, `add_domain`, `delete_domain`, `list_all_mailboxes`,
+`create_mailbox`, `update_mailbox`, `delete_mailbox` (asks for the address
+again; can keep the mail on the server), `add_alias`, `remove_alias`,
+`add_members`, `set_member_role`, `list_users`, `set_admin`, `create_bot`,
+`list_bots`, `update_bot`, `new_bot_key`, `delete_bot`, `sign_in_settings`,
+`set_sign_in_provider`, `browser_sign_in_link`, `audit_log`,
+`server_health` (disk and every mailbox's size and health, or one mailbox's
+checks).
+
+Every call goes through the same permission checks and audit log as the web
+app. Only bots with the Admin permission can create or change bots.
+
+### Giving a bot to someone
+
+`create_bot` (or **New bot** in Admin → Bots and API keys) returns the key
+once, with the setup for each client. For a bot on `support@`
+(`poposta-support`):
+
+```bash
+claude mcp add --transport http poposta-support https://mail.example.com/mcp --header "Authorization: Bearer ppb_…"
+```
+
+```bash
+export POPOSTA_SUPPORT_KEY=ppb_…
+```
+
+```bash
+codex mcp add poposta-support --url https://mail.example.com/mcp --bearer-token-env-var POPOSTA_SUPPORT_KEY
+```
+
+Hermes Agent, in `~/.hermes/config.yaml` (then `/reload-mcp`):
+
+```yaml
+mcp_servers:
+  poposta-support:
+    url: "https://mail.example.com/mcp"
+    headers:
+      Authorization: "Bearer ppb_…"
+```
+
+It also returns a prompt for the assistant that explains the bot's mailboxes,
+roles and rules (a Drafter puts every reply in a shared draft for the team to
+send).
+A new key replaces the old one at once.
+
+### Sign-in for people
+
+People use the web app through any OIDC provider (Zitadel, Keycloak,
+Authentik, Google, …). `set_sign_in_provider` saves the provider's settings
+and returns a one-time test link; the settings become active after one
+successful test sign-in by a PoPosta admin. `browser_sign_in_link` signs the
+admin in to the web app without a provider, for example to look around before
+one is set up.
