@@ -486,13 +486,15 @@ pub fn MailboxPage() -> impl IntoView {
                                 class:checked=move || selected.with(|s| s.contains(&k))
                                 id=format!("row-{i}") tabindex="0" aria-label=t.subject.clone()
                                 on:click=move |_| { cursor.set(i); open_row(&t_open); }>
-                                <input type="checkbox" aria-label="Select conversation" prop:checked=move || selected.with(|s| s.contains(&k2))
-                                    on:click=|ev| ev.stop_propagation()
-                                    on:change=move |ev| {
-                                        let on = event_target_checked(&ev);
-                                        let k = k3.clone();
-                                        selected.update(|s| { if on { s.insert(k); } else { s.remove(&k); } });
-                                    }/>
+                                // The whole left strip selects (easier to hit on a phone).
+                                <label class="row-check" on:click=|ev| ev.stop_propagation()>
+                                    <input type="checkbox" aria-label="Select conversation" prop:checked=move || selected.with(|s| s.contains(&k2))
+                                        on:change=move |ev| {
+                                            let on = event_target_checked(&ev);
+                                            let k = k3.clone();
+                                            selected.update(|s| { if on { s.insert(k); } else { s.remove(&k); } });
+                                        }/>
+                                </label>
                                 <button class="icon star" class:on=t.starred aria-label="Star" aria-pressed=t.starred.to_string() prop:disabled=!can_organize
                                     on:click=move |ev| {
                                         ev.stop_propagation();

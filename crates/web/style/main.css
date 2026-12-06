@@ -229,6 +229,7 @@ kbd { border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 5px; 
 .message time { color: var(--muted); text-align: right; white-space: nowrap; font-size: .8rem; font-variant-numeric: tabular-nums; }
 .unread time { color: var(--ink); font-weight: 650; }
 .star { width: 25px; }
+.row-check { display: inline-flex; align-items: center; cursor: pointer; }
 .star.on { color: var(--star); }
 .star.on svg { fill: var(--star-fill); }
 .tag-wrap { display: flex; align-items: center; gap: 5px; justify-content: flex-end; max-width: 260px; }
@@ -698,14 +699,27 @@ tbody.loading { opacity: .5; }
   .online .presence { font-size: .8rem; }
   .toolbar { padding-inline: 10px; }
   .tabbar { padding: 6px 8px; }
-  .message { grid-template-columns: 15px 24px minmax(0, 1fr) 55px; grid-template-rows: auto auto; gap: 2px 7px; padding: 7px 10px; }
-  .message input, .message .star { grid-row: 1 / 3; }
-  .sender { grid-column: 3; grid-row: 1; }
-  .summary { grid-column: 3; grid-row: 2; }
-  .sender .avatar, .tag-wrap { display: none; }
-  .message time { grid-column: 4; grid-row: 1; }
-  .message.with-mailbox { grid-template-columns: 15px 24px minmax(0, 1fr) 55px; }
+  /* List rows: checkbox strip | avatar | sender over subject | time over star */
+  .message, .message.with-mailbox { grid-template-columns: 46px 40px minmax(0, 1fr) auto; grid-template-rows: auto auto; gap: 3px 10px; min-height: 68px; padding: 10px 12px 10px 0; font-size: 1rem; }
+  .row-check { grid-column: 1; grid-row: 1 / 3; align-self: stretch; justify-content: center; margin: -10px 0; }
+  .row-check input { width: 22px; height: 22px; }
+  .sender { display: contents; }
+  .sender .avatar { grid-column: 2; grid-row: 1 / 3; width: 40px; height: 40px; font-size: .85rem; }
+  .sender > span:not(.avatar) { grid-column: 3; grid-row: 1; min-width: 0; font-weight: 500; }
+  .message.unread .sender > span:not(.avatar) { font-weight: 700; }
+  .summary { grid-column: 3; grid-row: 2; font-size: .93rem; }
+  .tag-wrap { display: none; }
+  .message time { grid-column: 4; grid-row: 1; font-size: .8rem; }
+  .message .star { grid-column: 4; grid-row: 2; justify-self: end; width: 34px; height: 30px; margin: -6px -8px -6px 0; }
+  .message.with-mailbox { grid-template-columns: 46px 40px minmax(0, 1fr) auto auto; }
+  .message.with-mailbox time { grid-column: 4 / 6; }
+  .message.with-mailbox .star { grid-column: 5; }
   .mailbox-col { grid-column: 4; grid-row: 2; justify-content: flex-end; }
+  .toolbar { padding-left: 4px; }
+  .toolbar > input[type=checkbox] { width: 22px; height: 22px; margin-left: 8px; }
+  /* Side menu: bigger targets, room above the phone's bottom edge */
+  .sidebar .nav-button { min-height: 46px; font-size: 1rem; }
+  .sidebar .sidebar-foot { padding-bottom: calc(32px + env(safe-area-inset-bottom)); }
   .mailbox-col .mbx-name { display: none; }
   .mailbox-col .mbx-chip { padding: 1px; }
   .list-scope { max-width: 140px; }
@@ -840,7 +854,7 @@ pre.ai-prompt { max-height: 260px; overflow: auto; white-space: pre-wrap; overfl
   .reading-pane .thread-content { padding-inline: clamp(16px, 2.5vw, 34px); }
   /* Narrow list: two-line rows. */
   .split.pane .message, .split.pane .message.with-mailbox { grid-template-columns: 15px 24px minmax(0, 1fr) auto; grid-template-rows: auto auto; gap: 2px 8px; padding: 8px 12px; }
-  .split.pane .message input, .split.pane .message .star { grid-row: 1 / 3; }
+  .split.pane .message .row-check, .split.pane .message .star { grid-row: 1 / 3; }
   .split.pane .sender { grid-column: 3; grid-row: 1; }
   .split.pane .summary { grid-column: 3 / 5; grid-row: 2; }
   .split.pane .snippet { display: none; }

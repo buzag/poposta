@@ -203,10 +203,13 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
             let t = thread_id.get_untracked();
             let next = order.iter().position(|(_, x)| *x == t).and_then(|i| order.get(i + 1).or_else(|| i.checked_sub(1).and_then(|p| order.get(p))));
             match next {
-                Some((slug, tid)) => navigate(
+                // In the reading pane the list stays and opens the next one;
+                // on the full-page view (phones) go to that conversation.
+                Some((slug, tid)) if pane => navigate(
                     &util::with_param(&location.pathname.get_untracked(), &location.search.get_untracked(), "open", Some(&format!("{slug}/{tid}"))),
                     Default::default(),
                 ),
+                Some((slug, tid)) => navigate(&format!("/i/{slug}/t/{tid}"), Default::default()),
                 None => go_back(),
             }
         }
