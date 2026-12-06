@@ -850,7 +850,7 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
                     </select>
                     <button class="primary" type="submit">"Add"</button>
                 </form>
-                <small class="hint">"Pick people from the list or type any email address; separate several with commas. Anyone who hasn’t signed in yet gets access on their first sign-in."</small>
+                <small class="hint">"Pick people from the list or type any email address; separate several with commas. People who already use PoPosta get access at once. Anyone else gets an invitation email from this mailbox: to sign in, they need an account at your sign-in provider with exactly that email address, marked as verified."</small>
                 </div>
                 <div class="help-block"><RolesHelp/></div>
             </section>
@@ -1075,7 +1075,7 @@ pub fn Users() -> impl IntoView {
             <Show when=move || show_invite.get()>
                 <form class="card form-grid" on:submit=invite>
                     <h2>"Invite a person"</h2>
-                    <p class="hint">"Sign-in goes through your identity provider, so PoPosta never creates passwords or sends invitation mail. When this person first signs in with the verified email below, they get these mailboxes. Someone who already signed in gets access immediately."</p>
+                    <p class="hint">"Someone who already uses PoPosta gets access at once. Anyone else gets an invitation email from the first mailbox below, and gets these mailboxes when they first sign in. PoPosta has no passwords of its own: they need an account at your sign-in provider with exactly this email address, marked as verified. Create it there first if they don't have one."</p>
                     <label>"Email"<input type="email" required=true autofocus=true placeholder="name@company.com" prop:value=move || email.get() on:input=move |ev| email.set(event_target_value(&ev))/></label>
                     <div>
                         <b class="field-title">"Mailboxes and roles"</b>
@@ -1550,7 +1550,6 @@ pub fn System() -> impl IntoView {
                     <h2>"Server"</h2>
                     <table class="kv">
                         {row("Public URL", i.public_url.clone())}
-                        {row("First PoPosta admin", i.first_admin.clone())}
                     </table>
                 </section>
                 <section class="card">
@@ -1715,7 +1714,7 @@ fn SignInSettings() -> impl IntoView {
                             {row("Scopes", i.scopes.clone())}
                             {row("Managed in", match i.source.as_str() {
                                 "database" => "This page".to_string(),
-                                "setup" => "Not set up yet: enter your provider below".to_string(),
+                                "setup" => "Not set up yet: click Change, enter your provider, then sign in with your own account. The first person who signs in becomes the PoPosta admin.".to_string(),
                                 _ => "poposta.env on the server".to_string(),
                             })}
                             <tr><th>"Last test"</th><td>{last}</td></tr>
@@ -1735,10 +1734,10 @@ fn SignInSettings() -> impl IntoView {
                             <li>"Redirect URI: "<code>{redirect}</code></li>
                             <li>"Turn on "<b>"Refresh token"</b>" and "<b>"User info inside ID token"</b>", so PoPosta gets email, verified-email and name."</li>
                             <li>"Click "<b>"Change"</b>" above and enter the issuer (your Zitadel URL), client ID and client secret."</li>
-                            <li>"You are sent to the provider to sign in once. The new settings go live only if that works and you sign in as a PoPosta admin, so a typo can't lock anyone out."</li>
+                            <li>"You are sent to the provider to sign in once. The new settings go live only if that works and you sign in as a PoPosta admin, so a typo can't lock anyone out. On a new install there is no admin yet: the first person who signs in becomes it."</li>
                             <li>"After changing something at the provider, click "<b>"Test sign-in"</b>" to check it again. The result is kept under "<b>"Last test"</b>"."</li>
                         </ol>
-                        <p class="hint">"People are keyed by issuer + subject; after a provider change they are re-linked by verified email on their next sign-in, and current sessions stay signed in. If sign-in ever breaks, set "<code>"POPOSTA_AUTH_FROM_ENV=true"</code>" in poposta.env and restart to fall back to the values there."</p>
+                        <p class="hint">"People are keyed by issuer + subject; after a provider change they are re-linked by verified email on their next sign-in, and current sessions stay signed in. If sign-in ever breaks, run "<code>"poposta-server sign-in-link"</code>" on the server (in Docker: "<code>"docker exec poposta poposta-server sign-in-link"</code>") for a one-time admin link, or set "<code>"POPOSTA_AUTH_FROM_ENV=true"</code>" in poposta.env and restart to fall back to the values there."</p>
                     </details>
                 }
             })}

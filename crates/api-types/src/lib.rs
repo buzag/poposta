@@ -868,7 +868,6 @@ pub struct SystemInfo {
     pub version: String,
     pub public_url: String,
     pub oidc_issuer: String,
-    pub first_admin: String,
     pub stalwart_url: String,
     pub stalwart_ok: bool,
     pub domains: Vec<String>,

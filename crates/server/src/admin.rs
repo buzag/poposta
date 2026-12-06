@@ -373,18 +373,19 @@ async fn st_delete(st: &Stalwart, principal: &str) {
 }
 
 /// Adds an existing user as a member, or records an invite that becomes a
-/// membership on that person's first sign-in.
-async fn invite_one(s: &AppState, by: &CurrentUser, inbox: &InboxRow, raw: &str, role: Role) -> ApiResult<()> {
+/// membership on that person's first sign-in. True for an invite (someone
+/// who has never signed in), who should get the invitation email.
+async fn invite_one(s: &AppState, by: &CurrentUser, inbox: &InboxRow, raw: &str, role: Role) -> ApiResult<bool> {
     let email = raw.trim().to_lowercase();
     if email.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     if !recipients::valid(&email) {
         return Err(AppError::BadRequest(format!("{email} is not a valid address")));
     }
     let existing: Option<(Uuid, bool)> =
         sqlx::query_as("SELECT id, kind = 'bot' FROM users WHERE lower(email) = $1").bind(&email).fetch_optional(&s.db).await?;
-    match existing {
+    let invited = match existing {
         Some((_, true)) => return Err(crate::bots::managed_elsewhere()),
         Some((uid, false)) => {
             sqlx::query(
@@ -397,6 +398,7 @@ async fn invite_one(s: &AppState, by: &CurrentUser, inbox: &InboxRow, raw: &str,
             .execute(&s.db)
             .await?;
             s.hub.to_user(uid, ServerMsg::MembershipChanged).await;
+            false
         }
         None => {
             sqlx::query(
@@ -409,15 +411,24 @@ async fn invite_one(s: &AppState, by: &CurrentUser, inbox: &InboxRow, raw: &str,
             .bind(by.id)
             .execute(&s.db)
             .await?;
+            true
         }
-    }
-    audit(&s.db, Some(by.id), Some(inbox.id), "member.invited", None, Some(&format!("{email} as {}", role.as_str())), "web").await
+    };
+    audit(&s.db, Some(by.id), Some(inbox.id), "member.invited", None, Some(&format!("{email} as {}", role.as_str())), "web").await?;
+    Ok(invited)
 }
 
 pub async fn invite(State(s): State<AppState>, user: CurrentUser, Path(inbox_ref): Path<String>, Json(req): Json<InviteRequest>) -> ApiResult<Json<AdminInbox>> {
     let inbox = require_manager(&s, &user, &inbox_ref).await?;
+    let mut new = Vec::new();
     for raw in &req.emails {
-        invite_one(&s, &user, &inbox, raw, req.role).await?;
+        if invite_one(&s, &user, &inbox, raw, req.role).await? {
+            new.push(raw.trim().to_lowercase());
+        }
+    }
+    // Failures are logged and audited; the invites stand either way.
+    for email in new {
+        crate::invitemail::try_send(&s, &user, &inbox, &email, &[(inbox.clone(), req.role)]).await;
     }
     Ok(Json(admin_inbox(&s.db, &inbox).await?))
 }
@@ -432,12 +443,23 @@ pub async fn admin_invite(State(s): State<AppState>, user: CurrentUser, Json(req
     if !recipients::valid(&email) {
         return Err(AppError::BadRequest(format!("{email} is not a valid address")));
     }
+    let mut invited = Vec::new();
     for m in &req.mailboxes {
         let inbox = access::inbox(&s.db, &m.inbox_id).await?;
-        invite_one(&s, &user, &inbox, &email, m.role).await?;
+        if invite_one(&s, &user, &inbox, &email, m.role).await? {
+            invited.push((inbox, m.role));
+        }
     }
     let n = req.mailboxes.len();
-    Ok(Json(ActionResult { undo_token: None, message: format!("{email} added to {n} mailbox{}", if n == 1 { "" } else { "es" }) }))
+    let mut message = format!("{email} added to {n} mailbox{}", if n == 1 { "" } else { "es" });
+    // One email for all mailboxes, from the first one that can send.
+    if let Some((from, _)) = invited.iter().find(|(i, _)| i.stalwart_account_id.is_some()) {
+        match crate::invitemail::try_send(&s, &user, from, &email, &invited).await {
+            None => message.push_str("; invitation email sent"),
+            Some(note) => message = format!("{message}, but {note}"),
+        }
+    }
+    Ok(Json(ActionResult { undo_token: None, message }))
 }
 
 /// Mailbox icon: a small square image the browser already cropped/resized.
@@ -845,7 +867,7 @@ pub async fn delete_user(State(s): State<AppState>, user: CurrentUser, Path(id):
         .await?
         .ok_or_else(|| AppError::NotFound("User not found".into()))?;
     if is_admin {
-        let (others,): (i64,) = sqlx::query_as("SELECT count(*) FROM users WHERE is_admin AND id <> $1").bind(id).fetch_one(&s.db).await?;
+        let (others,): (i64,) = sqlx::query_as(&format!("SELECT count(*) FROM users WHERE {} AND id <> $1", crate::firstadmin::REAL_ADMIN)).bind(id).fetch_one(&s.db).await?;
         if others == 0 {
             return Err(AppError::Conflict("The last PoPosta admin can't be deleted".into()));
         }
@@ -886,7 +908,9 @@ pub async fn set_invite_membership(
     let email = email.trim().to_lowercase();
     let inbox = access::inbox(&s.db, &req.inbox_id).await?;
     match req.role {
-        Some(role) => invite_one(&s, &user, &inbox, &email, role).await?,
+        Some(role) => {
+            invite_one(&s, &user, &inbox, &email, role).await?;
+        }
         None => {
             sqlx::query("DELETE FROM invites WHERE lower(email) = $1 AND inbox_id = $2").bind(&email).bind(inbox.id).execute(&s.db).await?;
             audit(&s.db, Some(user.id), Some(inbox.id), "invite.mailbox_removed", None, Some(&email), "web").await?;
@@ -922,7 +946,7 @@ pub async fn update_user(
     require_admin(&user)?;
     let id = Uuid::parse_str(&id).map_err(|_| AppError::NotFound("User not found".into()))?;
     if !req.is_admin {
-        let (admins,): (i64,) = sqlx::query_as("SELECT count(*) FROM users WHERE is_admin AND id <> $1")
+        let (admins,): (i64,) = sqlx::query_as(&format!("SELECT count(*) FROM users WHERE {} AND id <> $1", crate::firstadmin::REAL_ADMIN))
             .bind(id)
             .fetch_one(&s.db)
             .await?;
@@ -964,7 +988,6 @@ pub async fn system(State(s): State<AppState>, user: CurrentUser) -> ApiResult<J
         version: env!("CARGO_PKG_VERSION").to_string(),
         public_url: s.cfg.public_url.clone(),
         oidc_issuer: s.oidc.settings().issuer,
-        first_admin: s.cfg.first_admin_email.clone(),
         stalwart_url: s.cfg.stalwart.base_url.clone(),
         stalwart_ok: domains.is_ok(),
         domains: domains.map(|d| d.into_iter().map(|(_, n)| n).collect()).unwrap_or_default(),

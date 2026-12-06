@@ -8,7 +8,7 @@ New here? Start with the [README](README.md) and the [install guide](INSTALL.md)
 | Area | What you get |
 | --- | --- |
 | Mail engine | [Stalwart](https://stalw.art) 1.2 on Postgres does SMTP and storage. Group inboxes only; one service account reaches every inbox through one JMAP session. |
-| Sign-in | Standard OIDC (code flow + PKCE) with any provider (Zitadel, Dex, Keycloak, …). Settings are edited and tested from the admin UI; IdP refresh every 15 minutes ends sessions of disabled users. |
+| Sign-in | Standard OIDC (code flow + PKCE) with any provider (Zitadel, Dex, Keycloak, …). Settings are edited and tested from the admin UI; IdP refresh every 15 minutes ends sessions of disabled users. A new install starts with a setup link; the first person who signs in with the provider becomes the admin. `poposta-server sign-in-link` is the way back in when no admin can sign in. New people get an invitation email that says what account they need. |
 | Roles | Viewer, Drafter, User and Manager per mailbox, plus a global PoPosta admin flag. One permission check behind every API path. |
 | Read state | Per person: read rows, "mark all read" watermark, unread exceptions. |
 | Gmail behaviour | Labels, shared Inbox / Archive / Trash / Spam, archive for everyone, replies bring a thread back to the Inbox, Starred, Assigned to me, All mail. |

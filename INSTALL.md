@@ -49,13 +49,11 @@ On the server:
 docker run -d --name poposta --restart unless-stopped \
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
-  -e POPOSTA_FIRST_ADMIN=you@example.com \
   ghcr.io/buzag/poposta:0.2
 ```
 
 - `POPOSTA_PUBLIC_URL` is the address your team opens. PoPosta gets its
   HTTPS certificate for it on its own.
-- `POPOSTA_FIRST_ADMIN` is your email address: you become the first admin.
 - `:0.2` follows the 0.2 releases. Use `:latest` for the newest release.
 - Everything PoPosta stores lives in the `poposta` volume.
 
@@ -68,13 +66,38 @@ server.
 docker logs poposta
 ```
 
-The log shows two things, once:
+The log shows two things:
 
+- **A setup link** (`https://mail.example.com/setup/…`) that signs you in to
+  the web app as the *setup admin*: a temporary admin, for while there is no
+  sign-in provider yet.
 - **An admin key** (`ppb_…`) with a ready-made command for your AI
-  assistant. Copy it now: it is not shown again.
-- **A setup link** that signs you in to the web app as the first admin.
+  assistant. Copy it now: it is shown only once.
 
-Pick either way to continue:
+In short: **open the setup link, set everything up, then sign in with your
+sign-in provider. The first person who signs in becomes the PoPosta admin.**
+
+1. Open the setup link.
+2. In your sign-in provider (Zitadel, Keycloak, Authentik, Google…), create
+   an OpenID Connect app of type *Web* with the redirect address
+   `https://mail.example.com/auth/callback`. Your own account there needs a
+   verified email address.
+3. In PoPosta, go to **Admin → System settings → Sign-in provider**, click
+   **Change**, enter the issuer URL, client ID and client secret, and press
+   **Save and test sign-in**.
+4. Sign in at the provider with your own account. That makes you the
+   PoPosta admin and switches the provider on for everyone. The setup admin
+   hands over to you: the admin key and everything set up so far are now
+   yours, and the setup link stops working.
+
+Keep the setup link private until step 4: anyone who has it can sign in.
+Restarting the container before then prints a new one.
+
+Started with `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`? Then
+there is no setup link and the first person who signs in becomes the admin,
+so sign in yourself right after the first start.
+
+You can also do the setting up with your AI assistant, before or after step 4:
 
 **With an AI assistant (Claude Code, Codex, Hermes…).** Run the command from
 the log, for example:
@@ -87,13 +110,32 @@ Then just ask: *"Set up PoPosta for example.com: tell me which DNS records to
 publish, create support@ and info@, and invite anna@example.com to support@
 as a User."*
 
-**In the browser.** Open the setup link, go to **Admin → System settings**,
-enter your sign-in provider (issuer URL, client ID, client secret) and press
-**Save and test sign-in**. In your provider, allow the redirect address
-`https://mail.example.com/auth/callback`.
+Lost the admin key? `docker exec poposta poposta-server admin-key --email
+you@example.com` makes a new one.
 
-Lost the admin key? `docker exec poposta poposta-server admin-key` makes a
-new one.
+### If you lose admin access
+
+When no admin can sign in any more (the admin left, their provider account
+is gone, or the sign-in provider settings are broken), make a one-time
+sign-in link on the server:
+
+```bash
+docker exec poposta poposta-server sign-in-link
+```
+
+The link works once, within 15 minutes, and signs you in as the setup admin,
+with or without a working provider. Then fix the provider in
+**Admin → System settings**, or give someone admin rights in
+**Admin → People**. To make a specific person an admin and sign in as them:
+
+```bash
+docker exec poposta poposta-server sign-in-link --email you@example.com
+```
+
+When that person next signs in with the provider (with that verified email),
+the account is linked to them. If the provider settings themselves are
+broken, starting with `-e POPOSTA_AUTH_FROM_ENV=true` and `OIDC_*` uses
+those values instead.
 
 ## 4. Publish your domain's mail records
 
@@ -119,7 +161,11 @@ plain words. When everything is green, send a test mail to Gmail and back.
 ## 5. Create mailboxes and invite your team
 
 In **Admin → Mailboxes**, create your shared mailboxes (support@, info@…)
-and invite people with a role:
+and invite people by email with a role. Someone who hasn't used PoPosta yet
+gets an invitation email from the mailbox: where PoPosta is, and that they
+need an account at your sign-in provider with exactly that email address,
+marked as verified. Create those accounts first: PoPosta has no passwords of
+its own. The invitation waits 30 days for their first sign-in.
 
 | Role | Can |
 | --- | --- |
@@ -173,7 +219,8 @@ version.
 | No HTTPS certificate | The A record points at this server and port 443 is reachable from the internet. `docker logs poposta` shows the certificate steps. To test without hitting Let's Encrypt's limits, add `-e POPOSTA_ACME_STAGING=true`. |
 | No mail arrives | The MX record, and that port 25 is open in your firewall and at your provider. Server health shows what it sees. |
 | Mail lands in spam or bounces | SPF, DKIM, DMARC and reverse DNS on Server health, and the spam blocklist checks there. Outgoing port 25 must be open at your provider. |
-| People can't sign in | The redirect address `https://<your address>/auth/callback` is allowed in your provider, and **Save and test sign-in** passed. |
+| People can't sign in | The redirect address `https://<your address>/auth/callback` is allowed in your provider, and **Save and test sign-in** passed. Invited people need a provider account with exactly the invited email, marked verified. |
+| No admin can sign in | `docker exec poposta poposta-server sign-in-link`, see [If you lose admin access](#if-you-lose-admin-access). |
 | Something else | `docker logs poposta`, and the audit log in Admin. Open an issue on GitHub with what you see. |
 
 ## Reference
@@ -183,14 +230,14 @@ version.
 | Variable | Default | |
 | --- | --- | --- |
 | `POPOSTA_PUBLIC_URL` | `http://localhost:3000` | The address people open. With `https://`, PoPosta serves HTTPS on 443 with a Let's Encrypt certificate and cookies are secure-only. |
-| `POPOSTA_FIRST_ADMIN` | | Email of the first PoPosta admin. Required unless `OIDC_*` is set. |
 | `POPOSTA_TLS` | `auto` | `off` when a reverse proxy handles HTTPS in front of port 3000. |
 | `POPOSTA_ACME_EMAIL` | | Contact address for Let's Encrypt (certificate expiry warnings). |
 | `POPOSTA_ACME_STAGING` | `false` | `true` for Let's Encrypt test certificates. |
 | `POPOSTA_HTTPS_ADDR` | `0.0.0.0:443` | Where built-in HTTPS listens. |
 | `POPOSTA_MAIL_HOSTNAME` | host of the public URL | Mail server name (SMTP greeting, TLS). First start only. |
 | `POPOSTA_MAIL_DOMAIN` | the hostname without its first label | First mail domain (`mail.example.com` → `example.com`). First start only; add more domains in Admin. |
-| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | | Start with this sign-in provider instead of the setup link. |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | | Start with this sign-in provider instead of the setup link. The first person who signs in becomes the admin. |
+| `POPOSTA_AUTH_FROM_ENV` | `false` | `true` uses `OIDC_*` even when the provider was set in the admin UI: the way back if those settings break. |
 | `STALWART_ACME` | `false` | `true` lets Stalwart get its own certificate over port 443. Only with `POPOSTA_TLS=off`: with built-in HTTPS, PoPosta holds 443, moves Stalwart's HTTPS listener to 8443 and gives Stalwart its certificate. |
 | `DATABASE_URL` | bundled Postgres | Use your own Postgres instead. |
 | `STALWART_URL` | bundled Stalwart | Use your own Stalwart 1.2 instead; then also set `STALWART_ADMIN_USER`, `STALWART_ADMIN_SECRET`, `STALWART_SERVICE_USER` and `STALWART_SERVICE_SECRET`. |
@@ -242,7 +289,11 @@ that opens only SMTP, HTTPS and WireGuard.
 ### Command-line helpers
 
 ```bash
-docker exec poposta poposta-server admin-key --name "My laptop" --expires-days 90
+docker exec poposta poposta-server admin-key --email you@example.com --name "My laptop" --expires-days 90
+```
+
+```bash
+docker exec poposta poposta-server sign-in-link --email you@example.com
 ```
 
 ```bash

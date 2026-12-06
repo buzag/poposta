@@ -3,7 +3,7 @@
 #
 #   docker build -t poposta .
 #   docker run -d --name poposta -p 443:443 -p 25:25 -v poposta:/data \
-#     -e POPOSTA_FIRST_ADMIN=you@example.com poposta
+#     -e POPOSTA_PUBLIC_URL=https://mail.example.com poposta
 
 ARG STALWART_VERSION=v1.2.2
 

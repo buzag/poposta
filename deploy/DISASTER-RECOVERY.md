@@ -214,8 +214,7 @@ docker run --rm --entrypoint bash -v poposta:/data ghcr.io/buzag/poposta:0.4.2 -
 ```
 
 **4. Start the container** with the same `docker run` command as before
-(the same `POPOSTA_PUBLIC_URL`, and `POPOSTA_FIRST_ADMIN` or `OIDC_*` if it
-had them).
+(the same `POPOSTA_PUBLIC_URL`, and `OIDC_*` if it had them).
 
 Tested with 0.1.0: a mail delivered before the backup was served by the
 restored Stalwart, both from the SQL file and from a volume archive.

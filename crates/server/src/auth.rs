@@ -228,68 +228,40 @@ pub async fn startup_settings(cfg: &crate::config::Config, db: &sqlx::PgPool) ->
         if env_override() {
             anyhow::bail!("POPOSTA_AUTH_FROM_ENV is set, but OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET are not");
         }
-        if cfg.first_admin_email.is_empty() {
-            anyhow::bail!(
-                "no sign-in provider configured: set POPOSTA_FIRST_ADMIN to your email to finish setup in the browser, \
-                 or set OIDC_ISSUER, OIDC_CLIENT_ID and OIDC_CLIENT_SECRET"
-            );
-        }
         return Ok((None, "setup"));
     }
     Ok((Some(env), "environment"))
 }
 
-/// Logs the one-time setup link while no sign-in provider is configured.
+/// Logs the setup link while no sign-in provider is configured.
 pub fn announce_setup(cfg: &crate::config::Config, token: &str) {
     let url = format!("{}/setup/{token}", cfg.public_url.trim_end_matches('/'));
     let line = "=".repeat(72);
     // Plain stdout so it stands out in `docker logs`.
     println!(
-        "\n{line}\n PoPosta has no sign-in provider yet.\n\n Open this link to sign in as {} and finish setup\n (Admin → System settings → Sign-in provider):\n\n   {url}\n\n The link works until a sign-in provider is active; a restart makes a new one.\n{line}\n",
-        cfg.first_admin_email
+        "\n{line}\n PoPosta isn't set up yet: it has no sign-in provider.\n\n 1. Open this setup link. It signs you in as the setup admin:\n\n      {url}\n\n 2. Set everything up. In Admin → System settings → Sign-in provider,\n    enter your OpenID Connect provider and click \"Test sign-in\".\n\n 3. Sign in there with your own account. The first person who signs in\n    becomes the PoPosta admin, and the provider is switched on.\n\n Keep the link private: it works for anyone until step 3. After that it\n stops working; a restart before then makes a new one.\n{line}\n"
     );
 }
 
 pub(crate) const SETUP_ISSUER: &str = "poposta:setup";
 const SETUP_SESSION_DAYS: i64 = 1;
 
-/// Setup mode only: the link from the server log signs in POPOSTA_FIRST_ADMIN
-/// without a provider, so they can configure one. The user is re-linked to
-/// the real provider by verified email at the activating test sign-in.
+/// Setup mode only: the link from the server log signs in the setup admin
+/// without a provider, so they can configure one. The first person to sign
+/// in with the provider takes over from the setup admin (see `firstadmin`).
 pub async fn setup_login(
     State(s): State<AppState>,
     meta: ClientMeta,
     jar: CookieJar,
     axum::extract::Path(token): axum::extract::Path<String>,
 ) -> ApiResult<Response> {
-    let valid = s.oidc.is_setup_mode()
-        && !s.cfg.first_admin_email.is_empty()
-        && ct_eq(hash_token(&token).as_bytes(), s.setup_token_hash.as_bytes());
+    let valid = s.oidc.is_setup_mode() && ct_eq(hash_token(&token).as_bytes(), s.setup_token_hash.as_bytes());
     if !valid {
         return Ok(Redirect::to("/login").into_response());
     }
-    let email = s.cfg.first_admin_email.clone();
-    let existing: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1").bind(&email).fetch_optional(&s.db).await?;
-    let user_id = match existing {
-        Some((id,)) => {
-            sqlx::query("UPDATE users SET is_admin = true, last_login = now() WHERE id = $1").bind(id).execute(&s.db).await?;
-            id
-        }
-        None => {
-            let id = Uuid::new_v4();
-            let name = email.split('@').next().unwrap_or(&email).to_string();
-            sqlx::query("INSERT INTO users (id, oidc_issuer, oidc_subject, email, name, is_admin, last_login) VALUES ($1,$2,$3,$4,$5,true,now())")
-                .bind(id)
-                .bind(SETUP_ISSUER)
-                .bind(&email)
-                .bind(&email)
-                .bind(&name)
-                .execute(&s.db)
-                .await?;
-            id
-        }
-    };
-    crate::admin::audit(&s.db, Some(user_id), None, "auth.setup_login", None, Some(&email), "web").await?;
+    let user_id = crate::firstadmin::setup_user(&s.db).await?;
+    sqlx::query("UPDATE users SET last_login = now() WHERE id = $1").bind(user_id).execute(&s.db).await?;
+    crate::admin::audit(&s.db, Some(user_id), None, "auth.setup_login", None, Some(&client_line(&meta)), "web").await?;
     let jar = start_session(&s, jar, user_id, None, &meta, SETUP_SESSION_DAYS).await?;
     Ok((jar, Redirect::to("/admin/system")).into_response())
 }
@@ -322,11 +294,12 @@ fn setup_mode_page() -> Response {
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <body style="font-family:system-ui,sans-serif;max-width:34rem;margin:15vh auto;padding:0 1.5rem;line-height:1.5">
 <h1 style="font-size:1.4rem">PoPosta isn't set up yet</h1>
-<p>No sign-in provider is configured. The server printed a one-time setup link
-for the first admin in its log. On the server, run:</p>
+<p>No sign-in provider is configured yet. The server printed a setup link
+in its log. On the server, run:</p>
 <pre style="background:#f3f3f3;padding:.75rem;border-radius:6px">docker logs poposta</pre>
 <p>Open the link, then add your sign-in provider under
-<b>Admin → System settings</b>.</p></body>"#;
+<b>Admin → System settings</b> and click <b>Test sign-in</b>. The first person
+who signs in there becomes the PoPosta admin.</p></body>"#;
     (axum::http::StatusCode::SERVICE_UNAVAILABLE, axum::response::Html(body)).into_response()
 }
 
@@ -474,9 +447,11 @@ async fn finish_check(s: &AppState, code: String, verifier: String, nonce: Strin
     Ok(Redirect::to("/admin/system?auth=tested").into_response())
 }
 
-/// Finishes a test sign-in: the pending settings go live only if the person
-/// who signed in is a PoPosta admin (so nobody can be locked out).
-async fn finish_test(s: &AppState, code: String, verifier: String, nonce: String) -> ApiResult<Response> {
+/// Finishes a test sign-in. The pending settings go live only if the person
+/// who signed in is a PoPosta admin, or becomes the first admin because there
+/// is none yet (so nobody can be locked out). The browser is then signed in
+/// as that person.
+async fn finish_test(s: &AppState, jar: CookieJar, meta: &ClientMeta, code: String, verifier: String, nonce: String) -> ApiResult<Response> {
     let Some(pending) = load_settings(&s.db, PENDING).await? else {
         return Ok(system_page_with("auth_error", "The new settings were discarded meanwhile."));
     };
@@ -492,36 +467,31 @@ async fn finish_test(s: &AppState, code: String, verifier: String, nonce: String
         let msg = format!("{} is not a verified email at the provider; turn on verified email (or user info in the ID token).", who.email);
         return test_failed(s, None, &pending, msg).await;
     }
-    let admin: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1 AND is_admin")
+    let admin: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1 AND is_admin AND kind = 'person'")
         .bind(&who.email)
         .fetch_optional(&s.db)
         .await?;
-    let Some((admin_id,)) = admin else {
+    let first = !crate::firstadmin::any_admin(&s.db).await?;
+    if admin.is_none() && !first {
         let msg = format!("Signed in as {}, which is not a PoPosta admin here. Test with an admin's email so someone can still manage PoPosta.", who.email);
         return test_failed(s, None, &pending, msg).await;
-    };
+    }
     let old = s.oidc.settings();
-    save_settings(&s.db, "", &pending, admin_id).await?;
-    delete_settings(&s.db, PENDING).await?;
-    s.oidc.set(oidc, "database");
     if old.issuer != pending.issuer || old.client_id != pending.client_id {
         // Refresh tokens belong to the old provider/client: stop checking them
-        // (sessions stay valid until they expire), and re-link the admin now.
+        // (sessions stay valid until they expire).
         sqlx::query("UPDATE sessions SET idp_refresh_token = NULL").execute(&s.db).await?;
-        let id = upsert_user(s, &who.subject, &who.email, who.verified, &who.name).await?;
-        if who.refresh.is_some() {
-            sqlx::query("UPDATE sessions SET idp_refresh_token = $2, idp_checked_at = now() WHERE user_id = $1")
-                .bind(id)
-                .bind(&who.refresh)
-                .execute(&s.db)
-                .await?;
-        }
     }
-    record_test(&s.db, Some(admin_id), &pending, true, &format!("Signed in as {}; settings activated", who.email)).await?;
-    crate::admin::audit(&s.db, Some(admin_id), None, "auth.settings_activated", None, Some(&format!("{} · {}", pending.issuer, pending.client_id)), "web")
-        .await?;
+    let id = upsert_user(s, &pending.issuer, &who.subject, &who.email, who.verified, &who.name).await?;
+    save_settings(&s.db, "", &pending, id).await?;
+    delete_settings(&s.db, PENDING).await?;
+    s.oidc.set(oidc, "database");
+    let done = if first { format!("Signed in as {}, now the PoPosta admin; settings activated", who.email) } else { format!("Signed in as {}; settings activated", who.email) };
+    record_test(&s.db, Some(id), &pending, true, &done).await?;
+    crate::admin::audit(&s.db, Some(id), None, "auth.settings_activated", None, Some(&format!("{} · {}", pending.issuer, pending.client_id)), "web").await?;
     tracing::info!(issuer = %pending.issuer, "sign-in provider settings activated");
-    Ok(Redirect::to("/admin/system?auth=activated").into_response())
+    let jar = start_session(s, jar, id, who.refresh, meta, SESSION_DAYS).await?;
+    Ok((jar, Redirect::to("/admin/system?auth=activated")).into_response())
 }
 
 #[derive(Deserialize)]
@@ -565,7 +535,7 @@ pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJa
         return Err(AppError::BadRequest("Sign-in expired, please try again".into()));
     };
     if purpose == "test" {
-        return finish_test(&s, code, verifier, nonce).await;
+        return finish_test(&s, jar, &meta, code, verifier, nonce).await;
     }
     if purpose == "check" {
         return finish_check(&s, code, verifier, nonce).await;
@@ -581,7 +551,7 @@ pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJa
     };
     let (subject, email, verified, name, refresh) = (who.subject, who.email, who.verified, who.name, who.refresh);
 
-    let user_id = upsert_user(&s, &subject, &email, verified, &name).await?;
+    let user_id = upsert_user(&s, &oidc.settings.issuer, &subject, &email, verified, &name).await?;
     let jar = start_session(&s, jar, user_id, refresh, &meta, SESSION_DAYS).await?;
     let detail = format!("{email} · {}", client_line(&meta));
     crate::admin::audit(&s.db, Some(user_id), None, "auth.login", None, Some(&detail), "web").await?;
@@ -631,56 +601,69 @@ fn time_days(d: i64) -> time::Duration {
     time::Duration::days(d)
 }
 
-async fn upsert_user(s: &AppState, subject: &str, email: &str, verified: bool, name: &str) -> ApiResult<Uuid> {
-    let issuer = &s.oidc.settings().issuer;
-    let make_admin = !s.cfg.first_admin_email.is_empty() && s.cfg.first_admin_email == email;
+/// Finds or creates the user who just signed in with the provider at `issuer`.
+/// The first person to sign in while no admin exists becomes the admin and
+/// takes over the setup admin (see `firstadmin`).
+async fn upsert_user(s: &AppState, issuer: &str, subject: &str, email: &str, verified: bool, name: &str) -> ApiResult<Uuid> {
+    let mut tx = s.db.begin().await?;
+    crate::firstadmin::lock(&mut tx).await?;
+    let first = !crate::firstadmin::admin_exists(&mut tx).await?;
+    let setup = crate::firstadmin::setup_id(&mut tx).await?;
     let existing: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE oidc_issuer = $1 AND oidc_subject = $2")
         .bind(issuer)
         .bind(subject)
-        .fetch_optional(&s.db)
+        .fetch_optional(&mut *tx)
         .await?;
-    let id = if let Some((id,)) = existing {
-        sqlx::query("UPDATE users SET email = $2, name = $3, last_login = now(), is_admin = is_admin OR $4 WHERE id = $1")
-            .bind(id)
+    // After a provider change, or for an admin named by email: re-link by verified email.
+    let by_email: Option<(Uuid,)> = match (existing, verified) {
+        (None, true) => sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1").bind(email).fetch_optional(&mut *tx).await?,
+        _ => None,
+    };
+    let id = if let Some((id,)) = existing.or(by_email) {
+        sqlx::query(
+            "UPDATE users SET oidc_issuer = $2, oidc_subject = $3, email = $4, name = $5, last_login = now(), is_admin = is_admin OR $6 WHERE id = $1",
+        )
+        .bind(id)
+        .bind(issuer)
+        .bind(subject)
+        .bind(email)
+        .bind(name)
+        .bind(first)
+        .execute(&mut *tx)
+        .await?;
+        id
+    } else if let (true, Some(setup)) = (first, setup) {
+        // The first admin becomes the setup admin's row: its session, keys and history.
+        sqlx::query("UPDATE users SET oidc_issuer = $2, oidc_subject = $3, email = $4, name = $5, last_login = now(), is_admin = true WHERE id = $1")
+            .bind(setup)
+            .bind(issuer)
+            .bind(subject)
             .bind(email)
             .bind(name)
-            .bind(make_admin)
-            .execute(&s.db)
+            .execute(&mut *tx)
             .await?;
-        id
+        setup
     } else {
-        // After a provider change, re-link by verified email.
-        let by_email: Option<(Uuid,)> = if verified {
-            sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1").bind(email).fetch_optional(&s.db).await?
-        } else {
-            None
-        };
-        if let Some((id,)) = by_email {
-            sqlx::query(
-                "UPDATE users SET oidc_issuer = $2, oidc_subject = $3, name = $4, last_login = now(), is_admin = is_admin OR $5 WHERE id = $1",
-            )
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO users (id, oidc_issuer, oidc_subject, email, name, is_admin, last_login) VALUES ($1,$2,$3,$4,$5,$6,now())")
             .bind(id)
             .bind(issuer)
             .bind(subject)
+            .bind(email)
             .bind(name)
-            .bind(make_admin)
-            .execute(&s.db)
+            .bind(first)
+            .execute(&mut *tx)
             .await?;
-            id
-        } else {
-            let id = Uuid::new_v4();
-            sqlx::query("INSERT INTO users (id, oidc_issuer, oidc_subject, email, name, is_admin, last_login) VALUES ($1,$2,$3,$4,$5,$6,now())")
-                .bind(id)
-                .bind(issuer)
-                .bind(subject)
-                .bind(email)
-                .bind(name)
-                .bind(make_admin)
-                .execute(&s.db)
-                .await?;
-            id
-        }
+        id
     };
+    if first {
+        crate::firstadmin::hand_over(&mut tx, setup, id).await?;
+    }
+    tx.commit().await?;
+    if first {
+        tracing::info!(%email, "first sign-in: now the PoPosta admin");
+        crate::admin::audit(&s.db, Some(id), None, "user.admin_granted", None, Some(&format!("{email}: first sign-in")), "web").await?;
+    }
     if verified {
         // Invites become memberships on the first login with that verified email.
         let accepted = sqlx::query(

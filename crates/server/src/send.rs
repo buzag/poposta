@@ -572,7 +572,7 @@ async fn send_due(s: &AppState) -> ApiResult<()> {
     Ok(())
 }
 
-async fn identity_for(s: &AppState, account: &str, inbox: &InboxRow, from: &str) -> ApiResult<String> {
+pub(crate) async fn identity_for(s: &AppState, account: &str, inbox: &InboxRow, from: &str) -> ApiResult<String> {
     let r = s.st.jmap(vec![json!(["Identity/get", {"accountId": account}, "0"])]).await?;
     if let Some(i) = list(r.get("0")?).into_iter().find(|i| i["email"].as_str().is_some_and(|e| e.eq_ignore_ascii_case(from))) {
         return Ok(s_(&i["id"]));

@@ -527,14 +527,13 @@
     <div class="steps">
       <div class="step"><h3>Point a name at your server</h3><p>An A record for <code>mail.example.com</code>, and the same name as the IP address's reverse DNS at your hosting provider.</p></div>
       <div class="step"><h3>Run one command</h3><p>PoPosta sets up its database and mail server and gets its HTTPS certificate. The log shows an admin key and a setup link.</p></div>
-      <div class="step"><h3>Ask, or click</h3><p>Give the key to your AI assistant and ask it to set things up, or open the setup link. Then publish the DNS records it lists.</p></div>
+      <div class="step"><h3>Ask, or click</h3><p>Open the setup link and connect your sign-in provider: the first person who signs in becomes the admin. Or give the key to your AI assistant and ask. Then publish the DNS records it lists.</p></div>
     </div>
     <div class="code">
       <button class="copy-btn" type="button" data-copy="install-cmd">Copy</button>
 <pre id="install-cmd">docker run -d --name poposta --restart unless-stopped \
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
-  -e POPOSTA_FIRST_ADMIN=you@example.com \
   ghcr.io/buzag/poposta:0.2</pre>
     </div>
     <p class="center" style="margin-top:22px"><a class="btn" href="https://github.com/buzag/poposta/blob/main/INSTALL.md">Read the step-by-step install guide →</a></p>

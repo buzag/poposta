@@ -15,8 +15,10 @@ mod auth;
 mod bots;
 mod config;
 mod error;
+mod firstadmin;
 mod health;
 mod html;
+mod invitemail;
 mod live;
 mod mailindex;
 mod mcp;
@@ -111,7 +113,13 @@ async fn main() -> anyhow::Result<()> {
     if args.get(1).map(String::as_str) == Some("admin-key") {
         return adminkeys::cli(&db, &cfg, &args[2..]).await;
     }
+    if args.get(1).map(String::as_str) == Some("sign-in-link") {
+        return adminkeys::sign_in_link_cli(&db, &cfg, &args[2..]).await;
+    }
     tracing::info!(version = %version(), "starting PoPosta");
+    if std::env::var("POPOSTA_FIRST_ADMIN").is_ok_and(|v| !v.trim().is_empty()) {
+        tracing::warn!("POPOSTA_FIRST_ADMIN is no longer used and can be removed: the first person who signs in with the sign-in provider becomes the admin");
+    }
     adminkeys::first_start(&db, &cfg).await.map_err(|e| anyhow::anyhow!("first admin key: {e}"))?;
 
     let hub = live::Hub::new(db.clone());

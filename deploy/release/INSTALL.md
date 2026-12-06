@@ -38,7 +38,11 @@ Postgres and Stalwart; this tarball is for running them yourself.
    `poposta-server stalwart-free-https-port` (restart Stalwart if it prints
    `restart`).
 5. Install `poposta.service`, then `systemctl enable --now poposta` and
-   `journalctl -u poposta` for the first admin key and setup link.
+   `journalctl -u poposta` for the setup link and the first admin key. Open
+   the link, set your sign-in provider in Admin → System settings and sign in:
+   the first person who signs in becomes the admin. Lost admin access later?
+   `poposta-server sign-in-link` (with the env file loaded) prints a one-time
+   admin sign-in link.
 
 ## Upgrade
 

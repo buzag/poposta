@@ -121,7 +121,7 @@ pub fn tools() -> Value {
          "inputSchema": {"type": "object", "properties": {"mailbox": mailbox, "address": {"type": "string"}}, "required": ["mailbox", "address"]},
          "description": "Stops an alias delivering into the mailbox.", "annotations": destructive},
         {"name": "add_members", "title": "Add people to a mailbox",
-         "description": "Adds people by email with a role. People who never signed in get an invitation that applies at their first sign-in to the web app.",
+         "description": "Adds people by email with a role. People who never signed in get an invitation email from the mailbox (what they need to sign in), and the access applies at their first sign-in to the web app.",
          "inputSchema": {"type": "object", "properties": {
              "mailbox": mailbox, "emails": {"type": "string", "description": "Comma-separated email addresses"}, "role": role,
          }, "required": ["mailbox", "emails", "role"]}},

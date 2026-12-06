@@ -63,7 +63,6 @@ You need a Linux server with Docker, a domain, and ports 25 and 443 open.
 docker run -d --name poposta --restart unless-stopped \
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
-  -e POPOSTA_FIRST_ADMIN=you@example.com \
   ghcr.io/buzag/poposta:0.2
 ```
 
@@ -71,9 +70,11 @@ docker run -d --name poposta --restart unless-stopped \
 docker logs poposta
 ```
 
-The log shows an admin key for your AI assistant and a setup link for the
-browser. The [install guide](INSTALL.md) walks you through DNS, sign-in,
-mailboxes and backups, step by step.
+The log shows a setup link for the browser and an admin key for your AI
+assistant. Open the link, set everything up and connect your sign-in
+provider: the first person who signs in with it becomes the admin. The
+[install guide](INSTALL.md) walks you through DNS, sign-in, mailboxes and
+backups, step by step.
 
 ## How it fits together
 

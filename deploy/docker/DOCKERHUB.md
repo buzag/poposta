@@ -41,7 +41,6 @@ Point a DNS name (e.g. `mail.example.com`) at the server, then:
 docker run -d --name poposta --restart unless-stopped \
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
-  -e POPOSTA_FIRST_ADMIN=you@example.com \
   poposta/poposta:latest
 ```
 
@@ -49,15 +48,19 @@ docker run -d --name poposta --restart unless-stopped \
 docker logs poposta
 ```
 
-The log shows, once:
+The log shows:
 
 - an **admin key** (`ppb_…`) with ready-to-paste commands for your AI
   assistant, e.g.
   `claude mcp add --transport http poposta-admin https://mail.example.com/mcp --header "Authorization: Bearer ppb_…"`.
   Then ask it: *"Add example.com, tell me the DNS records, create support@
   and add anna@example.com as a User."*
-- a **setup link** to sign in as `POPOSTA_FIRST_ADMIN` and connect your
-  OIDC sign-in provider (Zitadel, Keycloak, Authentik, …).
+- a **setup link**: open it, connect your OIDC sign-in provider (Zitadel,
+  Keycloak, Authentik, …) in Admin → System settings, and sign in there with
+  your own account. The first person who signs in becomes the admin.
+
+Lost admin access? `docker exec poposta poposta-server sign-in-link` prints a
+one-time admin sign-in link.
 
 ## Tags
 
@@ -92,12 +95,11 @@ shows how to restore.
 | Variable | Default | |
 | --- | --- | --- |
 | `POPOSTA_PUBLIC_URL` | `http://localhost:3000` | The address people open. With `https://`, HTTPS on 443 with Let's Encrypt. |
-| `POPOSTA_FIRST_ADMIN` | | Email of the first admin. Required unless `OIDC_*` is set. |
 | `POPOSTA_TLS` | `auto` | `off` behind a reverse proxy that handles HTTPS (publish 3000). |
 | `POPOSTA_ACME_EMAIL` | | Contact address for Let's Encrypt. |
 | `POPOSTA_MAIL_HOSTNAME` | host of the public URL | Mail server name. First start only. |
 | `POPOSTA_MAIL_DOMAIN` | hostname without its first label | First mail domain. First start only. |
-| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | | Start with this sign-in provider instead of the setup link. |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | | Start with this sign-in provider instead of the setup link. The first person who signs in becomes the admin. |
 | `DATABASE_URL` | bundled Postgres | Use your own Postgres. |
 | `STALWART_URL` | bundled Stalwart | Use your own Stalwart 1.2 (plus its admin and service credentials). |
 
