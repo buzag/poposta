@@ -279,55 +279,118 @@ async fn server_checks(state: &AppState) -> Vec<Check> {
 }
 
 /// Outgoing mail that has waited in the queue for over an hour. Stalwart's
-/// queue ids are remembered between runs to know how long each has waited.
+/// own DMARC and TLS reports are left out of the warning: it sends them an
+/// hour or two after queueing them on purpose, every night.
 async fn queue_check(state: &AppState) -> Check {
-    static FIRST_SEEN: OnceLock<Mutex<HashMap<String, DateTime<Utc>>>> = OnceLock::new();
-    let ids: Result<Vec<String>, String> = async {
+    let msgs: Result<Vec<serde_json::Value>, String> = async {
         let aid = state.st.admin_account_id().await.map_err(|e| e.to_string())?;
         let r = state
             .st
-            .admin(vec![json!(["x:QueuedMessage/query", {"accountId": aid}, "0"])])
+            .admin(vec![
+                json!(["x:QueuedMessage/query", {"accountId": aid}, "0"]),
+                json!(["x:QueuedMessage/get", {
+                    "accountId": aid,
+                    "#ids": {"resultOf": "0", "name": "x:QueuedMessage/query", "path": "/ids"},
+                    "properties": ["createdAt", "flags", "recipients"],
+                }, "1"]),
+            ])
             .await
             .map_err(|e| e.to_string())?;
-        let body = r.get("0").map_err(|e| e.to_string())?;
-        Ok(body["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default())
+        let body = r.get("1").map_err(|e| e.to_string())?;
+        Ok(body["list"].as_array().cloned().unwrap_or_default())
     }
     .await;
-    let ids = match ids {
-        Ok(i) => i,
-        Err(e) => return check("queue", None, Note, "Outgoing mail queue", format!("could not read: {e}")),
-    };
-    let now = Utc::now();
-    let oldest = {
-        let mut seen = FIRST_SEEN.get_or_init(Default::default).lock().unwrap();
-        seen.retain(|id, _| ids.contains(id));
-        for id in &ids {
-            seen.entry(id.clone()).or_insert(now);
-        }
-        seen.values().min().copied()
-    };
-    let hours = oldest.map(|o| (now - o).num_minutes() as f64 / 60.0).unwrap_or(0.0);
+    match msgs {
+        Ok(m) => queue_summary(&m.iter().map(QueuedMsg::from_json).collect::<Vec<_>>(), Utc::now()),
+        Err(e) => check("queue", None, Note, "Outgoing mail queue", format!("could not read: {e}")),
+    }
+}
+
+/// What the queue check needs to know about one queued message.
+#[derive(Debug, Clone, PartialEq)]
+struct QueuedMsg {
+    created: Option<DateTime<Utc>>,
+    /// A report Stalwart sends by itself (DMARC, TLS), not mail from a user.
+    report: bool,
+    to: Vec<String>,
+    /// The last delivery error, if delivery was tried and failed.
+    error: Option<String>,
+}
+
+impl QueuedMsg {
+    fn from_json(m: &serde_json::Value) -> QueuedMsg {
+        let rcpts = m["recipients"].as_object();
+        let report = m["flags"]["report"].as_bool().unwrap_or(false)
+            || rcpts.is_some_and(|r| !r.is_empty() && r.values().all(|v| v["queueName"] == "report"));
+        let to = rcpts.map(|r| r.keys().cloned().collect()).unwrap_or_default();
+        let error = rcpts.and_then(|r| {
+            r.values().find_map(|v| {
+                let st = &v["status"];
+                if !matches!(st["@type"].as_str(), Some("TemporaryFailure" | "PermanentFailure")) {
+                    return None;
+                }
+                let text = |k: &str| st[k].as_str().map(str::trim).filter(|s| !s.is_empty());
+                let code = st["responseCode"].as_u64().map(|c| format!("{c} ")).unwrap_or_default();
+                let msg = text("responseMessage").or(text("errorMessage")).unwrap_or("delivery failed");
+                Some(match text("responseHostname") {
+                    Some(h) => format!("{h}: {code}{msg}"),
+                    None => format!("{code}{msg}"),
+                })
+            })
+        });
+        let created = m["createdAt"].as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()).map(|d| d.with_timezone(&Utc));
+        QueuedMsg { created, report, to, error }
+    }
+}
+
+/// "a@x, b@y and 3 more"
+fn list_addresses(to: &[String]) -> String {
+    let mut all: Vec<&str> = to.iter().map(String::as_str).collect();
+    all.sort();
+    all.dedup();
+    const SHOW: usize = 3;
+    if all.len() <= SHOW {
+        all.join(", ")
+    } else {
+        format!("{} and {} more", all[..SHOW].join(", "), all.len() - SHOW)
+    }
+}
+
+fn queue_summary(msgs: &[QueuedMsg], now: DateTime<Utc>) -> Check {
+    let (reports, mail): (Vec<&QueuedMsg>, Vec<&QueuedMsg>) = msgs.iter().partition(|m| m.report);
+    let oldest = mail.iter().filter_map(|m| m.created).min();
+    let hours = oldest.map(|o| (now - o).num_minutes().max(0) as f64 / 60.0).unwrap_or(0.0);
     // Too old, or too many: a small team's queue is normally empty.
-    let status = if hours >= 6.0 || ids.len() >= 100 {
+    let status = if hours >= 6.0 || mail.len() >= 100 {
         Fail
-    } else if hours >= 1.0 || ids.len() >= 20 {
+    } else if hours >= 1.0 || mail.len() >= 20 {
         Warn
     } else {
         Good
     };
-    let detail = if ids.is_empty() {
-        "empty".to_string()
-    } else {
-        let count = if ids.len() == 1 { "1 message".to_string() } else { format!("{} messages", ids.len()) };
+    let mut parts = Vec::new();
+    if !mail.is_empty() {
+        let count = if mail.len() == 1 { "1 message".to_string() } else { format!("{} messages", mail.len()) };
         let minutes = (hours * 60.0).round() as i64;
         let age = match minutes {
             0 => String::new(),
-            1 => ", the oldest for at least 1 minute".to_string(),
-            m if m < 60 => format!(", the oldest for at least {m} minutes"),
-            _ => format!(", the oldest for at least {hours:.1} hours"),
+            1 => ", the oldest for 1 minute".to_string(),
+            m if m < 60 => format!(", the oldest for {m} minutes"),
+            _ => format!(", the oldest for {hours:.1} hours"),
         };
-        format!("{count} waiting to be delivered{age}")
-    };
+        let to: Vec<String> = mail.iter().flat_map(|m| m.to.iter().cloned()).collect();
+        let mut s = format!("{count} waiting to be delivered{age}, to {}", list_addresses(&to));
+        if let Some(e) = mail.iter().filter(|m| m.error.is_some()).min_by_key(|m| m.created).and_then(|m| m.error.as_ref()) {
+            s.push_str(&format!(". Last error: {e}"));
+        }
+        parts.push(s);
+    }
+    if !reports.is_empty() {
+        let count = if reports.len() == 1 { "1 automatic report".to_string() } else { format!("{} automatic reports", reports.len()) };
+        let to: Vec<String> = reports.iter().flat_map(|m| m.to.iter().cloned()).collect();
+        parts.push(format!("{count} (DMARC/TLS) to {}, sent by the mail server on its own schedule", list_addresses(&to)));
+    }
+    let detail = if parts.is_empty() { "empty".to_string() } else { parts.join(". ") };
     let tell = if hours >= 1.0 {
         "Some mail sent from here has been waiting over an hour to be delivered to its recipients."
     } else {
@@ -881,5 +944,37 @@ _dmarc.example.com. IN TXT "v=DMARC1; p=reject; rua=mailto:postmaster@example.co
         assert_eq!(r[2], ("example.com".into(), "MX".into(), "10 mail.example.com.".into()));
         assert_eq!(tag(&r[0].2, "p"), Some("MIIBIjANBgkqhkiG9w0B"));
         assert_eq!(tag(&r[3].2, "rua"), Some("mailto:postmaster@example.com"));
+    }
+
+    #[test]
+    fn queue_leaves_out_reports() {
+        let now = DateTime::parse_from_rfc3339("2026-12-06T03:00:00Z").unwrap().with_timezone(&Utc);
+        let report = QueuedMsg::from_json(&json!({
+            "createdAt": "2026-12-06T00:09:35Z",
+            "flags": {"report": true},
+            "recipients": {"mailauth-reports@google.com": {"queueName": "report", "status": {"@type": "Scheduled"}}},
+        }));
+        assert!(report.report);
+        let c = queue_summary(&[report.clone()], now);
+        assert_eq!(c.status, Good);
+        assert_eq!(c.user_message, None);
+        assert_eq!(c.detail, "1 automatic report (DMARC/TLS) to mailauth-reports@google.com, sent by the mail server on its own schedule");
+
+        let stuck = QueuedMsg::from_json(&json!({
+            "createdAt": "2026-12-06T01:30:00Z",
+            "flags": {},
+            "recipients": {"bob@example.org": {"queueName": "remote", "status": {
+                "@type": "TemporaryFailure", "responseHostname": "mx.example.org", "responseCode": 451, "responseMessage": "4.7.1 Try again later"
+            }}},
+        }));
+        assert!(!stuck.report);
+        let c = queue_summary(&[report, stuck], now);
+        assert_eq!(c.status, Warn);
+        assert!(c.user_message.is_some());
+        assert!(c.detail.starts_with("1 message waiting to be delivered, the oldest for 1.5 hours, to bob@example.org. Last error: mx.example.org: 451 4.7.1 Try again later. 1 automatic report"), "{}", c.detail);
+
+        assert_eq!(queue_summary(&[], now).detail, "empty");
+        let many: Vec<String> = ["d@x", "a@x", "c@x", "b@x", "a@x"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(list_addresses(&many), "a@x, b@x, c@x and 1 more");
     }
 }
