@@ -10,6 +10,7 @@ use crate::readstate;
 use crate::AppState;
 use axum::extract::{Path, State};
 use axum::Json;
+use chrono::{DateTime, Utc};
 use poposta_api_types::{ActionRequest, ActionResult, LabelInput, Role, ThreadAction};
 use poposta_stalwart::s;
 use serde::{Deserialize, Serialize};
@@ -135,6 +136,8 @@ fn audit_name(a: &ThreadAction) -> &'static str {
 pub async fn apply(State(s): State<AppState>, user: CurrentUser, Json(req): Json<ActionRequest>) -> ApiResult<Json<ActionResult>> {
     let min = match req.action {
         ThreadAction::Read | ThreadAction::Unread => Role::Viewer,
+        // Deleting forever: Managers only (Users move mail to Trash).
+        ThreadAction::DeleteForever => Role::Manager,
         _ => Role::User,
     };
     let (inbox, _) = access::require(&s.db, &user, &req.inbox_id, min).await?;
@@ -149,6 +152,7 @@ pub async fn apply(State(s): State<AppState>, user: CurrentUser, Json(req): Json
 pub(crate) async fn run(s: &AppState, user: &CurrentUser, inbox: &InboxRow, action: &ThreadAction, threads: &[String]) -> ApiResult<ActionResult> {
     let mut inverse = Inverse { threads: threads.to_vec(), ..Default::default() };
     let mut mail_changed = false;
+    let mut note: Option<String> = None;
 
     match action {
         ThreadAction::Read | ThreadAction::Unread => {
@@ -185,16 +189,31 @@ pub(crate) async fn run(s: &AppState, user: &CurrentUser, inbox: &InboxRow, acti
             s.hub.threads_changed(inbox.id, threads.to_vec(), vec![]).await;
         }
         ThreadAction::DeleteForever => {
-            let rows = thread_emails(s, inbox.id, threads).await?;
+            let rows: Vec<(String, Vec<String>, DateTime<Utc>)> = sqlx::query_as(
+                "SELECT email_id, mailbox_ids, received_at FROM mail_index WHERE inbox_id = $1 AND thread_id = ANY($2) AND NOT is_draft",
+            )
+            .bind(inbox.id)
+            .bind(threads)
+            .fetch_all(&s.db)
+            .await?;
             let boxes = access::boxes(&s.db, inbox.id).await?;
-            let deletable: Vec<String> = rows
-                .iter()
-                .filter(|r| r.2.iter().all(|m| *m == boxes.trash || *m == boxes.junk))
-                .map(|r| r.0.clone())
-                .collect();
-            if deletable.len() != rows.len() {
+            if !rows.iter().all(|r| r.1.iter().all(|m| *m == boxes.trash || *m == boxes.junk)) {
                 return Err(AppError::BadRequest("Only conversations in Trash or Spam can be deleted forever".into()));
             }
+            // The retention rule keeps mail for a while after it was sent or received.
+            let days = crate::retention::days_for(&s.db, inbox.id).await?;
+            let now = Utc::now();
+            let (deletable, kept): (Vec<_>, Vec<_>) = rows.iter().partition(|r| crate::retention::kept_until(r.2, days) <= now);
+            if let Some(until) = kept.iter().map(|r| crate::retention::kept_until(r.2, days)).max() {
+                let date = until.format("%Y-%m-%d");
+                if deletable.is_empty() {
+                    return Err(AppError::BadRequest(format!(
+                        "Mail is kept at least {days} days after it was sent or received (retention rule), so this can be deleted forever from {date}. Until then it stays here."
+                    )));
+                }
+                note = Some(format!("{} messages deleted forever; {} kept until {date} by the retention rule", deletable.len(), kept.len()));
+            }
+            let deletable: Vec<String> = deletable.into_iter().map(|r| r.0.clone()).collect();
             let r = s
                 .st
                 .jmap(vec![json!(["Email/set", {"accountId": inbox.account()?, "destroy": deletable}, "0"])])
@@ -268,7 +287,7 @@ pub(crate) async fn run(s: &AppState, user: &CurrentUser, inbox: &InboxRow, acti
     } else {
         None
     };
-    Ok(ActionResult { undo_token, message: describe(action, threads.len()) })
+    Ok(ActionResult { undo_token, message: note.unwrap_or_else(|| describe(action, threads.len())) })
 }
 
 async fn email_set(s: &AppState, inbox: &InboxRow, upd: Map<String, Value>) -> ApiResult<()> {

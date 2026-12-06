@@ -4,7 +4,7 @@
 //! `classify::is_mail_report`) and left out of the statistics. Every few
 //! minutes PoPosta reads the new ones: it unpacks the attachment (zip, gzip
 //! or plain), parses the XML or JSON, stores the result, and then archives
-//! the mail or moves it to Trash, as set for the report's domain (archive by
+//! the mail or moves it to Trash, as set for the report's domain (Trash by
 //! default). A mail that can't be read keeps its error and stays put.
 //!
 //! The results are shown under Server health → Reports.
@@ -336,7 +336,7 @@ async fn after_read(db: &sqlx::PgPool, domain: &str) -> String {
         .await
         .ok()
         .flatten()
-        .unwrap_or_else(|| "archive".into())
+        .unwrap_or_else(|| "delete".into())
 }
 
 // ---------------------------------------------------------------------------

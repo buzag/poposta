@@ -274,6 +274,9 @@ fn slim_thread(t: &ThreadSummary) -> Value {
         "participants": t.senders, "messages": t.message_count, "latest_at": iso(t.latest_at),
         "unread": t.unread, "starred": t.starred, "in_inbox": t.in_inbox, "labels": t.labels,
         "has_attachment": t.has_attachment, "assignee": t.assignee.as_ref().map(|p| &p.email),
+        // needs_reply | no_reply_needed | automatic | bounce | report
+        "badge": t.badge,
+        "deleted_automatically_at": t.deletes_at.map(iso),
     })
 }
 

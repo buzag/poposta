@@ -251,7 +251,57 @@ pub struct ThreadSummary {
     /// The lead sender's public picture (brand logo or Gravatar), via our server.
     #[serde(default)]
     pub sender_avatar: Option<String>,
+    /// Why the conversation is (or isn't) waiting for a reply.
+    #[serde(default)]
+    pub badge: Option<ThreadBadge>,
+    /// In Trash or Spam: when it is deleted automatically.
+    #[serde(default)]
+    pub deletes_at: Option<Millis>,
+    /// In Trash or Spam: kept by the retention rule until then (nobody can
+    /// delete it forever before).
+    #[serde(default)]
+    pub retained_until: Option<Millis>,
 }
+
+/// A small marker in the list: does the conversation need an answer?
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadBadge {
+    /// The last message is from a person and has no answer yet.
+    NeedsReply,
+    /// The last message from a person is a thank-you or closing note.
+    NoReplyNeeded,
+    /// Sent by a machine (notification, newsletter, receipt…).
+    Automatic,
+    /// An undeliverable-mail notice.
+    Bounce,
+    /// A DMARC or TLS report.
+    Report,
+}
+
+impl ThreadBadge {
+    pub fn label(self) -> &'static str {
+        match self {
+            ThreadBadge::NeedsReply => "Needs reply",
+            ThreadBadge::NoReplyNeeded => "No reply needed",
+            ThreadBadge::Automatic => "Automatic",
+            ThreadBadge::Bounce => "Bounce",
+            ThreadBadge::Report => "Report",
+        }
+    }
+
+    /// Why: shown as the badge's tooltip.
+    pub fn explain(self) -> &'static str {
+        match self {
+            ThreadBadge::NeedsReply => "The last message is from a person and nobody has answered it yet, so it is under Waiting for reply.",
+            ThreadBadge::NoReplyNeeded => "The last message looks like a thank-you or closing note, so it is not under Waiting for reply.",
+            ThreadBadge::Automatic => "Sent by an automated system (no-reply sender, newsletter, notification or receipt headers). It needs no answer, so it is not under Waiting for reply.",
+            ThreadBadge::Bounce => "A mail server reports that a message could not be delivered. It needs no answer, so it is not under Waiting for reply.",
+            ThreadBadge::Report => "A DMARC or TLS report from another mail server, read by PoPosta (Server health → Reports). It needs no answer.",
+        }
+    }
+}
+
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ThreadPage {
@@ -371,6 +421,18 @@ pub struct ThreadDetail {
     /// Default recipients for reply-all and reply-to-sender, with own addresses removed.
     pub reply_all: ReplyDefaults,
     pub reply_sender: ReplyDefaults,
+    #[serde(default)]
+    pub badge: Option<ThreadBadge>,
+    /// In Trash or Spam: when it is deleted automatically.
+    #[serde(default)]
+    pub deletes_at: Option<Millis>,
+    /// Kept by the retention rule until then.
+    #[serde(default)]
+    pub retained_until: Option<Millis>,
+    /// The sender of the newest message from outside (for "this sender is
+    /// automatic / a person").
+    #[serde(default)]
+    pub last_sender: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
@@ -1382,6 +1444,33 @@ pub struct SenderKindUpdate {
     pub sender: String,
     /// human | auto
     pub kind: String,
+}
+
+// ---------------------------------------------------------------------------
+// Message retention
+// ---------------------------------------------------------------------------
+
+/// How long mail is kept: at least `min_days` after it was sent or received,
+/// even in Trash (0 = it may be deleted at once). Trash is emptied
+/// automatically `trash_days` after a message was put there, but never
+/// before its retention ends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RetentionSettings {
+    pub min_days: i32,
+    /// A mailbox follows the server-wide rule (always true for that rule itself).
+    pub inherit: bool,
+    /// The server-wide rule.
+    pub global_days: i32,
+    pub trash_days: i32,
+    /// PoPosta admins only.
+    pub can_edit: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RetentionUpdate {
+    /// A mailbox: follow the server-wide rule (`min_days` is ignored).
+    pub inherit: bool,
+    pub min_days: i32,
 }
 
 // ---------------------------------------------------------------------------

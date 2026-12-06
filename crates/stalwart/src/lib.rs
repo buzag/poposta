@@ -429,6 +429,25 @@ impl Stalwart {
         Ok(true)
     }
 
+    /// Switches off Stalwart's automatic deletion of Trash and Junk mail
+    /// (30 days by default): PoPosta empties them itself, honouring its
+    /// retention rule. Returns whether anything changed.
+    pub async fn disable_trash_expiry(&self) -> Result<bool> {
+        let aid = self.admin_account_id().await?;
+        let r = self
+            .admin(vec![json!(["x:DataRetention/get", {"accountId": aid, "ids": ["singleton"], "properties": ["expungeTrashAfter"]}, "0"])])
+            .await?;
+        let cur = list(r.get("0")?).into_iter().next().unwrap_or_default();
+        if cur["expungeTrashAfter"].is_null() {
+            return Ok(false);
+        }
+        let r = self
+            .admin(vec![json!(["x:DataRetention/set", {"accountId": aid, "update": {"singleton": {"expungeTrashAfter": null}}}, "0"])])
+            .await?;
+        r.set_ok("0")?;
+        Ok(true)
+    }
+
     /// Makes Stalwart load changed certificates without a restart.
     pub async fn reload_tls_certificates(&self) -> Result<()> {
         let aid = self.admin_account_id().await?;

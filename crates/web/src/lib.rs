@@ -16,6 +16,7 @@ mod dialogs;
 mod health;
 mod live;
 mod mailbox;
+mod retention;
 mod notify;
 mod shell;
 mod state;
@@ -123,6 +124,7 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("users") view=admin::Users/>
                     <Route path=path!("invites/:email") view=admin::InviteDetail/>
                     <Route path=path!("domains") view=admin::Mailboxes/>
+                    <Route path=path!("work-hours") view=admin::WorkHoursPage/>
                     <Route path=path!("system") view=admin::System/>
                     <Route path=path!("audit") view=admin::AuditLog/>
                     <Route path=path!("backup") view=backup::BackupPage/>

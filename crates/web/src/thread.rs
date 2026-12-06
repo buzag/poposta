@@ -504,6 +504,7 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
                                 </span>
                             })}
                         </div>
+                        {why_line(&d, role() >= Role::User, load)}
                         {(has_remote && !show_images.get_untracked()).then(|| view! {
                             <div class="notice">"Remote images are hidden to protect your privacy. "
                                 <button class="link" on:click=move |_| show_images.set(true)>"Show images"</button>
@@ -816,4 +817,49 @@ fn sender_mark(m: &Message) -> Option<AnyView> {
         }
         _ => None,
     }
+}
+
+/// Why the conversation is (or isn't) waiting for a reply, with a fix for a
+/// wrong guess, and when Trash or Spam deletes it.
+fn why_line(d: &ThreadDetail, can_correct: bool, reload: impl Fn() + Copy + Send + Sync + 'static) -> impl IntoView {
+    let ctx = ctx();
+    let slug = d.inbox_slug.clone();
+    let correct = move |sender: String, kind: &'static str| {
+        let slug = slug.clone();
+        spawn_local(async move {
+            let url = format!("/inboxes/{}/sender-kinds", api::enc(&slug));
+            match api::put::<_, ActionResult>(&url, &SenderKindUpdate { sender, kind: kind.into() }).await {
+                Ok(r) => {
+                    ctx.toast(r.message, None);
+                    ctx.bump_mail();
+                    reload();
+                }
+                Err(e) => ctx.error(&e),
+            }
+        });
+    };
+    let fix = d.last_sender.clone().filter(|_| can_correct).and_then(|sender| {
+        let (label, kind) = match d.badge? {
+            ThreadBadge::Automatic => ("It's from a person", "human"),
+            ThreadBadge::NeedsReply | ThreadBadge::NoReplyNeeded => ("Mark the sender as automatic", "auto"),
+            _ => return None,
+        };
+        let tip = format!("All mail from {sender} in this mailbox counts as {}", if kind == "human" { "from a person" } else { "automatic" });
+        let correct = correct.clone();
+        Some(view! { <button class="link small" title=tip on:click=move |_| correct(sender.clone(), kind)>{label}</button> })
+    });
+    let badge = d.badge.map(|b| view! {
+        <p class="thread-why">
+            <span class=format!("mail-badge {}", crate::mailbox::badge_class(b))>{b.label()}</span>
+            <span class="muted small">{b.explain()}</span>
+            {fix}
+        </p>
+    });
+    let deletes = d.deletes_at.map(|at| view! {
+        <p class="thread-why">
+            <span class="mail-badge deletes">{crate::mailbox::deletes_label(at)}</span>
+            <span class="muted small">{crate::mailbox::deletes_title(at, d.retained_until)}</span>
+        </p>
+    });
+    view! { {badge} {deletes} }
 }

@@ -1383,3 +1383,52 @@ input.narrow { width: 6em; }
 .sends-as small { flex: none; }
 .card .sends-as .inline-input { padding: 2px 6px !important; font-size: .9rem; }
 .dialog-body .local-part { min-width: 0; }
+
+/* ---- Thread badges: does it need an answer? (not labels) ---- */
+.mail-badge { display: inline-flex; align-items: center; flex: none; margin-right: 6px; padding: 0 7px; border-radius: 4px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font-size: .66rem; font-weight: 700; line-height: 1.6; letter-spacing: .03em; text-transform: uppercase; vertical-align: 1px; cursor: help; }
+.mail-badge.needs-reply { border-color: #e2b25a; background: var(--warn-bg); color: var(--warn-ink); }
+.mail-badge.no-reply { border-style: dashed; }
+.mail-badge.machine { background: var(--sunken); border-color: transparent; }
+.mail-badge.deletes { border-color: var(--danger-line); color: var(--danger); background: transparent; text-transform: none; letter-spacing: 0; font-weight: 600; }
+.message.unread .mail-badge { font-weight: 800; }
+.thread-why { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin: 2px 0 10px; }
+.thread-why .mail-badge { margin-right: 2px; cursor: default; }
+.thread-why .link { padding: 0; }
+.trash-note { display: flex; gap: 8px; align-items: flex-start; margin: 0; padding: 9px 16px; border-bottom: 1px solid var(--line-soft); background: var(--notice); color: var(--ink-2); font-size: .84rem; line-height: 1.45; }
+.trash-note i { display: inline-flex; flex: none; width: 16px; height: 16px; margin-top: 1px; color: var(--muted); }
+
+/* ---- Holiday list (working hours editor) ---- */
+.holiday-editor { display: grid; gap: 8px; }
+.holiday-editor h3 { margin: 4px 0 0; font-size: .95rem; }
+.holiday-editor p { margin: 0; }
+.holiday-editor > .link { justify-self: start; padding: 0; }
+.holiday-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line-soft); border-radius: 8px; max-height: 360px; overflow-y: auto; }
+.holiday-row { display: grid; grid-template-columns: 118px minmax(0, 1fr) auto 96px; gap: 10px; align-items: center; padding: 5px 10px; border-bottom: 1px solid var(--line-soft); font-size: .88rem; }
+.holiday-row:last-child { border-bottom: 0; }
+.holiday-row.past { opacity: .55; }
+.holiday-date { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.holiday-date small { display: inline; margin-left: 6px; color: var(--muted); }
+.holiday-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.holiday-action { display: flex; justify-content: flex-end; }
+.holiday-action .link { padding: 0; white-space: nowrap; }
+.holiday-action .icon { width: 28px; height: 28px; }
+.day-tag { padding: 1px 8px; border-radius: 99px; font-size: .72rem; font-weight: 600; white-space: nowrap; background: var(--sunken); color: var(--ink-2); }
+.day-tag.public { background: var(--warn-bg); color: var(--warn-ink); }
+.day-tag.off { background: var(--danger-line); color: var(--danger); }
+.day-tag.work { background: var(--accent-soft); color: var(--accent-ink); }
+.holiday-add { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.holiday-add input, .holiday-add select { font: inherit; }
+.holiday-add .grow { flex: 1 1 180px; min-width: 0; }
+@media (max-width: 600px) {
+  .holiday-row { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "date action" "name tag"; row-gap: 2px; }
+  .holiday-date { grid-area: date; }
+  .holiday-name { grid-area: name; color: var(--ink-2); }
+  .day-tag { grid-area: tag; justify-self: end; }
+  .holiday-action { grid-area: action; }
+}
+
+/* ---- Message retention ---- */
+.card .radio-line input.days-input[type=number] { display: inline-block; width: 6em; margin: 0 4px; padding: 3px 6px; font: inherit; }
+.retention-card .switch-row { margin-top: 0; padding-top: 0; border-top: 0; }
+.card .holiday-add input[type=date], .card .holiday-add select { width: auto; }
+.card .holiday-add .grow { width: auto; }

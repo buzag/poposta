@@ -345,7 +345,7 @@ fn StatsHelp(slug: String) -> impl IntoView {
                     <li>"minus the extra days off (company holidays, bridge days),"</li>
                     <li>"plus the extra working days, for example a Saturday that is worked in place of a bridge day. A day that is normally off has the hours of the first working day of the week."</li>
                 </ul>
-                <p class="muted small">"Without working hours only wall-clock time is shown. A PoPosta admin sets the working hours of all mailboxes (Admin → System settings); a Manager can give this mailbox its own on its page under Admin → Mailboxes."</p>
+                <p class="muted small">"Without working hours only wall-clock time is shown. A PoPosta admin sets the working hours of all mailboxes (Admin → Working hours); a Manager can give this mailbox its own on its page under Admin → Mailboxes."</p>
                 <h3>"Waiting for reply"</h3>
                 <p>"Conversations in the Inbox whose last message came from a person and has no answer yet. Archiving a conversation marks it done. Short closing messages (\"thank you\", \"ok, got it\") and automatic mail don't count as waiting. “Over a day” and “over 3 days” are wall-clock time."</p>
                 <h3>"Who answered"</h3>

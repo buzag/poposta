@@ -26,6 +26,41 @@ fn ms(t: DateTime<Utc>) -> Millis {
     t.timestamp_millis()
 }
 
+/// One message as the badge sees it: sent by us, kind, closing note.
+type BadgeMsg<'a> = (bool, Option<&'a str>, bool);
+
+/// The list badge, from the messages oldest first. Mirrors the Waiting for
+/// reply rule (`stats::WAITING_COND`): the newest message that is ours or a
+/// person's decides; machines' mail doesn't count.
+pub fn badge(msgs: &[BadgeMsg], in_inbox: bool) -> Option<ThreadBadge> {
+    let last_person = msgs.iter().rev().find(|m| m.0 || m.1 == Some("human"));
+    if let Some((false, _, false)) = last_person {
+        if in_inbox {
+            return Some(ThreadBadge::NeedsReply);
+        }
+    }
+    let last = msgs.last()?;
+    if !last.0 {
+        match last.1 {
+            Some("auto") => return Some(ThreadBadge::Automatic),
+            Some("bounce") => return Some(ThreadBadge::Bounce),
+            Some("report") => return Some(ThreadBadge::Report),
+            _ => {}
+        }
+    }
+    matches!(last_person, Some((false, _, true))).then_some(ThreadBadge::NoReplyNeeded)
+}
+
+/// For a conversation in Trash or Spam: (deleted automatically at, kept by
+/// the retention rule until — if that is still ahead). Messages are
+/// (received, trashed, in Trash or Spam).
+fn trash_dates(msgs: &[(DateTime<Utc>, Option<DateTime<Utc>>, bool)], days: i32) -> (Option<Millis>, Option<Millis>) {
+    let hidden: Vec<_> = msgs.iter().filter(|m| m.2).collect();
+    let deletes = hidden.iter().map(|m| crate::retention::deletes_at(m.0, m.1, days)).max();
+    let kept = hidden.iter().map(|m| crate::retention::kept_until(m.0, days)).max().filter(|k| *k > Utc::now());
+    (deletes.map(ms), kept.map(ms))
+}
+
 // ---------------------------------------------------------------------------
 // /me
 // ---------------------------------------------------------------------------
@@ -202,9 +237,27 @@ async fn summaries(s: &AppState, user: &CurrentUser, inboxes: &[InboxRow], f: Li
     // Second pass: the messages of just this page's threads.
     let page_inboxes: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
     let page_threads: Vec<String> = rows.iter().map(|r| r.1.clone()).collect();
-    type Row = (Uuid, String, Option<String>, String, sqlx::types::Json<Vec<Address>>, String, String, bool, bool, Vec<String>, Option<String>);
+    type Row = (
+        Uuid,
+        String,
+        Option<String>,
+        String,
+        sqlx::types::Json<Vec<Address>>,
+        String,
+        String,
+        bool,
+        bool,
+        Vec<String>,
+        Option<String>,
+        Option<String>,
+        bool,
+        DateTime<Utc>,
+        Option<DateTime<Utc>>,
+        bool,
+    );
     let msgs: Vec<Row> = sqlx::query_as(
-        "SELECT inbox_id, thread_id, from_name, from_email, to_json, subject, preview, has_attachment, is_sent, labels, auth
+        "SELECT inbox_id, thread_id, from_name, from_email, to_json, subject, preview, has_attachment, is_sent, labels, auth,
+                kind, closing, received_at, trashed_at, in_trash OR in_spam
          FROM mail_index WHERE NOT is_draft AND (inbox_id, thread_id) IN (SELECT * FROM unnest($1::uuid[], $2::text[]))
          ORDER BY received_at ASC",
     )
@@ -217,6 +270,8 @@ async fn summaries(s: &AppState, user: &CurrentUser, inboxes: &[InboxRow], f: Li
         by_thread.entry((m.0, m.1.clone())).or_default().push(m);
     }
     let assignees = assignees(s, &page_inboxes, &page_threads).await?;
+    let hidden_view = matches!(f.folder, Some(Folder::Trash | Folder::Spam));
+    let retention = if hidden_view { crate::retention::days_by_inbox(&s.db, &ids).await? } else { HashMap::new() };
     let slugs: HashMap<Uuid, (&str, &str)> = inboxes.iter().map(|i| (i.id, (i.slug.as_str(), i.display_name.as_str()))).collect();
 
     let mut threads = Vec::new();
@@ -252,6 +307,13 @@ async fn summaries(s: &AppState, user: &CurrentUser, inboxes: &[InboxRow], f: Li
         let lead_name = lead.2.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| lead.3.clone());
         let sent_to = ms_.iter().rev().find(|m| m.8).and_then(|m| m.4 .0.first().map(|a| a.email.clone()));
         let sender_avatar = if lead.8 { None } else { crate::sender_avatars::resolve(&lead.3, lead.10.as_deref()).0 };
+        let badge_msgs: Vec<BadgeMsg> = ms_.iter().map(|m| (m.8, m.11.as_deref(), m.12)).collect();
+        let (deletes_at, retained_until) = if hidden_view {
+            let dates: Vec<_> = ms_.iter().map(|m| (m.13, m.14, m.15)).collect();
+            trash_dates(&dates, retention.get(&inbox_id).copied().unwrap_or(180))
+        } else {
+            (None, None)
+        };
         threads.push(ThreadSummary {
             inbox_id: inbox_id.to_string(),
             inbox_slug: slug.to_string(),
@@ -271,6 +333,9 @@ async fn summaries(s: &AppState, user: &CurrentUser, inboxes: &[InboxRow], f: Li
             active: s.hub.active(inbox_id, &thread_id, Some(user.id)),
             sent_to: if f.folder == Some(Folder::Sent) { sent_to } else { None },
             sender_avatar,
+            badge: badge(&badge_msgs, in_inbox),
+            deletes_at,
+            retained_until,
             thread_id,
         });
     }
@@ -322,6 +387,9 @@ async fn draft_summaries(s: &AppState, inboxes: &[InboxRow]) -> ApiResult<Thread
             active: vec![],
             sent_to: (!to.is_empty()).then_some(to),
             sender_avatar: None,
+            badge: None,
+            deletes_at: None,
+            retained_until: None,
         })
         .collect();
     let total = threads.len() as i64;
@@ -603,6 +671,26 @@ pub async fn detail(
     let (reply_all, reply_sender) = messages.last().map(|m| (m.reply_all.clone(), m.reply_sender.clone())).unwrap_or_default();
 
     // "Seen by": other members for whom the latest inbound message is read.
+    // Badge, Trash dates and the newest outside sender.
+    type Meta = (bool, Option<String>, bool, DateTime<Utc>, Option<DateTime<Utc>>, bool, String);
+    let meta: Vec<Meta> = sqlx::query_as(
+        "SELECT is_sent, kind, closing, received_at, trashed_at, in_trash OR in_spam, from_email FROM mail_index
+         WHERE inbox_id = $1 AND thread_id = $2 AND NOT is_draft ORDER BY received_at ASC",
+    )
+    .bind(inbox.id)
+    .bind(&thread_id)
+    .fetch_all(&s.db)
+    .await?;
+    let badge_msgs: Vec<BadgeMsg> = meta.iter().map(|m| (m.0, m.1.as_deref(), m.2)).collect();
+    let badge = badge(&badge_msgs, in_inbox);
+    let (deletes_at, retained_until) = if in_trash || in_spam {
+        let days = crate::retention::days_for(&s.db, inbox.id).await?;
+        trash_dates(&meta.iter().map(|m| (m.3, m.4, m.5)).collect::<Vec<_>>(), days)
+    } else {
+        (None, None)
+    };
+    let last_sender = meta.iter().rev().find(|m| !m.0).map(|m| m.6.clone()).filter(|e| !e.is_empty());
+
     let latest_inbound = rows.iter().rev().find(|r| !r.2).map(|r| r.0.clone());
     let seen_by = match latest_inbound {
         Some(eid) => {
@@ -651,6 +739,10 @@ pub async fn detail(
         active: s.hub.active(inbox.id, &thread_id, Some(user.id)),
         reply_all,
         reply_sender,
+        badge,
+        deletes_at,
+        retained_until,
+        last_sender,
     }))
 }
 
@@ -822,3 +914,29 @@ pub async fn attachment(
     Ok(out)
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ASK: BadgeMsg = (false, Some("human"), false);
+    const THANKS: BadgeMsg = (false, Some("human"), true);
+    const REPLY: BadgeMsg = (true, None, false);
+    const NOTICE: BadgeMsg = (false, Some("auto"), false);
+
+    #[test]
+    fn badges() {
+        assert_eq!(badge(&[ASK], true), Some(ThreadBadge::NeedsReply));
+        // Archived: handled, no longer waiting.
+        assert_eq!(badge(&[ASK], false), None);
+        assert_eq!(badge(&[ASK, REPLY], true), None);
+        assert_eq!(badge(&[ASK, REPLY, THANKS], true), Some(ThreadBadge::NoReplyNeeded));
+        assert_eq!(badge(&[NOTICE], true), Some(ThreadBadge::Automatic));
+        // A person's question still waits when a notification follows it.
+        assert_eq!(badge(&[ASK, NOTICE], true), Some(ThreadBadge::NeedsReply));
+        assert_eq!(badge(&[ASK, REPLY, NOTICE], true), Some(ThreadBadge::Automatic));
+        assert_eq!(badge(&[(false, Some("bounce"), false)], true), Some(ThreadBadge::Bounce));
+        assert_eq!(badge(&[(false, Some("report"), false)], true), Some(ThreadBadge::Report));
+        assert_eq!(badge(&[REPLY], true), None);
+    }
+}

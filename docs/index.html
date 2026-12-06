@@ -14,7 +14,7 @@
 <meta property="og:description" content="support@ and hello@ for your whole team, on your own server, in one Docker container. AI drafts, people send. No per-seat fees.">
 <meta name="twitter:card" content="summary">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareApplication","name":"PoPosta","applicationCategory":"BusinessApplication","operatingSystem":"Linux (Docker)","description":"Self-hosted shared inbox with its own mail server, live presence, shared drafts and AI assistants over MCP.","url":"https://poposta.com/","softwareVersion":"0.1.0","license":"https://github.com/buzag/poposta/blob/main/LICENSE","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"PoPosta","applicationCategory":"BusinessApplication","operatingSystem":"Linux (Docker)","description":"Self-hosted shared inbox with its own mail server, live presence, shared drafts and AI assistants over MCP.","url":"https://poposta.com/","softwareVersion":"0.2.0","license":"https://github.com/buzag/poposta/blob/main/LICENSE","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
 </script>
 <style>
   :root {
@@ -267,7 +267,7 @@
 <div class="hero">
   <div class="wrap">
     <div>
-      <span class="eyebrow"><span class="dot"></span>v0.1 · Self-hosted · Free for teams</span>
+      <span class="eyebrow"><span class="dot"></span>v0.2 · Self-hosted · Free for teams</span>
       <h1>The shared inbox that is <span class="grad">its own mail server.</span></h1>
       <p class="lead">support@, hello@ and billing@ for your whole team, on your own server. Everyone sees who is replying, nothing waits unnoticed, and AI assistants draft while people send. One Docker container, mail server included.</p>
       <div class="cta">
@@ -535,7 +535,7 @@
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
   -e POPOSTA_FIRST_ADMIN=you@example.com \
-  ghcr.io/buzag/poposta:0.1</pre>
+  ghcr.io/buzag/poposta:0.2</pre>
     </div>
     <p class="center" style="margin-top:22px"><a class="btn" href="https://github.com/buzag/poposta/blob/main/INSTALL.md">Read the step-by-step install guide →</a></p>
   </div>
@@ -568,7 +568,7 @@
       <details><summary>Do I still need Gmail or Microsoft 365?</summary>
         <p>Not for the shared mailboxes: PoPosta sends and receives the mail itself. It receives all mail for the domains you add, so if people's personal mail for your domain stays at Google or Microsoft, give PoPosta its own domain or a subdomain such as help.example.com.</p></details>
       <details><summary>Is it ready for production?</summary>
-        <p>PoPosta is young (version 0.1) and in active development. It handles real mail every day at poposta.com. Turn on the daily backups, and back up before every upgrade.</p></details>
+        <p>PoPosta is young (version 0.2) and in active development. It handles real mail every day at poposta.com. Turn on the daily backups, and back up before every upgrade.</p></details>
       <details><summary>What kind of server do I need?</summary>
         <p>Any Linux server with Docker and a fixed public IP address, Intel/AMD or ARM. A small team uses about 300 MB of RAM, so 1 GB is enough to start. Your hosting provider must allow port 25 and let you set reverse DNS.</p></details>
       <details><summary>Do I have to use AI?</summary>

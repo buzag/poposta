@@ -22,7 +22,7 @@ PoPosta keeps one copy of the mail and gives every teammate their own read
 state, role and history on top. It feels like Gmail, works like a team,
 and runs in **one Docker container**, mail server included.
 
-> **Status:** young (0.1) and in active development. It runs real mail every
+> **Status:** young (0.2) and in active development. It runs real mail every
 > day at poposta.com; expect rough edges and back up before upgrading.
 
 ## Why PoPosta
@@ -40,8 +40,9 @@ and runs in **one Docker container**, mail server included.
 - 👀 **No double replies.** Live presence ("Judit is replying"), shared
   drafts with one editor at a time, and a warning when someone just answered.
 - ⏱️ **Nothing falls through.** A *Waiting for reply* folder for people still
-  waiting on you, and response times counted in your working hours and
-  holidays.
+  waiting on you, a badge on every conversation that says whether it needs an
+  answer (or is just a notification), and response times counted in your
+  working hours and holidays.
 - ✅ **Mail that arrives.** Plain-words health checks for DNS (SPF, DKIM,
   DMARC, MTA-STS), blocklists, disk and queue; DMARC and TLS reports are read
   for you.
@@ -50,7 +51,8 @@ and runs in **one Docker container**, mail server included.
 
 Also: Gmail habits (archive, labels, search operators, undo), an installable
 app with push notifications on iPhone and Android, daily backups to S3 with
-the mail included, and sign-in through your own OpenID Connect provider.
+the mail included, a retention rule that keeps mail 180 days even in Trash,
+and sign-in through your own OpenID Connect provider.
 [Everything it does →](FEATURES.md)
 
 ## Install
@@ -62,7 +64,7 @@ docker run -d --name poposta --restart unless-stopped \
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
   -e POPOSTA_FIRST_ADMIN=you@example.com \
-  ghcr.io/buzag/poposta:0.1
+  ghcr.io/buzag/poposta:0.2
 ```
 
 ```bash

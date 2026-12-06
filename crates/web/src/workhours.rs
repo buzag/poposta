@@ -1,4 +1,4 @@
-//! Working hours card: the server-wide setting (Admin → System settings) and
+//! Working hours card: the server-wide setting (Admin → Working hours) and
 //! a mailbox's own (Admin → Mailboxes → the mailbox), which by default
 //! follows the server-wide one. Hours per day of the week, public holidays, extra days
 //! off and extra working days, and a copy-paste check with any AI chat.
@@ -83,7 +83,7 @@ pub fn describe(w: &WorkHours) -> String {
 
 /// The form as it was opened: (own, time zone, week, country, days off,
 /// extra working days, nothing saved yet).
-type Snapshot = (bool, String, Vec<DayHours>, String, String, String, bool);
+type Snapshot = (bool, String, Vec<DayHours>, String, Vec<HolidayInfo>, Vec<HolidayInfo>, bool);
 
 /// A line that starts with a date, as people and AIs write it
 /// ("2026-12-24 Christmas Eve", "- 2026. 12. 24. – Christmas Eve"):
@@ -123,28 +123,69 @@ fn split_date(line: &str) -> Option<(String, String)> {
     Some((format!("{y:04}-{m:02}-{d:02}"), rest.to_string()))
 }
 
-/// Text area lines → dates with notes. Lines that aren't dates are sent as
-/// they are, so the server says what is wrong with them.
-fn parse_lines(text: &str) -> Vec<HolidayInfo> {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .map(|l| match split_date(l) {
-            Some((day, name)) => HolidayInfo { day, name },
-            None => HolidayInfo { day: l.to_string(), name: String::new() },
-        })
-        .collect()
+/// What a day in the holiday list is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DayKind {
+    /// A public holiday: a day off.
+    Public,
+    /// A public holiday worked anyway (an extra working day).
+    PublicWorked,
+    /// An extra day off.
+    Off,
+    /// An extra working day (e.g. a Saturday).
+    Work,
 }
 
-fn to_lines(list: &[HolidayInfo]) -> String {
-    list.iter().map(|h| if h.name.is_empty() { h.day.clone() } else { format!("{} {}", h.day, h.name) }).collect::<Vec<_>>().join("\n")
+/// Every day of the calendar in one list, sorted by date: public holidays,
+/// extra days off and extra working days. A public holiday that is also an
+/// extra working day is one row.
+fn all_days(public: &[HolidayInfo], off: &[HolidayInfo], work: &[HolidayInfo]) -> Vec<(HolidayInfo, DayKind)> {
+    let mut out: Vec<(HolidayInfo, DayKind)> = Vec::new();
+    for p in public {
+        let worked = work.iter().any(|w| w.day == p.day);
+        out.push((p.clone(), if worked { DayKind::PublicWorked } else { DayKind::Public }));
+    }
+    for o in off.iter().filter(|o| !public.iter().any(|p| p.day == o.day)) {
+        out.push((o.clone(), DayKind::Off));
+    }
+    for w in work.iter().filter(|w| !public.iter().any(|p| p.day == w.day)) {
+        out.push((w.clone(), DayKind::Work));
+    }
+    out.sort_by(|a, b| a.0.day.cmp(&b.0.day));
+    out
+}
+
+/// "Mon" for 2026-12-07 (Sakamoto's method); empty for a bad date.
+fn weekday(day: &str) -> &'static str {
+    let mut it = day.splitn(3, '-').map(|x| x.parse::<i32>().ok());
+    let (Some(Some(mut y)), Some(Some(m)), Some(Some(d))) = (it.next(), it.next(), it.next()) else { return "" };
+    if !(1..=12).contains(&m) {
+        return "";
+    }
+    const T: [i32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    if m < 3 {
+        y -= 1;
+    }
+    let sunday_first = (y + y / 4 - y / 100 + y / 400 + T[(m - 1) as usize] + d).rem_euclid(7) as usize;
+    ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][sunday_first]
+}
+
+/// Today in the browser, as YYYY-MM-DD (empty on the server).
+fn today() -> String {
+    #[cfg(feature = "hydrate")]
+    {
+        let d = js_sys::Date::new_0();
+        return format!("{:04}-{:02}-{:02}", d.get_full_year(), d.get_month() + 1, d.get_date());
+    }
+    #[allow(unreachable_code)]
+    String::new()
 }
 
 /// The text to paste into an AI chat: the instruction and the lists.
-fn ai_prompt(country: &str, week: &str, public: &[HolidayInfo], off: &str, work: &str, years: &str) -> String {
+fn ai_prompt(country: &str, week: &str, public: &[HolidayInfo], off: &[HolidayInfo], work: &[HolidayInfo], years: &str) -> String {
     let place = if country.is_empty() { "<your country>".to_string() } else { format!("{} ({country})", country_name(country)) };
     let mut days: Vec<(String, String)> = public.iter().map(|h| (h.day.clone(), format!("{} {PUBLIC_MARK}", h.name))).collect();
-    for h in parse_lines(off) {
+    for h in off.iter().cloned() {
         if !days.iter().any(|d| d.0 == h.day) {
             days.push((h.day, h.name));
         }
@@ -152,7 +193,7 @@ fn ai_prompt(country: &str, week: &str, public: &[HolidayInfo], off: &str, work:
     days.sort();
     let line = |(d, n): &(String, String)| if n.is_empty() { d.clone() } else { format!("{d} {n}") };
     let off_lines: Vec<String> = days.iter().map(line).collect();
-    let work_lines: Vec<String> = parse_lines(work).into_iter().map(|h| line(&(h.day, h.name))).collect();
+    let work_lines: Vec<String> = work.iter().map(|h| line(&(h.day.clone(), h.name.clone()))).collect();
     format!(
         "Check this working days / extra working days list for {place}, {years}. It is the calendar of an office that works \
 {week}. List every day off on a working day (public holidays, bridge days given by law or by decree) and every \
@@ -221,8 +262,15 @@ pub fn WorkHoursCard(#[prop(optional)] slug: Option<String>, #[prop(optional)] o
     let tz = RwSignal::new(String::new());
     let week = RwSignal::new(Vec::<DayHours>::new());
     let country = RwSignal::new(String::new());
-    let off = RwSignal::new(String::new());
-    let extra = RwSignal::new(String::new());
+    let off = RwSignal::new(Vec::<HolidayInfo>::new());
+    let extra = RwSignal::new(Vec::<HolidayInfo>::new());
+    // The public holidays of the country picked in the form.
+    let public = RwSignal::new(Vec::<HolidayInfo>::new());
+    let public_error = RwSignal::new(None::<String>);
+    let show_past = RwSignal::new(false);
+    let new_day = RwSignal::new(String::new());
+    let new_name = RwSignal::new(String::new());
+    let new_work = RwSignal::new(false);
     let ai_open = RwSignal::new(false);
     let ai_answer = RwSignal::new(String::new());
     let ai_note = RwSignal::new(None::<Result<String, String>>);
@@ -249,8 +297,13 @@ pub fn WorkHoursCard(#[prop(optional)] slug: Option<String>, #[prop(optional)] o
         week.set(w.week.clone());
         let unset = w.source == WorkHoursSource::None;
         country.set(w.holiday_country.clone().unwrap_or_else(|| if unset { "HU".into() } else { String::new() }));
-        off.set(to_lines(&w.extra_days_off));
-        extra.set(to_lines(&w.extra_work_days));
+        off.set(w.extra_days_off.clone());
+        extra.set(w.extra_work_days.clone());
+        public.set(if w.holiday_country.as_deref().unwrap_or("") == country.get_untracked() { w.public_holidays.clone() } else { vec![] });
+        public_error.set(None);
+        show_past.set(false);
+        new_day.set(String::new());
+        new_name.set(String::new());
         ai_open.set(false);
         ai_answer.set(String::new());
         ai_note.set(None);
@@ -293,7 +346,7 @@ pub fn WorkHoursCard(#[prop(optional)] slug: Option<String>, #[prop(optional)] o
             view! {
                 <span class="muted small work-global">{text}" "
                     {move || if is_admin.get() {
-                        view! { <A href="/admin/system" attr:class="small">"Change for all mailboxes"</A> }.into_any()
+                        view! { <A href="/admin/work-hours" attr:class="small">"Change for all mailboxes"</A> }.into_any()
                     } else {
                         view! { <span>"Set by a PoPosta admin."</span> }.into_any()
                     }}
@@ -309,8 +362,8 @@ pub fn WorkHoursCard(#[prop(optional)] slug: Option<String>, #[prop(optional)] o
                 timezone: tz.get_untracked(),
                 week: week.get_untracked(),
                 holiday_country: Some(country.get_untracked()).filter(|c| !c.trim().is_empty()),
-                extra_days_off: parse_lines(&off.get_untracked()),
-                extra_work_days: parse_lines(&extra.get_untracked()),
+                extra_days_off: off.get_untracked(),
+                extra_work_days: extra.get_untracked(),
             };
             let p = path.clone();
             busy.set(true);
@@ -339,10 +392,50 @@ pub fn WorkHoursCard(#[prop(optional)] slug: Option<String>, #[prop(optional)] o
             Err(_) => "this year and next year".into(),
         }
     };
-    // The public holidays of the country picked in the form, if it is the saved one.
-    let public_now = move || {
-        info.with_untracked(|w| w.as_ref().filter(|w| w.holiday_country.as_deref().unwrap_or("") == country.get_untracked()).map(|w| w.public_holidays.clone()))
-            .unwrap_or_default()
+    // The public holidays of the country picked in the form (fetched when it changes).
+    Effect::new(move |prev: Option<String>| {
+        let c = country.get();
+        if editing.get() && prev.as_deref().is_some_and(|p| p != c) {
+            public.set(vec![]);
+            public_error.set(None);
+            if !c.is_empty() {
+                let cc = c.clone();
+                spawn_local(async move {
+                    match api::get::<Vec<HolidayInfo>>(&format!("/public-holidays/{}", api::enc(&cc))).await {
+                        Ok(list) if country.get_untracked() == cc => public.set(list),
+                        Ok(_) => {}
+                        Err(e) => public_error.set(Some(e.message)),
+                    }
+                });
+            }
+        }
+        c
+    });
+    let public_now = move || public.get_untracked();
+    // Adds a day (or replaces the same date) to days off or working days.
+    let add_day = move |day: String, name: String, work: bool| {
+        let h = HolidayInfo { day: day.clone(), name: name.trim().to_string() };
+        off.update(|v| v.retain(|x| x.day != day));
+        extra.update(|v| v.retain(|x| x.day != day));
+        let list = if work { extra } else { off };
+        list.update(|v| {
+            v.push(h);
+            v.sort_by(|a, b| a.day.cmp(&b.day));
+        });
+    };
+    let remove_day = move |day: String| {
+        off.update(|v| v.retain(|x| x.day != day));
+        extra.update(|v| v.retain(|x| x.day != day));
+    };
+    let add_new = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let day = new_day.get_untracked();
+        if day.is_empty() {
+            return;
+        }
+        add_day(day, new_name.get_untracked(), new_work.get_untracked());
+        new_day.set(String::new());
+        new_name.set(String::new());
     };
     let copy_prompt = move |_| {
         let text = ai_prompt(&country.get_untracked(), &week_summary(&week.get_untracked()), &public_now(), &off.get_untracked(), &extra.get_untracked(), &years());
@@ -351,10 +444,10 @@ pub fn WorkHoursCard(#[prop(optional)] slug: Option<String>, #[prop(optional)] o
     };
     let apply_answer = move |_| match read_ai_answer(&ai_answer.get_untracked(), &public_now()) {
         Ok((o, x)) => {
-            off.set(to_lines(&o));
-            extra.set(to_lines(&x));
+            off.set(o.clone());
+            extra.set(x.clone());
             ai_note.set(Some(Ok(format!(
-                "Filled in {} extra days off and {} extra working days. Check them below, then Save.",
+                "Filled in {} extra days off and {} extra working days. Check them in the list, then Save.",
                 o.len(),
                 x.len()
             ))));
@@ -423,11 +516,71 @@ pub fn WorkHoursCard(#[prop(optional)] slug: Option<String>, #[prop(optional)] o
                                         </select>
                                     </label>
                                 </div>
-                                <div class="work-row">
-                                    <label class="grow">"Extra days off" <small class="muted">"bridge days, company holidays: one per line, e.g. 2026-12-24 Christmas Eve"</small>
-                                        <textarea rows="5" prop:value=move || off.get() on:input=move |ev| off.set(event_target_value(&ev))></textarea></label>
-                                    <label class="grow">"Extra working days" <small class="muted">"e.g. 2026-12-12 Saturday working day"</small>
-                                        <textarea rows="5" prop:value=move || extra.get() on:input=move |ev| extra.set(event_target_value(&ev))></textarea></label>
+                                <div class="holiday-editor">
+                                    <h3>"Holidays and special days"</h3>
+                                    <p class="muted small">"Public holidays come from the country above. Add bridge days and company holidays as days off, and Saturdays worked as working days."</p>
+                                    {move || public_error.get().map(|e| view! { <p class="warning-text small">{e}</p> })}
+                                    {move || {
+                                        let today = today();
+                                        let days = all_days(&public.get(), &off.get(), &extra.get());
+                                        let past = days.iter().filter(|(h, _)| !today.is_empty() && h.day < today).count();
+                                        let shown: Vec<_> = days.into_iter().filter(|(h, _)| show_past.get() || today.is_empty() || h.day >= today).collect();
+                                        view! {
+                                            {(past > 0).then(|| view! {
+                                                <button class="link small" on:click=move |_| show_past.update(|s| *s = !*s)>
+                                                    {move || if show_past.get() { "Hide past days".to_string() } else { format!("Show {past} past days") }}</button>
+                                            })}
+                                            {if shown.is_empty() {
+                                                view! { <p class="muted small">"No holidays or special days yet."</p> }.into_any()
+                                            } else {
+                                                view! {
+                                                    <ul class="holiday-list">
+                                                        {shown.into_iter().map(|(h, kind)| {
+                                                            let is_past = !today.is_empty() && h.day < today;
+                                                            let (tag, tag_class) = match kind {
+                                                                DayKind::Public => ("Public holiday", "public"),
+                                                                DayKind::PublicWorked => ("Worked (public holiday)", "work"),
+                                                                DayKind::Off => ("Day off", "off"),
+                                                                DayKind::Work => ("Working day", "work"),
+                                                            };
+                                                            let day = h.day.clone();
+                                                            let name = h.name.clone();
+                                                            let action = match kind {
+                                                                DayKind::Public => view! {
+                                                                    <button class="link small" title="Count this public holiday as a working day"
+                                                                        on:click=move |_| add_day(day.clone(), name.clone(), true)>"Work this day"</button>
+                                                                }.into_any(),
+                                                                DayKind::PublicWorked => view! {
+                                                                    <button class="link small" title="Back to a day off" on:click=move |_| remove_day(day.clone())>"Day off again"</button>
+                                                                }.into_any(),
+                                                                _ => view! {
+                                                                    <button class="icon" aria-label="Remove" data-tip="Remove" on:click=move |_| remove_day(day.clone())><i inner_html=icon("close")></i></button>
+                                                                }.into_any(),
+                                                            };
+                                                            view! {
+                                                                <li class="holiday-row" class:past=is_past>
+                                                                    <span class="holiday-date">{h.day.clone()}<small>{weekday(&h.day)}</small></span>
+                                                                    <span class="holiday-name">{if h.name.is_empty() { "—".to_string() } else { h.name.clone() }}</span>
+                                                                    <span class=format!("day-tag {tag_class}")>{tag}</span>
+                                                                    <span class="holiday-action">{action}</span>
+                                                                </li>
+                                                            }
+                                                        }).collect_view()}
+                                                    </ul>
+                                                }.into_any()
+                                            }}
+                                        }
+                                    }}
+                                    <form class="holiday-add" on:submit=add_new>
+                                        <input type="date" required=true aria-label="Date" prop:value=move || new_day.get() on:input=move |ev| new_day.set(event_target_value(&ev))/>
+                                        <input class="grow" placeholder="Name, e.g. Christmas Eve" aria-label="Name" maxlength="120"
+                                            prop:value=move || new_name.get() on:input=move |ev| new_name.set(event_target_value(&ev))/>
+                                        <select aria-label="Kind" on:change=move |ev| new_work.set(event_target_value(&ev) == "work")>
+                                            <option value="off" selected=move || !new_work.get()>"Day off"</option>
+                                            <option value="work" selected=move || new_work.get()>"Working day"</option>
+                                        </select>
+                                        <button class="icon-text" type="submit" disabled=move || new_day.with(|d| d.is_empty())><i inner_html=icon("plus")></i>"Add"</button>
+                                    </form>
                                 </div>
                                 <div class="work-ai">
                                     <button class="link small" on:click=move |_| ai_open.update(|o| *o = !*o)>
@@ -477,7 +630,7 @@ pub fn WorkHoursCard(#[prop(optional)] slug: Option<String>, #[prop(optional)] o
                     (true, _) => view! { <p class="muted small">"Used by every mailbox that has no working hours of its own. A mailbox can have its own on its page under Mailboxes."</p> }.into_any(),
                     (false, WorkHoursSource::Server) => view! { <p class="muted small">"Follows the working hours of all mailboxes. "
                         {move || if is_admin.get() {
-                            view! { <A href="/admin/system">"Change for all mailboxes"</A> }.into_any()
+                            view! { <A href="/admin/work-hours">"Change for all mailboxes"</A> }.into_any()
                         } else {
                             view! { <span>"Set by a PoPosta admin."</span> }.into_any()
                         }}</p> }.into_any(),
@@ -531,7 +684,7 @@ mod tests {
     #[test]
     fn ai_round_trip() {
         let public = vec![h("2026-12-25", "Christmas Day")];
-        let q = ai_prompt("HU", "Mon–Fri 09:00–17:00", &public, "2026-12-24 Christmas Eve", "2026-12-12 Saturday", "2026 and 2027");
+        let q = ai_prompt("HU", "Mon–Fri 09:00–17:00", &public, &[h("2026-12-24", "Christmas Eve")], &[h("2026-12-12", "Saturday")], "2026 and 2027");
         assert!(q.contains("Hungary (HU)"));
         assert!(q.contains("DAYS OFF\n2026-12-24 Christmas Eve\n2026-12-25 Christmas Day (public holiday)\n"));
         assert!(q.contains("EXTRA WORKING DAYS\n2026-12-12 Saturday\n"));
@@ -540,6 +693,27 @@ mod tests {
         assert_eq!(off, vec![h("2026-12-24", "Christmas Eve"), h("2027-01-02", "Bridge day")]);
         assert_eq!(work, vec![h("2026-12-12", "Saturday working day")]);
         assert!(read_ai_answer("2026-12-24", &public).is_err());
+    }
+
+    #[test]
+    fn day_list() {
+        assert_eq!(weekday("2026-12-07"), "Mon");
+        assert_eq!(weekday("2024-02-29"), "Thu");
+        assert_eq!(weekday("2027-01-01"), "Fri");
+        assert_eq!(weekday("nope"), "");
+        let public = vec![h("2026-12-25", "Christmas Day"), h("2026-12-26", "Boxing Day")];
+        let off = vec![h("2026-12-24", "Christmas Eve")];
+        let work = vec![h("2026-12-26", ""), h("2026-12-12", "Saturday")];
+        let kinds: Vec<(String, DayKind)> = all_days(&public, &off, &work).into_iter().map(|(h, k)| (h.day, k)).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                ("2026-12-12".into(), DayKind::Work),
+                ("2026-12-24".into(), DayKind::Off),
+                ("2026-12-25".into(), DayKind::Public),
+                ("2026-12-26".into(), DayKind::PublicWorked),
+            ]
+        );
     }
 
     #[test]

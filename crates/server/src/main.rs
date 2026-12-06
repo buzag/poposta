@@ -23,6 +23,7 @@ mod mcp;
 mod mcp_admin;
 mod readstate;
 mod reports;
+mod retention;
 mod seed;
 mod send;
 mod sender_avatars;
@@ -157,6 +158,7 @@ async fn main() -> anyhow::Result<()> {
     admin::spawn_reconciler(state.clone());
     health::spawn(state.clone());
     reports::spawn(state.clone());
+    retention::spawn(state.clone());
     backup::spawn(state.clone());
 
     let api = Router::new()
@@ -197,6 +199,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/inboxes/{inbox}/sender-kinds", put(stats::set_sender_kind))
         .route("/inboxes/{inbox}/work-hours", get(workhours::get).put(workhours::put))
         .route("/work-hours", get(workhours::get_server).put(workhours::put_server))
+        .route("/public-holidays/{country}", get(workhours::public_holidays))
+        .route("/retention", get(retention::get_global).put(retention::put_global))
+        .route("/inboxes/{inbox}/retention", get(retention::get).put(retention::put))
         .route("/me/notifications", get(push::settings).put(push::update))
         .route("/me/push", post(push::subscribe))
         .route("/me/push/test", post(push::test))

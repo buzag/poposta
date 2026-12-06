@@ -357,12 +357,13 @@ async fn upsert(state: &AppState, inbox: Uuid, account: &str, boxes: &Boxes, e: 
         "WITH old AS (SELECT is_sent AND NOT is_draft AS was_sent FROM mail_index WHERE inbox_id = $1 AND email_id = $2)
          INSERT INTO mail_index (inbox_id, email_id, thread_id, received_at, mailbox_ids, keywords, from_name, from_email,
             to_json, cc_json, subject, preview, has_attachment, message_id, is_sent, is_draft, in_inbox, in_trash, in_spam, labels, auth,
-            kind, closing)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)
+            kind, closing, trashed_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23, CASE WHEN $18 OR $19 THEN now() END)
          ON CONFLICT (inbox_id, email_id) DO UPDATE SET thread_id = EXCLUDED.thread_id, mailbox_ids = EXCLUDED.mailbox_ids,
             keywords = EXCLUDED.keywords, is_sent = EXCLUDED.is_sent, is_draft = EXCLUDED.is_draft, in_inbox = EXCLUDED.in_inbox,
             in_trash = EXCLUDED.in_trash, in_spam = EXCLUDED.in_spam, labels = EXCLUDED.labels, preview = EXCLUDED.preview,
-            auth = COALESCE(EXCLUDED.auth, mail_index.auth), kind = EXCLUDED.kind, closing = EXCLUDED.closing
+            auth = COALESCE(EXCLUDED.auth, mail_index.auth), kind = EXCLUDED.kind, closing = EXCLUDED.closing,
+            trashed_at = CASE WHEN EXCLUDED.in_trash OR EXCLUDED.in_spam THEN COALESCE(mail_index.trashed_at, now()) END
          RETURNING (xmax = 0), COALESCE((SELECT was_sent FROM old), false)",
     )
     .bind(inbox)

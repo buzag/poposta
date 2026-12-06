@@ -437,6 +437,27 @@ fn describe(set: &Settings) -> String {
     format!("{} {}", set.tz, days.join(", "))
 }
 
+/// GET /api/v1/public-holidays/{country} — a country's national public
+/// holidays this year and next, for the working-hours editor.
+pub async fn public_holidays(State(s): State<AppState>, _user: CurrentUser, Path(country): Path<String>) -> ApiResult<Json<Vec<HolidayInfo>>> {
+    let c = country.trim().to_uppercase();
+    if c.len() != 2 || !c.chars().all(|x| x.is_ascii_alphabetic()) {
+        return Err(AppError::BadRequest("Enter a two-letter country code such as HU".into()));
+    }
+    let year = Utc::now().year();
+    for y in [year, year + 1] {
+        ensure_year(&s.db, &c, y).await.map_err(|e| AppError::BadRequest(format!("Public holidays could not be loaded: {e}")))?;
+    }
+    let rows: Vec<(NaiveDate, String)> =
+        sqlx::query_as("SELECT day, name FROM public_holidays WHERE country = $1 AND extract(year FROM day)::int BETWEEN $2 AND $3 ORDER BY day")
+            .bind(&c)
+            .bind(year)
+            .bind(year + 1)
+            .fetch_all(&s.db)
+            .await?;
+    Ok(Json(rows.into_iter().map(|(d, name)| HolidayInfo { day: ymd(&d), name }).collect()))
+}
+
 /// GET /api/v1/work-hours — the server-wide setting.
 pub async fn get_server(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<WorkHours>> {
     let set = read(&s.db, None).await?;

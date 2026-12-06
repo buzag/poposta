@@ -113,6 +113,7 @@ pub fn AdminShell() -> impl IntoView {
                     <Show when=is_admin>
                         {link("/admin/users", "users", "Users")}
                         {link("/admin/bots", "bot", "Bots and API keys")}
+                        {link("/admin/work-hours", "clock", "Working hours")}
                         {link("/admin/system", "server", "System settings")}
                         {link("/admin/backup", "archive", "Backup")}
                         {link("/admin/audit", "list", "Audit log")}
@@ -262,6 +263,9 @@ pub fn Mailboxes() -> impl IntoView {
             {move || groups().into_iter().map(|(name, list, info)| view! {
                 <DomainSection name inboxes=list info is_admin usage on_change=changed/>
             }).collect_view()}
+            <Show when=move || is_admin.get()>
+                <crate::retention::RetentionCard/>
+            </Show>
         </div>
     }
 }
@@ -771,6 +775,8 @@ fn ManageBody(inbox: AdminInbox) -> impl IntoView {
                     </div>
                 </div>
             </section>
+
+            <crate::retention::RetentionCard slug=inbox.slug.clone()/>
 
             <section class="card">
                 <h2>"Members"</h2>
@@ -1442,7 +1448,7 @@ pub fn RolesHelp(#[prop(optional)] open: bool) -> impl IntoView {
                     {step("Viewer", false, &["Read and search the mail", "Keep their own read and unread marks"], Some("Can't write, send or change anything shared"))}
                     {step("Drafter", true, &["Write, edit and discard shared drafts", "Add attachments"], Some("Can't send: a User reviews and sends their drafts"))}
                     {step("User", true, &["Reply, send and forward", "Labels, archive, spam, trash, star", "Assign conversations", "Edit the shared signature"], None)}
-                    {step("Manager", true, &["Add and remove people", "Change their roles", "Rename the mailbox, plus-address labels"], None)}
+                    {step("Manager", true, &["Add and remove people", "Change their roles", "Rename the mailbox, plus-address labels", "Delete forever from Trash (after the retention period)"], None)}
                 </div>
                 <div class="role-global">
                     <div><span class="role-name">"PoPosta admin"</span><span class="chip small-chip">"whole system"</span></div>
@@ -1457,6 +1463,61 @@ pub fn RolesHelp(#[prop(optional)] open: bool) -> impl IntoView {
 // ---------------------------------------------------------------------------
 // System settings
 // ---------------------------------------------------------------------------
+
+/// Working hours of all mailboxes, and which mailboxes have their own.
+#[component]
+pub fn WorkHoursPage() -> impl IntoView {
+    let d = data();
+    let reload = RwSignal::new(0u32);
+    // (mailbox, its hours) for every mailbox: follows all mailboxes, or its own.
+    let rows = RwSignal::new(None::<Vec<(AdminInbox, Option<WorkHours>)>>);
+    Effect::new(move |_| {
+        let _ = reload.get();
+        let Some(list) = d.overview.get().map(|o| o.inboxes) else { return };
+        spawn_local(async move {
+            let mut out = Vec::new();
+            for i in list {
+                let w = api::get::<WorkHours>(&format!("/inboxes/{}/work-hours", api::enc(&i.slug))).await.ok();
+                out.push((i, w));
+            }
+            out.sort_by(|a, b| a.0.address.cmp(&b.0.address));
+            rows.set(Some(out));
+        });
+    });
+    view! {
+        <div class="admin-body">
+            <div class="page-head"><h1>"Working hours"</h1></div>
+            <p class="hint">"Response times in the statistics count only working time. Every mailbox follows these hours unless it has its own."</p>
+            <crate::workhours::WorkHoursCard on_saved=Callback::new(move |_| reload.update(|n| *n += 1))/>
+            <section class="card">
+                <h2>"Mailboxes"</h2>
+                {move || match rows.get() {
+                    None => view! { <p class="muted">"Loading…"</p> }.into_any(),
+                    Some(list) if list.is_empty() => view! { <p class="muted">"No mailboxes yet."</p> }.into_any(),
+                    Some(list) => view! {
+                        <ul class="address-list">
+                            {list.into_iter().map(|(i, w)| {
+                                let what = match &w {
+                                    Some(w) if w.source == WorkHoursSource::Own => crate::workhours::describe(w),
+                                    Some(w) if w.source == WorkHoursSource::Server => "Follows the working hours of all mailboxes".to_string(),
+                                    Some(_) => "No working hours (wall-clock time)".to_string(),
+                                    None => "Could not be loaded".to_string(),
+                                };
+                                let own = w.as_ref().is_some_and(|w| w.source == WorkHoursSource::Own);
+                                view! {
+                                    <li class="address-row">
+                                        <A href=format!("/admin/mailboxes/{}", i.address)><b>{i.address.clone()}</b></A>
+                                        <span class=if own { "small" } else { "muted small" }>{what}</span>
+                                    </li>
+                                }
+                            }).collect_view()}
+                        </ul>
+                    }.into_any(),
+                }}
+            </section>
+        </div>
+    }
+}
 
 #[component]
 pub fn System() -> impl IntoView {
@@ -1485,7 +1546,6 @@ pub fn System() -> impl IntoView {
                     </table>
                 </section>
                 <SignInSettings/>
-                <crate::workhours::WorkHoursCard/>
                 <section class="card">
                     <h2>"Server"</h2>
                     <table class="kv">

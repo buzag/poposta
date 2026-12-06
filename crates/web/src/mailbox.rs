@@ -287,6 +287,11 @@ pub fn MailboxPage() -> impl IntoView {
         !t.is_empty() && selected.with(|s| t.iter().all(|x| s.contains(&key(x))))
     };
     let folder = move || view_key.with(|v| v.folder);
+    // Deleting forever is for Managers of every selected conversation's mailbox.
+    let can_delete_forever = move || {
+        let t = threads();
+        selected.with(|s| t.iter().filter(|x| s.contains(&key(x))).all(|x| role_in(&x.inbox_id) >= Role::Manager))
+    };
     let is_search = move || view_key.with(|v| v.search.is_some());
     let single_inbox = move || view_key.with(|v| v.inbox != "all");
     let heading = move || {
@@ -375,11 +380,15 @@ pub fn MailboxPage() -> impl IntoView {
                         {move || match folder() {
                             Some(Folder::Trash) => view! {
                                 <button class="icon-text" on:click=move |_| act_on(ThreadAction::Untrash, false)><i inner_html=icon("inbox")></i>"Restore"</button>
-                                <button class="icon-text danger" on:click=move |_| ctx.ask("Delete forever?", "The selected conversations are deleted for everyone in this mailbox. This cannot be undone.", "Delete forever", move || act_on(ThreadAction::DeleteForever, false))>"Delete forever"</button>
+                                {move || can_delete_forever().then(|| view! {
+                                    <button class="icon-text danger" on:click=move |_| ctx.ask("Delete forever?", "The selected conversations are deleted for everyone in this mailbox. This cannot be undone. Mail the retention rule still keeps stays until its time is up.", "Delete forever", move || act_on(ThreadAction::DeleteForever, false))>"Delete forever"</button>
+                                })}
                             }.into_any(),
                             Some(Folder::Spam) => view! {
                                 <button class="icon-text" on:click=move |_| act_on(ThreadAction::NotSpam, false)><i inner_html=icon("inbox")></i>"Not spam"</button>
-                                <button class="icon-text danger" on:click=move |_| ctx.ask("Delete forever?", "The selected conversations are deleted for everyone in this mailbox. This cannot be undone.", "Delete forever", move || act_on(ThreadAction::DeleteForever, false))>"Delete forever"</button>
+                                {move || can_delete_forever().then(|| view! {
+                                    <button class="icon-text danger" on:click=move |_| ctx.ask("Delete forever?", "The selected conversations are deleted for everyone in this mailbox. This cannot be undone. Mail the retention rule still keeps stays until its time is up.", "Delete forever", move || act_on(ThreadAction::DeleteForever, false))>"Delete forever"</button>
+                                })}
                             }.into_any(),
                             Some(Folder::Drafts) => view! {
                                 <button class="icon-text danger" on:click=move |_| {
@@ -438,6 +447,18 @@ pub fn MailboxPage() -> impl IntoView {
                 </button>
             </Show>
             {move || error.get().map(|e| view! { <div class="empty">{e}</div> })}
+            {move || {
+                let place = match folder() {
+                    Some(Folder::Trash) if !is_search() => "Trash",
+                    Some(Folder::Spam) if !is_search() => "Spam",
+                    _ => return None,
+                };
+                Some(view! {
+                    <p class="trash-note"><i inner_html=icon("clock")></i>
+                        <span>{format!("Conversations in {place} are deleted automatically after 30 days. Mail is also kept at least as long as the retention rule says (180 days after it was sent or received, unless set otherwise), so each row shows its own date. Only Managers can delete forever.")}</span>
+                    </p>
+                })
+            }}
             <div id="message-list">
                 {move || {
                     let list = threads();
@@ -517,6 +538,8 @@ pub fn MailboxPage() -> impl IntoView {
                                             </span>
                                         }
                                     })}
+                                    {t.badge.map(|b| view! { <span class=format!("mail-badge {}", badge_class(b)) title=b.explain()>{b.label()}</span> })}
+                                    {t.deletes_at.map(|at| view! { <span class="mail-badge deletes" title=deletes_title(at, t.retained_until)>{deletes_label(at)}</span> })}
                                     <strong>{t.subject.clone()}</strong>
                                     <span class="snippet">{format!(" · {}", t.snippet)}</span>
                                 </div>
@@ -607,4 +630,38 @@ fn discard_drafts(ids: Vec<String>) {
         ctx.bump_mail();
         ctx.refresh_me();
     });
+}
+
+/// CSS class of a list badge.
+pub fn badge_class(b: ThreadBadge) -> &'static str {
+    match b {
+        ThreadBadge::NeedsReply => "needs-reply",
+        ThreadBadge::NoReplyNeeded => "no-reply",
+        ThreadBadge::Automatic | ThreadBadge::Bounce | ThreadBadge::Report => "machine",
+    }
+}
+
+/// Whole days from now until `at` (at least 0).
+fn days_until(at: Millis) -> i64 {
+    ((at - util::now_ms()).max(0) + 86_399_999) / 86_400_000
+}
+
+/// "Deleted in 12 days" (Trash and Spam rows).
+pub fn deletes_label(at: Millis) -> String {
+    match days_until(at) {
+        0 => "Deleted today".into(),
+        1 => "Deleted tomorrow".into(),
+        d => format!("Deleted in {d} days"),
+    }
+}
+
+pub fn deletes_title(at: Millis, retained_until: Option<Millis>) -> String {
+    let when = util::full_time(at);
+    match retained_until {
+        Some(r) => format!(
+            "Deleted automatically on {when}. The retention rule keeps it until {}: nobody can delete it forever before.",
+            util::full_time(r)
+        ),
+        None => format!("Deleted automatically on {when}, 30 days after it was moved here. A Manager can delete it forever sooner."),
+    }
 }

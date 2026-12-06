@@ -50,13 +50,13 @@ docker run -d --name poposta --restart unless-stopped \
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
   -e POPOSTA_FIRST_ADMIN=you@example.com \
-  ghcr.io/buzag/poposta:0.1
+  ghcr.io/buzag/poposta:0.2
 ```
 
 - `POPOSTA_PUBLIC_URL` is the address your team opens. PoPosta gets its
   HTTPS certificate for it on its own.
 - `POPOSTA_FIRST_ADMIN` is your email address: you become the first admin.
-- `:0.1` follows the 0.1 releases. Use `:latest` for the newest release.
+- `:0.2` follows the 0.2 releases. Use `:latest` for the newest release.
 - Everything PoPosta stores lives in the `poposta` volume.
 
 The first start takes about a minute: it sets up the database and the mail
@@ -126,7 +126,7 @@ and invite people with a role:
 | Viewer | Read and search. |
 | Drafter | Also write drafts for others to review. Can't send. |
 | User | Also send, archive, label and assign. |
-| Manager | Also manage the mailbox's people, bots and settings. |
+| Manager | Also manage the mailbox's people, bots and settings, and delete mail forever from Trash. |
 
 People sign in with your sign-in provider. On a phone, open the address and
 choose **Add to Home Screen**, then turn on notifications in the account
@@ -155,7 +155,7 @@ Back up first (**Admin → Backup → Back up now**): database changes only go
 forward. Then pull the new image and start it with the same command:
 
 ```bash
-docker pull ghcr.io/buzag/poposta:0.1
+docker pull ghcr.io/buzag/poposta:0.2
 ```
 
 ```bash
