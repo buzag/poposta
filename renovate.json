@@ -1,0 +1,43 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":dependencyDashboard"],
+  "baseBranches": ["dev"],
+  "labels": ["dependencies"],
+  "schedule": ["before 6am on monday"],
+  "prConcurrentLimit": 5,
+  "lockFileMaintenance": { "enabled": true, "schedule": ["before 6am on the first day of the month"] },
+  "packageRules": [
+    {
+      "description": "Rust patch and minor updates in one weekly PR",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "Rust dependencies (non-breaking)"
+    },
+    {
+      "description": "Leptos crates move together",
+      "matchPackageNames": ["/^leptos/", "/^server_fn/", "/^reactive_/"],
+      "groupName": "Leptos"
+    },
+    {
+      "description": "GitHub Actions in one PR",
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions"
+    },
+    {
+      "description": "Stalwart: the bundled mail server, test every update by hand",
+      "matchPackageNames": ["stalwartlabs/stalwart"],
+      "groupName": "Stalwart",
+      "dependencyDashboardApproval": true
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "ARG STALWART_VERSION in the Dockerfile",
+      "fileMatch": ["^Dockerfile$"],
+      "matchStrings": ["ARG STALWART_VERSION=(?<currentValue>v\\S+)"],
+      "depNameTemplate": "stalwartlabs/stalwart",
+      "datasourceTemplate": "docker"
+    }
+  ]
+}

@@ -3,6 +3,20 @@
 Versions follow [SemVer](https://semver.org): `MAJOR.MINOR.PATCH`. Before 1.0
 a minor version may break things; the release notes say how to upgrade.
 
+## Branches
+
+- **`dev`** is where work happens: commit and push there as often as you
+  like. `.github/workflows/check.yml` compiles and tests every push and every
+  pull request into `dev`, but builds no images, so users see nothing.
+  Test on the dev VM (`deploy/dev/run.sh release`).
+- **`main`** only moves when a version is published: merge `dev`, set the
+  version, tag. Every push to `main` builds `edge`, so don't push work in
+  progress there.
+- **Renovate** (`renovate.json`) opens its update PRs against `dev`, weekly
+  and grouped; Stalwart updates wait for approval on the Dependency
+  Dashboard issue. Merging them changes nothing for users until the next
+  release.
+
 ## What gets built
 
 `.github/workflows/release.yml` builds both architectures natively
@@ -11,8 +25,8 @@ Registry:
 
 | Trigger | Image tags | GitHub Release |
 | --- | --- | --- |
-| push to `main` | `edge`, `sha-<commit>` | – |
-| tag `v0.4.2` | `0.4.2`, `0.4`, `latest` (from 1.0 on also `1`) | yes |
+| push to `main` | `edge`, `sha-<commit>` (GHCR only) | – |
+| tag `v0.4.2` | `0.4.2`, `0.4`, `latest` (from 1.0 on also `1`; no `0`) | yes |
 | tag `v0.5.0-rc.1` | `0.5.0-rc.1` only | pre-release |
 | Actions → Release → Run workflow on a branch | `<branch>` | – |
 
@@ -26,17 +40,23 @@ server logs both when it starts.
 
 ## Cutting a release
 
-1. Make sure `main` is green and deployed somewhere you use (the live server).
+1. Make sure `dev` is green (Actions → Check) and deployed on the live
+   server, then bring it to `main`:
+   ```bash
+   git checkout main && git merge --ff-only dev
+   ```
 2. Set the version in `Cargo.toml` (`[workspace.package] version`), then let
    Cargo update the lock file and commit:
    ```bash
    cargo update --workspace   # on the dev VM: deploy/dev/cargo.sh cargo update --workspace
    git commit -am "Release 0.4.2"
    ```
-3. Tag and push. The workflow refuses a tag that doesn't match `Cargo.toml`.
+3. Tag and push, then bring `dev` up to the release commit. The workflow
+   refuses a tag that doesn't match `Cargo.toml`.
    ```bash
    git tag -a v0.4.2 -m "PoPosta 0.4.2"
    git push origin main v0.4.2
+   git checkout dev && git merge --ff-only main && git push origin dev
    ```
 4. Watch Actions → Release (about 20–30 minutes on a cold cache). The release
    notes are generated from the merged commits; edit them on GitHub to add

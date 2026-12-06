@@ -1,0 +1,39 @@
+# Compile and test every push to dev and every pull request into it (Renovate
+# opens its PRs against dev). Builds no images: that is release.yml, on main
+# and tags only. See RELEASING.md.
+name: Check
+
+on:
+  push:
+    branches: [dev]
+    paths-ignore: ["docs/**", "**.md", "tools/**"]
+  pull_request:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      # actions/checkout can't fetch this repository: it uses SHA-256 object ids.
+      - name: Check out
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          WANT: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          git clone --quiet --depth 1 --branch "$BRANCH" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+          test "$(git rev-parse HEAD)" = "$WANT"
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Server tests
+        run: cargo test --locked -p poposta-server -p poposta-core -p poposta-api-types
+      - name: Web app (browser build)
+        run: cargo check --locked -p poposta-web --features hydrate --target wasm32-unknown-unknown
