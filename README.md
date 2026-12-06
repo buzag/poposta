@@ -71,7 +71,7 @@ their own read state, role and history on top of it:
 | Admin over MCP | A bot with admin permissions gets the admin tools that match them: domains and DNS records, mailboxes, aliases, members, bots, sign-in provider, server health and audit log. The first one, with full admin rights, is printed on first start. |
 | Safety | HTML cleaned with ammonia and shown in a sandboxed iframe with a no-script CSP; remote images blocked until asked, then fetched through a signed proxy. Bot keys stored as hashes. Append-only audit log, including every sign-in and sign-out, with its size on disk and growth per year. |
 | Admin | Mailboxes grouped by domain with storage use, size and a health dot per mailbox; aliases, icons, invites and roles, bots and API keys, sign-in settings, sessions, audit log. Admin pages use the full address (`/admin/mailboxes/info@example.com`), so info@ can exist on several domains. Deleting a mailbox can keep its mail on the mail server. A reconciler repairs Stalwart drift every 5 minutes. |
-| Look | Light and dark themes, side menu or top tabs (Address book, Statistics and Server health in both), works on phones. |
+| Look | Light and dark themes, side menu or top tabs (Address book, Statistics and Server health at the foot of the menu, or behind ⋮ at the end of the tabs), works on phones. |
 
 ## Quick start: one container, set up from your assistant
 

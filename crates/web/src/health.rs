@@ -177,8 +177,10 @@ pub fn HealthPage() -> impl IntoView {
 /// A small coloured dot for the mailbox's server health (green, amber, red),
 /// refreshed every 5 minutes. Shown next to Server health in the menu.
 /// No tooltip: it would stick out of the menu and make it scroll.
+/// `problems_only`: shown only when something needs attention (on the ⋮
+/// button of the top tabs).
 #[component]
-pub fn HealthDot(slug: Memo<String>) -> impl IntoView {
+pub fn HealthDot(slug: Memo<String>, #[prop(optional)] problems_only: bool) -> impl IntoView {
     let status = RwSignal::new(None::<HealthStatus>);
     let tick = RwSignal::new(0u64);
     Effect::new(move |_| {
@@ -198,7 +200,7 @@ pub fn HealthDot(slug: Memo<String>) -> impl IntoView {
             }
         });
     });
-    move || status.get().map(|st| {
+    move || status.get().filter(|st| !problems_only || matches!(st, HealthStatus::Warn | HealthStatus::Fail)).map(|st| {
         let label = match st {
             HealthStatus::Fail => "Server health: problem",
             HealthStatus::Warn => "Server health: needs attention",

@@ -68,6 +68,7 @@ pub fn icon(name: &str) -> String {
         "indent" => r#"<path d="M10 6h10M10 12h10M10 18h10M4 9l3 3-3 3"/>"#,
         "outdent" => r#"<path d="M10 6h10M10 12h10M10 18h10M7 9l-3 3 3 3"/>"#,
         "eye" => r#"<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>"#,
+        "dots-v" => r#"<circle cx="12" cy="5" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="12" cy="19" r="1.3"/>"#,
         "dots" => r#"<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>"#,
         "activity" => r#"<path d="M3 12h4l3-8 4 16 3-8h4"/>"#,
         "sliders" => r#"<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>"#,
