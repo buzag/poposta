@@ -28,6 +28,7 @@ exec docker run $MODE --name poposta-app --network host \
   -v poposta-cargo-registry:/usr/local/cargo/registry \
   -v poposta-cargo-git:/usr/local/cargo/git \
   -v poposta-target:/work/target \
+  -v poposta-acme:/acme -e POPOSTA_ACME_DIR=/acme \
   -e CARGO_TERM_COLOR=never \
   -w /work poposta-builder sh -c '
     cargo leptos build $1

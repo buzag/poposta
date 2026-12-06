@@ -65,6 +65,8 @@ their own read state, role and history on top of it:
 | Compose | Rich text with attachments, reply-all by default, From limited to the mailbox's addresses, per-mailbox and personal signatures with `{{name}}` / `{{email}}` / `{{inbox}}` (new mailboxes start with a default one; click a tag to insert it), Send and Send & archive, 6-second server-side undo. |
 | Waiting for reply | Received mail is classified by rules (no LLM): from a person, automatic (Auto-Submitted, List-Id, bulk headers, noreply senders) or a bounce. Conversations in the Inbox whose last message from a person has no answer are Waiting for reply, with a team-wide count. A short "thank you" closes a conversation. Corrections per sender or @domain are remembered. |
 | Statistics | Per mailbox, last 7 or 30 days: waiting now, median response time in working hours and wall clock (team, you, and per person for PoPosta admins), mail sent, mail received per day (people vs automatic), top automatic senders. Working hours are set once for all mailboxes (Admin → System settings) and a Manager can give a mailbox its own: hours per day of the week, time zone, national public holidays (Nager.Date), extra days off and extra working days with notes, and a copy-paste check of the days with any AI chat. |
+| App and notifications | Installable web app (PWA) on iPhone, iPad (iOS 16.4+, Add to Home Screen) and Android, and desktop browsers. Web Push (VAPID, RFC 8291 encryption) when new mail arrives; each person chooses per mailbox: every message, new conversations, assigned to me, or nothing; only mail from people; only during working hours; with or without sender and subject on the lock screen; test notification and device list. |
+| HTTPS | Built in: on an `https://` public URL PoPosta listens on 443 and gets and renews its Let's Encrypt certificate itself (TLS-ALPN-01); plain HTTP on :3000 redirects. `POPOSTA_TLS=off` behind a reverse proxy. |
 | Backup | Admin → Backup: what is (and isn't) backed up and how to restore. Daily `pg_dumpall` + gzip of the whole Postgres server (PoPosta, and Stalwart's mail when it keeps it in Postgres) uploaded to any S3-compatible server (SigV4, path-style or virtual-host), keeping the last N; "Back up now", a connection test, the recent runs, and a Backup check on Server health. |
 | Activity | A side panel per mailbox: by default the team's replies to people with their response time, or everything (incoming mail, sends, archiving, labels, settings). |
 | Server health | Checked on the server: Stalwart, disk with a "full in N days" forecast, outgoing queue (every 15 minutes); MX, SPF, DKIM, DMARC, TLS-RPT, MTA-STS, reverse DNS and 8 spam blocklists, each verified with its test entry (hourly). Everyone in a mailbox sees its Server health page; problems that stop mail show as a banner with "Copy details for the admin". |
@@ -84,7 +86,7 @@ docker build -t poposta .
 ```
 
 ```bash
-docker run -d --name poposta --restart unless-stopped -p 3000:3000 -p 25:25 -v poposta:/data -e POPOSTA_PUBLIC_URL=https://mail.example.com -e POPOSTA_FIRST_ADMIN=you@example.com poposta
+docker run -d --name poposta --restart unless-stopped -p 443:443 -p 25:25 -v poposta:/data -e POPOSTA_PUBLIC_URL=https://mail.example.com -e POPOSTA_FIRST_ADMIN=you@example.com poposta
 ```
 
 ```bash
@@ -220,8 +222,17 @@ docker build -t poposta .
 ```
 
 ```bash
-docker run -d --name poposta --restart unless-stopped -p 3000:3000 -p 25:25 -v poposta:/data -e POPOSTA_PUBLIC_URL=https://mail.example.com -e POPOSTA_FIRST_ADMIN=you@example.com poposta
+docker run -d --name poposta --restart unless-stopped -p 443:443 -p 25:25 -v poposta:/data -e POPOSTA_PUBLIC_URL=https://mail.example.com -e POPOSTA_FIRST_ADMIN=you@example.com poposta
 ```
+
+With an `https://` public URL PoPosta serves HTTPS on port 443 itself and gets
+its certificate from Let's Encrypt over that same port, so point the DNS name
+at the server and keep 443 reachable from the internet. Behind a reverse proxy
+that handles TLS, set `POPOSTA_TLS=off` and publish port 3000 instead.
+Optional: `POPOSTA_ACME_EMAIL` (expiry warnings from Let's Encrypt),
+`POPOSTA_ACME_STAGING=true` (test certificates), `POPOSTA_HTTPS_ADDR`
+(default `0.0.0.0:443`). On https PoPosta is also an installable app with
+notifications on iPhone, iPad and Android (account menu → Notifications).
 
 Then run `docker logs poposta`. It prints:
 
@@ -247,16 +258,20 @@ docker exec poposta poposta-server create-mailbox info@example.com --name "Examp
 
 | Variable | Default | |
 | --- | --- | --- |
-| `POPOSTA_PUBLIC_URL` | `http://localhost:3000` | The address people open. With `https://`, cookies are secure-only; put your reverse proxy (Caddy, Traefik, nginx) in front of port 3000. |
+| `POPOSTA_PUBLIC_URL` | `http://localhost:3000` | The address people open. With `https://`, PoPosta serves HTTPS on 443 with a Let's Encrypt certificate and cookies are secure-only. |
+| `POPOSTA_TLS` | `auto` | `off` when a reverse proxy (Caddy, Traefik, nginx) handles HTTPS in front of port 3000. |
+| `POPOSTA_ACME_EMAIL` | | Contact address for Let's Encrypt (certificate expiry warnings). |
 | `POPOSTA_FIRST_ADMIN` | | Email of the first PoPosta admin. Required unless `OIDC_*` is set. |
 | `POPOSTA_MAIL_HOSTNAME` | host of the public URL | Mail server name (SMTP greeting, TLS). First start only. |
 | `POPOSTA_MAIL_DOMAIN` | the hostname without its first label | First mail domain (`mail.example.com` → `example.com`). First start only; add more domains in Admin. |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | | Start with this provider instead of the setup link. |
-| `STALWART_ACME` | `false` | `true` asks Let's Encrypt for a certificate for the mail hostname (also publish `-p 443:443`). |
+| `STALWART_ACME` | `false` | `true` lets Stalwart ask Let's Encrypt for a certificate for the mail hostname over port 443. Only with `POPOSTA_TLS=off`: with built-in HTTPS, PoPosta holds 443 and moves Stalwart's HTTPS listener to 8443. |
 | `DATABASE_URL` | bundled Postgres | Use your own Postgres instead. |
 | `STALWART_URL` | bundled Stalwart | Use your own Stalwart 1.2 instead; then also set `STALWART_ADMIN_USER`, `STALWART_ADMIN_SECRET`, `STALWART_SERVICE_USER` and `STALWART_SERVICE_SECRET`. |
 
-- **Ports:** 3000 is the web app and API, 25 is incoming mail. Nobody reads
+- **Ports:** 443 is the web app and API over HTTPS (3000 is plain HTTP for
+  a reverse proxy and the health check; with built-in HTTPS it redirects to
+  443), 25 is incoming mail. Nobody reads
   mail over IMAP, so 143/993 stay closed. Don't publish Stalwart's 8080: it is
   the internal management API.
 - **Data:** everything lives in the `/data` volume: `secrets.env` (generated
@@ -273,10 +288,12 @@ docker exec poposta poposta-server create-mailbox info@example.com --name "Examp
   matching reverse DNS (PTR) entry at your hosting provider; then MX, SPF,
   DKIM and DMARC from `add_domain` / `list_domains`. Gmail checks the RSA
   DKIM key (it ignores Ed25519), so publish both.
-- **Firewall:** only port 25 needs to be public. Keep the web app, MCP and
-  SSH on a private network or VPN, or behind a reverse proxy with HTTPS.
-  `deploy/firewall/` has an nftables example that opens only SMTP and
-  WireGuard on the public interface (adjust `eth0` and the VPN port).
+- **Firewall:** ports 25 and 443 need to be public (443 also for the
+  Let's Encrypt certificate). To keep the web app private, leave 443 closed
+  and reach it over a VPN with `POPOSTA_TLS=off`. Keep SSH and Stalwart's
+  management port 8080 private. `deploy/firewall/` has an nftables example
+  that opens only SMTP, HTTPS and WireGuard on the public interface (adjust
+  `eth0` and the VPN port).
 - **TLS:** without `STALWART_ACME`, Stalwart needs a certificate for STARTTLS;
   even a self-signed one works between mail servers (they encrypt without
   checking it).

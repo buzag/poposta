@@ -1541,3 +1541,61 @@ pub struct BackupOverview {
     /// Unix milliseconds of the next automatic backup.
     pub next_run: Option<i64>,
 }
+
+// ---------------------------------------------------------------------------
+// Notifications (Web Push)
+// ---------------------------------------------------------------------------
+
+/// A device (browser or installed app) that gets notifications.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PushDevice {
+    pub id: String,
+    /// "iPhone", "Android", "Chrome on Mac"…
+    pub device: String,
+    pub endpoint: String,
+    /// Unix milliseconds.
+    pub created_at: i64,
+    pub last_sent_at: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NotifyMailbox {
+    pub inbox_id: String,
+    pub name: String,
+    pub address: String,
+    /// "all": every new message; "new": new conversations only; "mine":
+    /// conversations assigned to me; "off".
+    pub mode: String,
+    /// Leave out automatic mail (newsletters, notifications) and bounces.
+    pub people_only: bool,
+    /// Only during the mailbox's working hours.
+    pub work_hours_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NotifySettings {
+    /// VAPID public key (base64url) for PushManager.subscribe.
+    pub public_key: String,
+    /// Push needs HTTPS: false while PoPosta runs on plain http://.
+    pub push_available: bool,
+    /// Sender and subject in the notification (else just "New mail").
+    pub show_preview: bool,
+    pub devices: Vec<PushDevice>,
+    pub mailboxes: Vec<NotifyMailbox>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NotifyUpdate {
+    pub show_preview: bool,
+    pub mailboxes: Vec<NotifyMailbox>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PushSubscribe {
+    pub endpoint: String,
+    /// base64url keys from PushSubscription.toJSON().keys
+    pub p256dh: String,
+    pub auth: String,
+    pub device: String,
+}

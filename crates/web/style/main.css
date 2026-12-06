@@ -1323,3 +1323,22 @@ img.avatar.brand { object-fit: contain; background: #fff; box-shadow: inset 0 0 
 .backup-runs .mono { word-break: break-all; }
 input.narrow { width: 6em; }
 .table-scroll { overflow-x: auto; }
+
+/* Notifications dialog */
+.notify { display: grid; gap: 18px; max-width: 560px; }
+.notify-section { display: grid; gap: 8px; }
+.notify .check-inline { display: flex; gap: 8px; align-items: flex-start; font-weight: 500; line-height: 1.4; }
+.notify .check-inline input { margin-top: 2px; flex: none; }
+.notify-section h3 { margin: 0; font-size: .95rem; }
+.notify-section p { margin: 0; line-height: 1.5; }
+.notify-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.notify-install ol { margin: 4px 0; padding-left: 20px; display: grid; gap: 4px; line-height: 1.5; }
+.notify-boxes { display: grid; gap: 10px; }
+.notify-box { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.notify-box-head { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; font-weight: 600; }
+.notify-box-head select { font: inherit; font-weight: 400; }
+.notify-devices { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.notify-devices li { display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+.notify-devices small { display: block; }
+.notify .ok-text i { display: inline-flex; width: 16px; height: 16px; vertical-align: -3px; }
+.notify .icon-text i { width: 16px; height: 16px; display: inline-flex; }

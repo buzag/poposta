@@ -19,6 +19,7 @@ pub fn Dialogs() -> impl IntoView {
                 Dialog::EditLabel(inbox, label) => ("Edit label", view! { <EditLabel inbox label/> }.into_any()),
                 Dialog::Signature(inbox) => ("Your custom signature", view! { <SignatureDialog inbox/> }.into_any()),
                 Dialog::Shortcuts => ("Keyboard shortcuts", view! { <Shortcuts/> }.into_any()),
+                Dialog::Notifications => ("Notifications", view! { <crate::notify::NotificationsPanel/> }.into_any()),
             };
             view! {
                 <div class="backdrop" on:click=move |_| ctx.dialog.set(None)></div>

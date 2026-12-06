@@ -65,6 +65,25 @@ pub async fn run(cmd: &str, args: &[String]) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        // With built-in HTTPS, PoPosta needs Stalwart's default HTTPS port:
+        // Stalwart's listener moves to 8443. Prints "restart" when Stalwart
+        // has to be restarted to let go of the port.
+        "stalwart-free-https-port" => {
+            let public_url = std::env::var("POPOSTA_PUBLIC_URL").unwrap_or_default();
+            let Some(tls) = crate::tls::TlsConfig::from_env(&public_url)? else { return Ok(()) };
+            let st = Stalwart::new(Config {
+                base_url: stalwart_url(),
+                service: Credentials { user: String::new(), secret: String::new() },
+                admin: Credentials { user: var("STALWART_ADMIN_USER")?, secret: var("STALWART_ADMIN_SECRET")? },
+            });
+            let port = tls.addr.port();
+            let moved = retry("Stalwart listeners", || st.move_listeners(port, 8443)).await?;
+            if !moved.is_empty() {
+                eprintln!("moved Stalwart listener {} from port {port} to 8443 (PoPosta serves HTTPS there)", moved.join(", "));
+                println!("restart");
+            }
+            Ok(())
+        }
         other => anyhow::bail!("unknown command {other}"),
     }
 }

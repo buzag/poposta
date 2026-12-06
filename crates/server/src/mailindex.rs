@@ -251,6 +251,7 @@ pub async fn sync_inbox(state: &AppState, inbox: &InboxRow) -> ApiResult<()> {
         if let Err(e) = auto_label(state, inbox, &account, &boxes, &created).await {
             tracing::warn!(inbox = %inbox.slug, error = %e, "plus-address labelling failed");
         }
+        crate::push::new_mail(state, inbox, created.iter().map(|e| s(&e["id"])).collect(), new_threads.clone());
     }
 
     if !changed_threads.is_empty() {

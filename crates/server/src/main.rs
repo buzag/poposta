@@ -30,6 +30,8 @@ mod signatures;
 mod stats;
 mod threads;
 mod backup;
+mod push;
+mod tls;
 mod workhours;
 
 use axum::{
@@ -172,6 +174,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/inboxes/{inbox}/sender-kinds", put(stats::set_sender_kind))
         .route("/inboxes/{inbox}/work-hours", get(workhours::get).put(workhours::put))
         .route("/work-hours", get(workhours::get_server).put(workhours::put_server))
+        .route("/me/notifications", get(push::settings).put(push::update))
+        .route("/me/push", post(push::subscribe))
+        .route("/me/push/test", post(push::test))
+        .route("/me/push/{id}", delete(push::remove))
         .route("/admin/backup", get(backup::overview).put(backup::save))
         .route("/admin/backup/test", post(backup::test))
         .route("/admin/backup/run", post(backup::run_now))
@@ -213,6 +219,7 @@ async fn main() -> anyhow::Result<()> {
             post(send::upload).layer(axum::extract::DefaultBodyLimit::max(send::MAX_UPLOAD + 1024)),
         );
 
+    let public_url = state.cfg.public_url.clone();
     let app = Router::new()
         .nest("/api/v1", api)
         .route("/auth/login", get(auth::login))
@@ -239,9 +246,25 @@ async fn main() -> anyhow::Result<()> {
         ))
         .with_state(state);
 
-    tracing::info!("PoPosta listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
+    match tls::TlsConfig::from_env(&public_url)? {
+        // Built-in HTTPS on :443; plain HTTP only redirects (and answers
+        // the local health check).
+        Some(tls_cfg) => {
+            let http = app.clone().layer(axum::middleware::from_fn_with_state(public_url, tls::redirect_to_https));
+            tracing::info!("PoPosta listening on http://{addr} (redirects to HTTPS)");
+            tokio::spawn(async move {
+                if let Err(e) = axum::serve(listener, http.into_make_service_with_connect_info::<std::net::SocketAddr>()).await {
+                    tracing::error!(error = %e, "HTTP listener stopped");
+                }
+            });
+            tls::serve(tls_cfg, app).await?;
+        }
+        None => {
+            tracing::info!("PoPosta listening on http://{addr}");
+            axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
+        }
+    }
     Ok(())
 }
 

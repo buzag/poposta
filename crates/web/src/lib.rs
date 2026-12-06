@@ -16,6 +16,7 @@ mod dialogs;
 mod health;
 mod live;
 mod mailbox;
+mod notify;
 mod shell;
 mod state;
 mod stats;
@@ -45,6 +46,15 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"/>
                 <meta name="description" content="PoPosta shared inbox"/>
                 <link rel="icon" href="/favicon.svg" type="image/svg+xml"/>
+                // Installable app (PWA) with notifications on iOS and Android.
+                <link rel="manifest" href="/manifest.webmanifest"/>
+                <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png"/>
+                <meta name="theme-color" content="#4b388e"/>
+                <meta name="mobile-web-app-capable" content="yes"/>
+                <meta name="apple-mobile-web-app-capable" content="yes"/>
+                <meta name="apple-mobile-web-app-title" content="PoPosta"/>
+                <meta name="apple-mobile-web-app-status-bar-style" content="default"/>
+                <script src="/pwa.js" defer></script>
                 <script inner_html=PREFS_SCRIPT></script>
                 <meta name="color-scheme" content="light dark"/>
                 <link rel="preconnect" href="https://fonts.googleapis.com"/>

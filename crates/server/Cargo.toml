@@ -33,6 +33,14 @@ anyhow = { workspace = true }
 thiserror = { workspace = true }
 sha2 = "0.10"
 hmac = "0.12"
+# Built-in HTTPS with Let's Encrypt (tls.rs)
+rustls-acme = { version = "0.15", default-features = false, features = ["ring", "tls12", "webpki-roots", "axum", "tokio"] }
+axum-server = "0.8"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Web Push (push.rs): VAPID signing and RFC 8291 payload encryption
+p256 = { version = "0.13", features = ["ecdh", "ecdsa"] }
+hkdf = "0.12"
+aes-gcm = "0.10"
 rand = "0.8"
 base64 = "0.22"
 url = "2"

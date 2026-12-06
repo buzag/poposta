@@ -900,6 +900,9 @@ fn AccountMenu(slug: Memo<String>, menu_open: RwSignal<bool>) -> impl IntoView {
                             }).collect_view()}
                         </div>
                     </div>
+                    <button class="menu-item" on:click=move |_| { open.set(false); ctx.dialog.set(Some(Dialog::Notifications)); }>
+                        <i inner_html=icon("bell")></i>"Notifications"<small>"New mail on your phone or computer"</small>
+                    </button>
                     <button class="menu-item" on:click=move |_| { open.set(false); ctx.dialog.set(Some(Dialog::Shortcuts)); }>
                         <i inner_html=icon("keyboard")></i>"Keyboard shortcuts"<kbd>"?"</kbd>
                     </button>

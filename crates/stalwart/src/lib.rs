@@ -349,6 +349,41 @@ impl Stalwart {
         Ok(true)
     }
 
+    /// Moves every Stalwart listener bound to `port` to `to` (PoPosta serves
+    /// HTTPS on 443 itself). Returns the names of the moved listeners;
+    /// Stalwart binds the new port only after a restart.
+    pub async fn move_listeners(&self, port: u16, to: u16) -> Result<Vec<String>> {
+        let aid = self.admin_account_id().await?;
+        let r = self
+            .admin(vec![json!(["x:NetworkListener/get", {"accountId": aid, "properties": ["id", "name", "bind"]}, "0"])])
+            .await?;
+        let mut update = Map::new();
+        let mut moved = Vec::new();
+        for l in list(r.get("0")?) {
+            let Some(bind) = l["bind"].as_object() else { continue };
+            let suffix = format!(":{port}");
+            if !bind.keys().any(|a| a.ends_with(&suffix)) {
+                continue;
+            }
+            let new_bind: Map<String, Value> = bind
+                .iter()
+                .map(|(a, v)| match a.strip_suffix(&suffix) {
+                    Some(host) => (format!("{host}:{to}"), v.clone()),
+                    None => (a.clone(), v.clone()),
+                })
+                .collect();
+            update.insert(s(&l["id"]), json!({"bind": new_bind}));
+            moved.push(s(&l["name"]));
+        }
+        if !update.is_empty() {
+            let r = self
+                .admin(vec![json!(["x:NetworkListener/set", {"accountId": aid, "update": update}, "0"])])
+                .await?;
+            r.set_ok("0")?;
+        }
+        Ok(moved)
+    }
+
     /// Ensures the service account is a member of every given group.
     pub async fn ensure_service_member(&self, group_ids: &[String]) -> Result<bool> {
         let aid = self.admin_account_id().await?;

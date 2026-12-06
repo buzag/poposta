@@ -45,6 +45,7 @@ pub enum Dialog {
     /// The user's custom signature for an inbox.
     Signature(String),
     Shortcuts,
+    Notifications,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]

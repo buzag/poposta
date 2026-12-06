@@ -3,7 +3,7 @@
 # in README.md.
 #
 #   docker build -t poposta .
-#   docker run -d --name poposta -p 3000:3000 -p 25:25 -v poposta:/data \
+#   docker run -d --name poposta -p 443:443 -p 25:25 -v poposta:/data \
 #     -e POPOSTA_FIRST_ADMIN=you@example.com poposta
 
 ARG STALWART_VERSION=v1.2.2
@@ -36,6 +36,8 @@ COPY --from=stalwart /usr/local/bin/stalwart /usr/local/bin/stalwart
 # Stalwart runs unprivileged but listens on port 25.
 RUN setcap cap_net_bind_service=+ep /usr/local/bin/stalwart
 COPY --from=build /out/poposta-server /usr/local/bin/poposta-server
+# PoPosta runs unprivileged but serves HTTPS on port 443.
+RUN setcap cap_net_bind_service=+ep /usr/local/bin/poposta-server
 COPY --from=build /out/site /opt/poposta/site
 COPY deploy/docker/entrypoint.sh /usr/local/bin/poposta-entrypoint
 RUN chmod 755 /usr/local/bin/poposta-entrypoint
@@ -47,7 +49,7 @@ ENV LEPTOS_SITE_ROOT=/opt/poposta/site \
     LEPTOS_ENV=PROD \
     RUST_LOG=info,sqlx=warn,tower_http=warn
 VOLUME /data
-EXPOSE 3000 25
+EXPOSE 443 3000 25
 HEALTHCHECK --interval=30s --timeout=5s --start-period=120s \
   CMD curl -fsS http://127.0.0.1:3000/healthz || exit 1
 STOPSIGNAL SIGTERM

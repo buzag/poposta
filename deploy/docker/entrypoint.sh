@@ -102,13 +102,24 @@ if [[ -z ${STALWART_URL:-} ]]; then
     kill -TERM "$boot_pid"; wait "$boot_pid" || true
   fi
   gosu stalwart stalwart --config "$STALWART_CONF" &
-  PIDS+=("$!")
+  STALWART_PID=$!
+  PIDS+=("$STALWART_PID")
 fi
 if [[ -f $STALWART_ADMIN_FILE ]]; then load_env_file "$STALWART_ADMIN_FILE"; fi
 : "${STALWART_ADMIN_USER:?set STALWART_ADMIN_USER for an external Stalwart}"
 : "${STALWART_ADMIN_SECRET:?set STALWART_ADMIN_SECRET for an external Stalwart}"
 export STALWART_ADMIN_USER STALWART_ADMIN_SECRET STALWART_SERVICE_USER STALWART_SERVICE_SECRET POPOSTA_URL_SECRET
 poposta-server stalwart-service-account || die "could not create the Stalwart service account"
+# Built-in HTTPS (https:// public URL) needs port 443, which Stalwart's
+# default HTTPS listener holds: move that one to 8443 and restart Stalwart.
+if [[ $(poposta-server stalwart-free-https-port) == restart && -n ${STALWART_PID:-} ]]; then
+  log "restarting Stalwart to free port 443"
+  kill -TERM "$STALWART_PID"; wait "$STALWART_PID" || true
+  keep=(); for pid in "${PIDS[@]}"; do [[ $pid == "$STALWART_PID" ]] || keep+=("$pid"); done; PIDS=("${keep[@]}")
+  gosu stalwart stalwart --config "$STALWART_CONF" &
+  STALWART_PID=$!
+  PIDS+=("$STALWART_PID")
+fi
 
 # Internal values the app doesn't need.
 unset STALWART_RECOVERY_PASSWORD PG_PASSWORD
