@@ -64,13 +64,27 @@ impl axum::extract::FromRef<AppState> for LeptosOptions {
     }
 }
 
+/// "0.2.0", or "0.2.0 (3f2a1bc)" when the build set POPOSTA_BUILD (the
+/// release pipeline and the Docker image pass the git commit).
+fn version() -> String {
+    match option_env!("POPOSTA_BUILD").filter(|b| !b.is_empty()) {
+        Some(build) => format!("{} ({build})", env!("CARGO_PKG_VERSION")),
+        None => env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    if matches!(args.get(1).map(String::as_str), Some("--version" | "version")) {
+        println!("poposta-server {}", version());
+        return Ok(());
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,sqlx=warn,tower_http=warn")))
         .init();
 
-    let args: Vec<String> = std::env::args().collect();
     if let Some(cmd) = args.get(1).filter(|c| c.starts_with("stalwart-")) {
         return setup::run(cmd, &args[2..]).await;
     }
@@ -94,6 +108,7 @@ async fn main() -> anyhow::Result<()> {
     if args.get(1).map(String::as_str) == Some("admin-key") {
         return adminkeys::cli(&db, &cfg, &args[2..]).await;
     }
+    tracing::info!(version = %version(), "starting PoPosta");
     adminkeys::first_start(&db, &cfg).await.map_err(|e| anyhow::anyhow!("first admin key: {e}"))?;
 
     let hub = live::Hub::new(db.clone());

@@ -206,6 +206,9 @@ crates/
   web/         Leptos app (server-rendered, then hydrated as WASM)
 deploy/dev/      Docker Compose for Postgres, Stalwart (+ Dex, Mailpit with --profile dev); builder image
 deploy/docker/   entrypoint of the all-in-one image (Dockerfile at the top level)
+deploy/release/  files of the release tarball: example env, systemd unit, INSTALL.md
+deploy/DISASTER-RECOVERY.md  what to back up and how to restore
+.github/workflows/release.yml  images on GHCR and GitHub Releases (see RELEASING.md)
 deploy/firewall/ nftables example for a public server: only SMTP is public
 docs/          the project page (GitHub Pages)
 tools/mail-health/ weekly report run from a laptop: the server's checks plus DMARC reports, Stalwart version, SMTP certificate, Postgres, errors, backup age
@@ -215,7 +218,11 @@ tools/site-report/ analytics snapshot of the project page
 ## Install with Docker
 
 One container runs PoPosta with its own Postgres and Stalwart and sets them up
-on first start. Build the image, then start it:
+on first start. Released images are on GitHub's registry
+(`ghcr.io/buzag/poposta:<version>`, `:latest`, or `:edge` for the newest
+`main`; linux/amd64 and arm64), and each
+[release](https://github.com/buzag/poposta/releases) also has a tarball for
+installing without Docker. Or build the image yourself, then start it:
 
 ```bash
 docker build -t poposta .
@@ -275,8 +282,10 @@ docker exec poposta poposta-server create-mailbox info@example.com --name "Examp
   mail over IMAP, so 143/993 stay closed. Don't publish Stalwart's 8080: it is
   the internal management API.
 - **Data:** everything lives in the `/data` volume: `secrets.env` (generated
-  internal passwords), `postgres/` and `stalwart/`. Back up the whole volume
-  with the container stopped.
+  internal passwords), `postgres/` and `stalwart/`. Here Stalwart keeps the
+  mail in RocksDB (`/data/stalwart/db`), which Admin → Backup does not
+  include: back up the whole volume with the container stopped. See
+  [deploy/DISASTER-RECOVERY.md](deploy/DISASTER-RECOVERY.md).
 - **Mail delivery:** Stalwart sends directly to the recipients' servers over
   port 25, which some hosting providers block for outgoing traffic. Point the
   domain's MX at the mail hostname and publish SPF, DKIM and DMARC before you

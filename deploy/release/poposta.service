@@ -1,0 +1,27 @@
+# systemd unit for a manual install: /etc/systemd/system/poposta.service
+#   useradd --system --home-dir /var/lib/poposta --shell /usr/sbin/nologin poposta
+#   install -d -o poposta -g poposta -m 700 /var/lib/poposta
+#   systemctl daemon-reload && systemctl enable --now poposta
+[Unit]
+Description=PoPosta group inbox
+After=network-online.target postgresql.service stalwart.service
+Wants=network-online.target
+
+[Service]
+User=poposta
+Group=poposta
+EnvironmentFile=/etc/poposta/poposta.env
+WorkingDirectory=/var/lib/poposta
+ExecStart=/usr/local/bin/poposta-server
+Restart=on-failure
+RestartSec=5
+# HTTPS on 443 without root.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/poposta
+
+[Install]
+WantedBy=multi-user.target

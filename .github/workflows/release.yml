@@ -1,0 +1,191 @@
+# Images and releases. See RELEASING.md.
+#
+# - Push to main: image ghcr.io/buzag/poposta:edge (+ :sha-<commit>).
+# - Run by hand (Actions → Release → Run workflow) on a branch: :<branch>.
+# - Tag vX.Y.Z:   images :X.Y.Z, :X.Y, :X (from 1.0 on) and :latest, plus a
+#                 GitHub Release with a tarball per architecture and SHA256SUMS.
+#                 A tag with a hyphen (v0.3.0-rc.1) is a pre-release: no :latest.
+#
+# Both architectures build natively (ubuntu-24.04 and ubuntu-24.04-arm), then
+# one multi-arch manifest gets the tags.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  # A newer main push replaces an edge build in progress; releases always finish.
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag matches the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          want=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "${GITHUB_REF_NAME#v}" != "$want" ]; then
+            echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says version $want"
+            exit 1
+          fi
+
+  build:
+    needs: check
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            triple: x86_64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            triple: aarch64
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          build-args: POPOSTA_BUILD=${{ github.sha }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+      - name: Remember the digest
+        run: |
+          mkdir -p digests
+          touch "digests/${DIGEST#sha256:}"
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digests/*
+          retention-days: 1
+
+      # Release tarball: the same build stage, now cached, exported as files.
+      - name: Export the binary and site
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: dist
+          platforms: linux/${{ matrix.arch }}
+          build-args: POPOSTA_BUILD=${{ github.sha }}
+          outputs: type=local,dest=dist
+          cache-from: type=gha,scope=${{ matrix.arch }}
+      - name: Pack the tarball
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          name="poposta-${GITHUB_REF_NAME}-linux-${{ matrix.triple }}"
+          mkdir "$name"
+          cp dist/poposta-server "$name/"
+          cp -r dist/site "$name/site"
+          cp deploy/release/poposta.env.example deploy/release/poposta.service deploy/release/INSTALL.md \
+             deploy/DISASTER-RECOVERY.md LICENSE "$name/"
+          "$name/poposta-server" --version
+          tar -czf "$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v4
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: tarball-${{ matrix.arch }}
+          path: poposta-*.tar.gz
+          retention-days: 1
+
+  image:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: digests
+          pattern: digest-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          # latest=auto: :latest only for a release tag without a hyphen.
+          # {{major}} is skipped for 0.x versions.
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=edge,branch=main
+            type=sha,format=long,enable={{is_default_branch}}
+            type=ref,event=branch,enable=${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
+      - name: Tag the multi-arch image
+        working-directory: digests
+        run: |
+          docker buildx imagetools create \
+            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
+            $(printf '${{ env.IMAGE }}@sha256:%s ' *)
+      - run: docker buildx imagetools inspect "${{ env.IMAGE }}:${{ steps.meta.outputs.version }}"
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          pattern: tarball-*
+          merge-multiple: true
+      - name: Create the GitHub Release
+        working-directory: out
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          sha256sum poposta-*.tar.gz > SHA256SUMS
+          version="${GITHUB_REF_NAME#v}"
+          stalwart=$(sed -n 's/^ARG STALWART_VERSION=//p' ../Dockerfile)
+          cat > notes.md <<EOF
+          Docker image: \`ghcr.io/${GITHUB_REPOSITORY}:${version}\` (linux/amd64, linux/arm64), with Stalwart ${stalwart}.
+
+          Back up before upgrading (Admin → Backup → Back up now): database migrations only go forward.
+          EOF
+          prerelease=""
+          case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes "$(cat notes.md)" \
+            --title "PoPosta $version" $prerelease poposta-*.tar.gz SHA256SUMS

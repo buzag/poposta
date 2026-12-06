@@ -9,12 +9,16 @@
 ARG STALWART_VERSION=v1.2.2
 
 # --- Build: SSR server + WASM client with cargo-leptos ----------------------
-FROM rust:1-trixie AS build
+# Debian 12 (glibc 2.36), so the binary in the release tarballs also runs on
+# older distributions; the runtime below is Debian 13.
+FROM rust:1-bookworm AS build
 RUN rustup target add wasm32-unknown-unknown \
  && curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash \
  && cargo binstall -y cargo-leptos
 WORKDIR /src
 COPY . .
+# Shown by `poposta-server --version` and logged at start (the git commit).
+ARG POPOSTA_BUILD=
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
@@ -23,10 +27,17 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
  && cp target/release/poposta-server /out/ \
  && cp -r target/site /out/site
 
+# The files of a release tarball: `docker build --target dist --output dist .`
+FROM scratch AS dist
+COPY --from=build /out /
+
 FROM stalwartlabs/stalwart:${STALWART_VERSION} AS stalwart
 
 # --- Runtime: official Postgres image + Stalwart + PoPosta -------------------
 FROM postgres:17-trixie
+LABEL org.opencontainers.image.title="PoPosta" \
+      org.opencontainers.image.source="https://github.com/buzag/poposta" \
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 RUN apt-get update \
  && apt-get install -y --no-install-recommends tini ca-certificates curl libcap2-bin \
  && rm -rf /var/lib/apt/lists/* \
