@@ -44,7 +44,7 @@ FROM stalwartlabs/stalwart:${STALWART_VERSION} AS stalwart
 FROM postgres:17-trixie
 LABEL org.opencontainers.image.title="PoPosta" \
       org.opencontainers.image.source="https://github.com/buzag/poposta" \
-      org.opencontainers.image.licenses="AGPL-3.0-only"
+      org.opencontainers.image.licenses="FSL-1.1-ALv2"
 RUN apt-get update \
  && apt-get install -y --no-install-recommends tini ca-certificates curl libcap2-bin \
  && rm -rf /var/lib/apt/lists/* \

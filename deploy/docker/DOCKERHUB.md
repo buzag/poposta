@@ -111,4 +111,8 @@ hosting providers block outgoing port 25; check before you rely on sending.
 
 ## License
 
-AGPL-3.0-only. The bundled Stalwart is its AGPL-3.0 community edition.
+[FSL-1.1-ALv2](https://github.com/buzag/poposta/blob/main/LICENSE): free to
+use, also in companies and in production; selling it or offering it as a
+commercial hosted service needs a commercial license. Each release becomes
+Apache-2.0 two years after it is published. Version 0.1.0 is AGPL-3.0-only.
+The bundled Stalwart is its AGPL-3.0 community edition.

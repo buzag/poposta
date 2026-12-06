@@ -397,15 +397,33 @@ socket between tabs.
 
 Copyright 2026 buzag.
 
-PoPosta is free software under the
-[GNU Affero General Public License v3.0 only](LICENSE) (`AGPL-3.0-only`).
-You can use, change and self-host it, also commercially. If you run a changed
-version as a service for others, you must offer them its source code.
+PoPosta is source-available under the
+[Functional Source License 1.1, Apache 2.0 Future License](LICENSE)
+(`FSL-1.1-ALv2`):
+
+- **Free to use:** use, change and self-host it at no cost, also in a
+  company and in production, and install and run it for your clients.
+- **Not without permission:** selling PoPosta, or offering it to others as a
+  commercial hosted service (or any product that competes with it), needs a
+  commercial license. Open an issue on GitHub to ask for one.
+- **Open later:** two years after each release, that release is also
+  available under the [Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+
+Version 0.1.0 was released under the GNU Affero General Public License v3.0
+only (`AGPL-3.0-only`) and stays available under it; later versions are
+FSL-1.1-ALv2.
 
 `crates/api-types` (the request and response types for the API) is licensed
 under [MIT](crates/api-types/LICENSE-MIT) or
 [Apache-2.0](crates/api-types/LICENSE-APACHE), at your option, so clients and
-bots can use it without AGPL obligations. Calling the JSON API or the MCP
-server over the network never places AGPL obligations on your code.
+bots can use it freely. Calling the JSON API or the MCP server over the
+network places no license obligations on your code.
 
-For a commercial license without the AGPL terms, open an issue on GitHub.
+The bundled [Stalwart](https://stalw.art) mail server is AGPL-3.0, its own
+license; PoPosta talks to it over the network.
+
+### Contributing
+
+Pull requests are welcome. By sending one you agree that buzag may license
+your contribution under FSL-1.1-ALv2, under the Apache License 2.0 (as the
+future license does), and under commercial licenses.
