@@ -33,6 +33,7 @@ anyhow = { workspace = true }
 thiserror = { workspace = true }
 sha2 = "0.10"
 hmac = "0.12"
+flate2 = "1"
 # Built-in HTTPS with Let's Encrypt (tls.rs)
 rustls-acme = { version = "0.15", default-features = false, features = ["ring", "tls12", "webpki-roots", "axum", "tokio"] }
 axum-server = "0.8"

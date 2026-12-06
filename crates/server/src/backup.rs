@@ -1,7 +1,19 @@
-//! Backups: the whole Postgres server (PoPosta's database and Stalwart's,
-//! which holds the mail when Stalwart keeps its data in Postgres) dumped
-//! with `pg_dumpall`, gzipped and uploaded to an S3-compatible server, daily
-//! at a set time and on demand. Old backups beyond `keep_last` are deleted.
+//! Backups of the whole Postgres server (PoPosta's database and Stalwart's,
+//! which holds the mail when Stalwart keeps its data in Postgres) to an
+//! S3-compatible server, daily at a set time and on demand. Three modes:
+//!
+//! - incremental: a gzipped SQL file of every database without the contents
+//!   of Stalwart's mail files (its table `t`: content-addressed blobs that
+//!   never change), plus each mail file uploaded once to
+//!   `mail-files/<database>/<hash>` and a list of the mail files the backup
+//!   needs (`poposta-<time>.mail-files.gz`). Old backups beyond `keep_last`
+//!   are deleted, and mail files no kept backup lists.
+//! - copies: a full `pg_dumpall` every time, the newest `keep_last` kept.
+//! - single: one full copy, `poposta-latest.sql.gz`, overwritten each time;
+//!   PoPosta deletes nothing (versions are the S3 server's job).
+//!
+//! `poposta-server restore-mail-files [backup]` puts the mail files back
+//! after the SQL file of an incremental backup was loaded.
 
 use crate::auth::CurrentUser;
 use crate::error::{ApiResult, AppError};
@@ -11,8 +23,12 @@ use axum::Json;
 use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use hmac::{Hmac, Mac};
-use poposta_api_types::{ActionResult, BackupDatabase, BackupOverview, BackupRun, BackupSettings, BackupSettingsUpdate};
+use futures::StreamExt;
+use poposta_api_types::{backup_mode, ActionResult, BackupDatabase, BackupOverview, BackupRun, BackupSettings, BackupSettingsUpdate};
 use sha2::{Digest, Sha256};
+use sqlx::Connection;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
 
@@ -20,6 +36,11 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const FILE_PREFIX: &str = "poposta-";
 const FILE_SUFFIX: &str = ".sql.gz";
+const LIST_SUFFIX: &str = ".mail-files.gz";
+const SINGLE_NAME: &str = "poposta-latest.sql.gz";
+const MAIL_DIR: &str = "mail-files/";
+/// Mail files uploaded or restored at the same time.
+const PARALLEL: usize = 8;
 
 /// Stored settings, secret included.
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -35,11 +56,12 @@ struct Settings {
     time_minute: i32,
     timezone: String,
     keep_last: i32,
+    mode: String,
 }
 
 async fn settings(db: &sqlx::PgPool) -> ApiResult<Option<Settings>> {
     Ok(sqlx::query_as(
-        "SELECT enabled, endpoint, region, bucket, prefix, access_key, secret_key, path_style, time_minute, timezone, keep_last
+        "SELECT enabled, endpoint, region, bucket, prefix, access_key, secret_key, path_style, time_minute, timezone, keep_last, mode
          FROM backup_settings",
     )
     .fetch_optional(db)
@@ -81,6 +103,34 @@ fn next_run(set: &Settings, after: DateTime<Utc>) -> Option<DateTime<Utc>> {
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let _ = e.write_all(data);
+    e.finish().unwrap_or_default()
+}
+
+fn gunzip(data: &[u8]) -> Result<String, String> {
+    let mut out = String::new();
+    flate2::read::GzDecoder::new(data).read_to_string(&mut out).map_err(|e| format!("unpacking: {e}"))?;
+    Ok(out)
+}
+
+fn human(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 30 => format!("{:.1} GB", b as f64 / (1u64 << 30) as f64),
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        b if b >= 1 << 10 => format!("{} KB", b >> 10),
+        b => format!("{b} bytes"),
+    }
 }
 
 fn hmac(key: &[u8], data: &str) -> Vec<u8> {
@@ -191,16 +241,28 @@ impl S3 {
         Self::check(resp, "upload").await.map(|_| ())
     }
 
-    async fn put_small(&self, key: &str, body: &'static [u8]) -> Result<(), String> {
+    async fn put_bytes(&self, key: &str, body: Vec<u8>, content_type: &str) -> Result<(), String> {
         let resp = self
-            .request(reqwest::Method::PUT, key, "", &hex(&Sha256::digest(body)))?
+            .request(reqwest::Method::PUT, key, "", &hex(&Sha256::digest(&body)))?
             .header("content-length", body.len())
-            .timeout(std::time::Duration::from_secs(30))
+            .header("content-type", content_type)
+            .timeout(std::time::Duration::from_secs(600))
             .body(body)
             .send()
             .await
             .map_err(|e| format!("write: {e}"))?;
         Self::check(resp, "write").await.map(|_| ())
+    }
+
+    async fn get(&self, key: &str) -> Result<Vec<u8>, String> {
+        let resp = self
+            .request(reqwest::Method::GET, key, "", EMPTY_SHA256)?
+            .timeout(std::time::Duration::from_secs(600))
+            .send()
+            .await
+            .map_err(|e| format!("download: {e}"))?;
+        let resp = Self::check(resp, &format!("download {key}")).await?;
+        resp.bytes().await.map(|b| b.to_vec()).map_err(|e| format!("download: {e}"))
     }
 
     async fn delete(&self, key: &str) -> Result<(), String> {
@@ -213,17 +275,30 @@ impl S3 {
         Self::check(resp, "delete").await.map(|_| ())
     }
 
-    /// Object keys under a prefix (up to 1000).
+    /// Every object key under a prefix (1000 per request).
     async fn list(&self, prefix: &str) -> Result<Vec<String>, String> {
-        let query = format!("list-type=2&prefix={}", s3_encode(prefix, false));
-        let resp = self
-            .request(reqwest::Method::GET, "", &query, EMPTY_SHA256)?
-            .timeout(std::time::Duration::from_secs(30))
-            .send()
-            .await
-            .map_err(|e| format!("list: {e}"))?;
-        let body = Self::check(resp, "list").await?.text().await.map_err(|e| e.to_string())?;
-        Ok(xml_values(&body, "Key"))
+        let mut keys = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            // Query parameters in sorted order, as the signature wants them.
+            let query = match &token {
+                Some(t) => format!("continuation-token={}&list-type=2&prefix={}", s3_encode(t, false), s3_encode(prefix, false)),
+                None => format!("list-type=2&prefix={}", s3_encode(prefix, false)),
+            };
+            let resp = self
+                .request(reqwest::Method::GET, "", &query, EMPTY_SHA256)?
+                .timeout(std::time::Duration::from_secs(60))
+                .send()
+                .await
+                .map_err(|e| format!("list: {e}"))?;
+            let body = Self::check(resp, "list").await?.text().await.map_err(|e| e.to_string())?;
+            keys.extend(xml_values(&body, "Key"));
+            let truncated = xml_values(&body, "IsTruncated").first().is_some_and(|t| t == "true");
+            token = xml_values(&body, "NextContinuationToken").into_iter().next();
+            if !truncated || token.is_none() {
+                return Ok(keys);
+            }
+        }
     }
 }
 
@@ -300,28 +375,90 @@ async fn databases(db: &sqlx::PgPool) -> ApiResult<Vec<BackupDatabase>> {
     Ok(rows.into_iter().map(|(name, size_bytes)| BackupDatabase { name, size_bytes }).collect())
 }
 
-/// Dumps every database into a gzip file; returns its size.
-async fn dump(database_url: &str, path: &std::path::Path) -> Result<u64, String> {
+/// The same server, another database.
+fn db_url(database_url: &str, name: &str) -> Result<String, String> {
+    let mut u = url::Url::parse(database_url).map_err(|e| format!("DATABASE_URL: {e}"))?;
+    u.set_path(&format!("/{name}"));
+    Ok(u.into())
+}
+
+/// The databases that hold a Stalwart store: its mail files are in the
+/// table `t` (hash → contents), its search index in `s_email`.
+async fn mail_stores(database_url: &str, names: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for name in names {
+        let Ok(url) = db_url(database_url, name) else { continue };
+        let Ok(mut c) = sqlx::PgConnection::connect(&url).await else { continue };
+        let n: Option<i64> = sqlx::query_scalar(
+            "SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public'
+               AND ((table_name = 't' AND column_name IN ('k', 'v')) OR (table_name = 's_email' AND column_name = 'accid'))",
+        )
+        .fetch_one(&mut c)
+        .await
+        .ok();
+        if n == Some(3) {
+            out.push(name.clone());
+        }
+        let _ = c.close().await;
+    }
+    out
+}
+
+/// What the SQL file holds.
+enum Dump {
+    /// Everything (pg_dumpall).
+    All,
+    /// Roles, then each database, without the contents of the mail files
+    /// in `stores` (they go up separately).
+    WithoutMailFiles { dbs: Vec<String>, stores: Vec<String> },
+}
+
+/// Writes the SQL file, gzipped; returns its size.
+async fn dump(database_url: &str, path: &std::path::Path, what: Dump) -> Result<u64, String> {
     let env = pg_env(database_url)?;
     let path = path.to_path_buf();
     tokio::task::spawn_blocking(move || {
+        use std::os::fd::OwnedFd;
         use std::process::{Command, Stdio};
         let out = std::fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut dump = Command::new("pg_dumpall")
-            .args(["--clean", "--if-exists", "--quote-all-identifiers"])
-            .envs(env)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("pg_dumpall: {e}"))?;
-        let stdout = dump.stdout.take().ok_or("pg_dumpall: no output")?;
-        let gz = Command::new("gzip").arg("-6").stdin(stdout).stdout(out).status().map_err(|e| format!("gzip: {e}"))?;
-        let res = dump.wait_with_output().map_err(|e| format!("pg_dumpall: {e}"))?;
-        if !res.status.success() {
-            let err = String::from_utf8_lossy(&res.stderr);
-            return Err(format!("pg_dumpall failed: {}", err.trim().chars().take(400).collect::<String>()));
-        }
-        if !gz.success() {
+        let mut gz = Command::new("gzip").arg("-6").stdin(Stdio::piped()).stdout(out).spawn().map_err(|e| format!("gzip: {e}"))?;
+        let gz_in: OwnedFd = gz.stdin.take().ok_or("gzip: no input")?.into();
+        // Each tool writes its part into the one gzip stream, in turn.
+        let run = |cmd: &mut Command, what: &str| -> Result<(), String> {
+            let to_gzip = gz_in.try_clone().map_err(|e| e.to_string())?;
+            let res = cmd
+                .envs(env.clone())
+                .stdout(Stdio::from(to_gzip))
+                .stderr(Stdio::piped())
+                .output()
+                .map_err(|e| format!("{what}: {e}"))?;
+            if res.status.success() {
+                Ok(())
+            } else {
+                let err = String::from_utf8_lossy(&res.stderr);
+                Err(format!("{what} failed: {}", err.trim().chars().take(400).collect::<String>()))
+            }
+        };
+        let result = match &what {
+            Dump::All => run(Command::new("pg_dumpall").args(["--clean", "--if-exists", "--quote-all-identifiers"]), "pg_dumpall"),
+            Dump::WithoutMailFiles { dbs, stores } => (|| {
+                run(Command::new("pg_dumpall").args(["--globals-only", "--clean", "--if-exists", "--quote-all-identifiers"]), "pg_dumpall")?;
+                for db in dbs {
+                    let mut cmd = Command::new("pg_dump");
+                    cmd.args(["--create", "--clean", "--if-exists", "--quote-all-identifiers"]);
+                    if stores.contains(db) {
+                        cmd.arg("--exclude-table-data=public.t");
+                    }
+                    cmd.arg(format!("--dbname={db}"));
+                    run(&mut cmd, &format!("pg_dump {db}"))?;
+                }
+                Ok(())
+            })(),
+        };
+        drop(gz_in);
+        let gz_ok = gz.wait().map_err(|e| format!("gzip: {e}"))?.success();
+        result?;
+        if !gz_ok {
             return Err("gzip failed".into());
         }
         std::fs::metadata(&path).map(|m| m.len()).map_err(|e| e.to_string())
@@ -330,42 +467,260 @@ async fn dump(database_url: &str, path: &std::path::Path) -> Result<u64, String>
     .map_err(|e| e.to_string())?
 }
 
-/// One backup: dump, upload, delete old ones. Returns (location, size).
-async fn backup(s: &AppState, set: &Settings, run_id: i64) -> Result<(String, u64), String> {
-    let name = format!("{FILE_PREFIX}{}{FILE_SUFFIX}", Utc::now().format("%Y-%m-%d-%H%M%S"));
+/// Uploads the mail files of one Stalwart database that the bucket doesn't
+/// have yet; adds every one there now to `list` ("database/hash").
+/// Returns (files uploaded, bytes).
+async fn upload_mail_files(s3: &S3, mail_dir: &str, db: &str, pool: &sqlx::PgPool, have: &mut HashSet<String>, list: &mut BTreeSet<String>) -> Result<(u64, u64), String> {
+    let keys: Vec<Vec<u8>> = sqlx::query_scalar("SELECT k FROM t").fetch_all(pool).await.map_err(|e| format!("{db}: {e}"))?;
+    let missing: Vec<String> = keys.iter().map(|k| hex(k)).filter(|h| !have.contains(h)).collect();
+    let results: Vec<Result<(String, Option<usize>), String>> = futures::stream::iter(missing.into_iter().map(|h| async move {
+        let k = unhex(&h).unwrap_or_default();
+        let v: Option<Vec<u8>> = sqlx::query_scalar("SELECT v FROM t WHERE k = $1").bind(k).fetch_optional(pool).await.map_err(|e| format!("{db}: {e}"))?;
+        match v {
+            // Deleted since the list was made.
+            None => Ok((h, None)),
+            Some(v) => {
+                let n = v.len();
+                s3.put_bytes(&format!("{mail_dir}{db}/{h}"), v, "application/octet-stream").await?;
+                Ok((h, Some(n)))
+            }
+        }
+    }))
+    .buffer_unordered(PARALLEL)
+    .collect()
+    .await;
+    let (mut files, mut bytes) = (0, 0);
+    let mut first_error = None;
+    for r in results {
+        match r {
+            Ok((h, Some(n))) => {
+                have.insert(h);
+                files += 1;
+                bytes += n as u64;
+            }
+            Ok((_, None)) => {}
+            Err(e) => {
+                first_error.get_or_insert(e);
+            }
+        }
+    }
+    if let Some(e) = first_error {
+        return Err(e);
+    }
+    for k in &keys {
+        let h = hex(k);
+        if have.contains(&h) {
+            list.insert(format!("{db}/{h}"));
+        }
+    }
+    Ok((files, bytes))
+}
+
+/// Location, size and a note for the run.
+type Done = (String, u64, Option<String>);
+
+/// One backup in the configured mode.
+async fn backup(s: &AppState, set: &Settings, run_id: i64) -> Result<Done, String> {
+    let stem = Utc::now().format("%Y-%m-%d-%H%M%S").to_string();
     let dir = std::env::temp_dir().join(format!("poposta-backup-{run_id}"));
     tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
-    let path = dir.join(&name);
+    let path = dir.join("backup.sql.gz");
     let result = async {
-        let size = dump(&s.cfg.database_url, &path).await?;
         let s3 = S3::new(set.clone());
-        let key = format!("{}{name}", folder(set));
-        s3.put_file(&key, &path, size).await?;
-        prune(&s3, set).await;
-        Ok((format!("{}/{key}", set.bucket), size))
+        let folder = folder(set);
+        match set.mode.as_str() {
+            backup_mode::SINGLE => {
+                let size = dump(&s.cfg.database_url, &path, Dump::All).await?;
+                let key = format!("{folder}{SINGLE_NAME}");
+                s3.put_file(&key, &path, size).await?;
+                Ok((format!("{}/{key}", set.bucket), size, Some("full copy, replaces the previous one".into())))
+            }
+            backup_mode::COPIES => {
+                let size = dump(&s.cfg.database_url, &path, Dump::All).await?;
+                let key = format!("{folder}{FILE_PREFIX}{stem}{FILE_SUFFIX}");
+                s3.put_file(&key, &path, size).await?;
+                prune(&s3, set).await;
+                Ok((format!("{}/{key}", set.bucket), size, Some("full copy".into())))
+            }
+            _ => incremental(s, set, &s3, &folder, &stem, &path).await,
+        }
     }
     .await;
     let _ = tokio::fs::remove_dir_all(&dir).await;
     result
 }
 
-/// Deletes PoPosta backups beyond the newest `keep_last` (only our files).
+/// Mail files first (only the new ones), then the SQL file, then the mail
+/// files that arrived meanwhile, the list, and pruning.
+async fn incremental(s: &AppState, set: &Settings, s3: &S3, folder: &str, stem: &str, path: &std::path::Path) -> Result<Done, String> {
+    let dbs: Vec<String> = databases(&s.db).await.map_err(|e| format!("{e:?}"))?.into_iter().map(|d| d.name).collect();
+    let stores = mail_stores(&s.cfg.database_url, &dbs).await;
+    let mail_dir = format!("{folder}{MAIL_DIR}");
+    let mut list = BTreeSet::new();
+    let (mut files, mut bytes) = (0u64, 0u64);
+    let mut open = Vec::new();
+    for db in &stores {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(PARALLEL as u32)
+            .connect(&db_url(&s.cfg.database_url, db)?)
+            .await
+            .map_err(|e| format!("{db}: {e}"))?;
+        let prefix = format!("{mail_dir}{db}/");
+        let mut have: HashSet<String> = s3.list(&prefix).await?.into_iter().filter_map(|k| k.strip_prefix(&prefix).map(str::to_string)).collect();
+        let (f, b) = upload_mail_files(s3, &mail_dir, db, &pool, &mut have, &mut list).await?;
+        files += f;
+        bytes += b;
+        open.push((db.clone(), pool, have));
+    }
+    let size = dump(&s.cfg.database_url, path, Dump::WithoutMailFiles { dbs, stores: stores.clone() }).await?;
+    for (db, pool, have) in open.iter_mut() {
+        let (f, b) = upload_mail_files(s3, &mail_dir, db, pool, have, &mut list).await?;
+        files += f;
+        bytes += b;
+        pool.close().await;
+    }
+    if !stores.is_empty() {
+        let text: String = list.iter().map(|l| format!("{l}\n")).collect();
+        s3.put_bytes(&format!("{folder}{FILE_PREFIX}{stem}{LIST_SUFFIX}"), gzip(text.as_bytes()), "application/gzip").await?;
+    }
+    let key = format!("{folder}{FILE_PREFIX}{stem}{FILE_SUFFIX}");
+    s3.put_file(&key, path, size).await?;
+    prune(s3, set).await;
+    let note = if stores.is_empty() {
+        "database only: the mail is not in this database server".to_string()
+    } else {
+        format!("{files} new mail files ({}); the backup needs {} mail files", human(bytes), list.len())
+    };
+    Ok((format!("{}/{key}", set.bucket), size, Some(note)))
+}
+
+/// "2026-12-06-030000" from a dated backup file name, and whether it is the
+/// list of mail files.
+fn dated(name: &str) -> Option<(&str, bool)> {
+    let rest = name.strip_prefix(FILE_PREFIX)?;
+    if !rest.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    if let Some(stem) = rest.strip_suffix(FILE_SUFFIX) {
+        Some((stem, false))
+    } else {
+        rest.strip_suffix(LIST_SUFFIX).map(|stem| (stem, true))
+    }
+}
+
+/// Deletes dated backups beyond the newest `keep_last` (only our files), then
+/// the mail files no kept backup needs.
 async fn prune(s3: &S3, set: &Settings) {
     let keep = set.keep_last.max(1) as usize;
     let dir = folder(set);
-    match s3.list(&format!("{dir}{FILE_PREFIX}")).await {
-        Ok(mut keys) => {
-            keys.retain(|k| k.ends_with(FILE_SUFFIX) && !k[dir.len()..].contains('/'));
-            keys.sort();
-            let old = keys.len().saturating_sub(keep);
-            for k in keys.into_iter().take(old) {
-                if let Err(e) = s3.delete(&k).await {
-                    tracing::warn!(key = %k, error = %e, "backup: could not delete an old backup");
-                }
+    let keys = match s3.list(&format!("{dir}{FILE_PREFIX}")).await {
+        Ok(k) => k,
+        Err(e) => return tracing::warn!(error = %e, "backup: could not list old backups"),
+    };
+    let names: Vec<(&String, &str, bool)> =
+        keys.iter().filter_map(|k| k.strip_prefix(&dir).filter(|n| !n.contains('/')).and_then(dated).map(|(stem, list)| (k, stem, list))).collect();
+    let mut stems: Vec<&str> = names.iter().filter(|(_, _, list)| !list).map(|(_, stem, _)| *stem).collect();
+    stems.sort();
+    let kept: HashSet<&str> = stems.iter().rev().take(keep).copied().collect();
+    for (key, stem, _) in &names {
+        if !kept.contains(stem) {
+            if let Err(e) = s3.delete(key).await {
+                tracing::warn!(key = %key, error = %e, "backup: could not delete an old backup");
             }
         }
-        Err(e) => tracing::warn!(error = %e, "backup: could not list old backups"),
     }
+    // Mail files: keep every one a kept backup lists.
+    let mail_dir = format!("{dir}{MAIL_DIR}");
+    let files = match s3.list(&mail_dir).await {
+        Ok(f) if !f.is_empty() => f,
+        Ok(_) => return,
+        Err(e) => return tracing::warn!(error = %e, "backup: could not list mail files"),
+    };
+    let mut needed = HashSet::new();
+    for (key, stem, list) in &names {
+        if *list && kept.contains(stem) {
+            match s3.get(key).await.and_then(|b| gunzip(&b)) {
+                Ok(text) => needed.extend(text.lines().map(|l| format!("{mail_dir}{l}"))),
+                // Unsure what is needed: delete nothing.
+                Err(e) => return tracing::warn!(key = %key, error = %e, "backup: could not read a list of mail files"),
+            }
+        }
+    }
+    let mut deleted = 0;
+    for f in files.iter().filter(|f| !needed.contains(*f)) {
+        match s3.delete(f).await {
+            Ok(()) => deleted += 1,
+            Err(e) => tracing::warn!(key = %f, error = %e, "backup: could not delete a mail file"),
+        }
+    }
+    if deleted > 0 {
+        tracing::info!(deleted, "backup: deleted mail files no kept backup needs");
+    }
+}
+
+/// `poposta-server restore-mail-files [backup]`: after loading the SQL file
+/// of an incremental backup, puts back the mail files it lists (from the
+/// S3 server in the restored backup settings). Without a name: the newest.
+pub async fn restore_mail_files_cli(db: &sqlx::PgPool, database_url: &str, args: &[String]) -> anyhow::Result<()> {
+    let set = settings(db).await.map_err(|e| anyhow::anyhow!("{e:?}"))?.ok_or_else(|| anyhow::anyhow!("no backup settings in this database"))?;
+    let s3 = S3::new(set.clone());
+    let dir = folder(&set);
+    let keys = s3.list(&format!("{dir}{FILE_PREFIX}")).await.map_err(anyhow::Error::msg)?;
+    let mut lists: Vec<(&str, &String)> = keys.iter().filter_map(|k| k.strip_prefix(&dir).and_then(dated).filter(|(_, l)| *l).map(|(stem, _)| (stem, k))).collect();
+    lists.sort();
+    let chosen = match args.first() {
+        Some(name) => {
+            let name = name.rsplit('/').next().unwrap_or(name);
+            let stem = dated(name).map(|(s, _)| s).unwrap_or(name);
+            lists.iter().find(|(s, _)| *s == stem).ok_or_else(|| anyhow::anyhow!("no list of mail files for backup {stem} in {}/{dir}", set.bucket))?.1
+        }
+        None => lists.last().ok_or_else(|| anyhow::anyhow!("no incremental backup in {}/{dir}", set.bucket))?.1,
+    };
+    println!("Mail files listed in {}/{chosen}", set.bucket);
+    let text = gunzip(&s3.get(chosen).await.map_err(anyhow::Error::msg)?).map_err(anyhow::Error::msg)?;
+    let mut by_db: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for line in text.lines() {
+        if let Some((d, h)) = line.split_once('/') {
+            by_db.entry(d).or_default().push(h);
+        }
+    }
+    let mail_dir = format!("{dir}{MAIL_DIR}");
+    for (name, hashes) in by_db {
+        let pool = sqlx::postgres::PgPoolOptions::new().max_connections(PARALLEL as u32).connect(&db_url(database_url, name).map_err(anyhow::Error::msg)?).await?;
+        let present: HashSet<String> = sqlx::query_scalar::<_, Vec<u8>>("SELECT k FROM t").fetch_all(&pool).await?.iter().map(|k| hex(k)).collect();
+        let missing: Vec<&str> = hashes.iter().copied().filter(|h| !present.contains(*h)).collect();
+        println!("{name}: {} mail files, {} to download", hashes.len(), missing.len());
+        let (s3, pool, mail_dir) = (&s3, &pool, &mail_dir);
+        let mut done = 0usize;
+        let mut failed = 0usize;
+        let mut results = futures::stream::iter(missing.iter().map(|h| async move {
+            let body = s3.get(&format!("{mail_dir}{name}/{h}")).await?;
+            sqlx::query("INSERT INTO t (k, v) VALUES ($1, $2) ON CONFLICT DO NOTHING")
+                .bind(unhex(h).unwrap_or_default())
+                .bind(body)
+                .execute(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok::<_, String>(())
+        }))
+        .buffer_unordered(PARALLEL);
+        while let Some(r) = results.next().await {
+            done += 1;
+            if let Err(e) = r {
+                failed += 1;
+                eprintln!("  {e}");
+            }
+            if done % 500 == 0 {
+                println!("  {done} of {}", missing.len());
+            }
+        }
+        pool.close().await;
+        println!("{name}: done, {} restored{}", done - failed, if failed > 0 { format!(", {failed} failed (run again to retry)") } else { String::new() });
+        if failed > 0 {
+            anyhow::bail!("{failed} mail files could not be restored");
+        }
+    }
+    Ok(())
 }
 
 /// Starts a backup in the background unless one is running.
@@ -377,10 +732,11 @@ async fn start(s: &AppState, trigger: &str, by: Option<Uuid>) -> ApiResult<bool>
         return Ok(false);
     }
     let dbs: Vec<String> = databases(&s.db).await.map(|d| d.into_iter().map(|d| d.name).collect()).unwrap_or_default();
-    let id: (i64,) = match sqlx::query_as("INSERT INTO backup_runs (trigger, databases, started_by) VALUES ($1, $2, $3) RETURNING id")
+    let id: (i64,) = match sqlx::query_as("INSERT INTO backup_runs (trigger, databases, started_by, mode) VALUES ($1, $2, $3, $4) RETURNING id")
         .bind(trigger)
         .bind(&dbs)
         .bind(by)
+        .bind(&set.mode)
         .fetch_one(&s.db)
         .await
     {
@@ -393,21 +749,22 @@ async fn start(s: &AppState, trigger: &str, by: Option<Uuid>) -> ApiResult<bool>
     let s = s.clone();
     tokio::spawn(async move {
         let r = backup(&s, &set, id.0).await;
-        let (status, location, size, error) = match r {
-            Ok((loc, size)) => ("ok", Some(loc), Some(size as i64), None),
-            Err(e) => ("failed", None, None, Some(e)),
+        let (status, location, size, note, error) = match r {
+            Ok((loc, size, note)) => ("ok", Some(loc), Some(size as i64), note, None),
+            Err(e) => ("failed", None, None, None, Some(e)),
         };
         if let Some(e) = &error {
             tracing::warn!(error = %e, "backup failed");
         } else {
             tracing::info!(location = ?location, size = ?size, "backup done");
         }
-        let _ = sqlx::query("UPDATE backup_runs SET status = $2, location = $3, size_bytes = $4, error = $5, finished_at = now() WHERE id = $1")
+        let _ = sqlx::query("UPDATE backup_runs SET status = $2, location = $3, size_bytes = $4, error = $5, note = $6, finished_at = now() WHERE id = $1")
             .bind(id.0)
             .bind(status)
             .bind(location)
             .bind(size)
             .bind(error)
+            .bind(note)
             .execute(&s.db)
             .await;
         RUNNING.store(false, Ordering::SeqCst);
@@ -463,14 +820,15 @@ fn ms(t: DateTime<Utc>) -> i64 {
 pub async fn overview(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json<BackupOverview>> {
     require_admin(&user)?;
     let set = settings(&s.db).await?;
-    type RunRow = (i64, DateTime<Utc>, Option<DateTime<Utc>>, String, String, Option<String>, Option<i64>, Vec<String>, Option<String>);
+    type RunRow = (i64, DateTime<Utc>, Option<DateTime<Utc>>, String, String, Option<String>, Option<i64>, Vec<String>, Option<String>, String, Option<String>);
     let runs: Vec<RunRow> = sqlx::query_as(
-        "SELECT id, started_at, finished_at, trigger, status, location, size_bytes, databases, error FROM backup_runs ORDER BY started_at DESC LIMIT 30",
+        "SELECT id, started_at, finished_at, trigger, status, location, size_bytes, databases, error, mode, note FROM backup_runs ORDER BY started_at DESC LIMIT 30",
     )
     .fetch_all(&s.db)
     .await?;
     let dbs = databases(&s.db).await?;
-    let mail_included = dbs.iter().any(|d| d.name.contains("stalwart"));
+    let names: Vec<String> = dbs.iter().map(|d| d.name.clone()).collect();
+    let mail_included = !mail_stores(&s.cfg.database_url, &names).await.is_empty();
     Ok(Json(BackupOverview {
         next_run: set.as_ref().filter(|x| x.enabled).and_then(|x| next_run(x, Utc::now())).map(ms),
         settings: set.map(|x| BackupSettings {
@@ -485,10 +843,11 @@ pub async fn overview(State(s): State<AppState>, user: CurrentUser) -> ApiResult
             time: hhmm(x.time_minute),
             timezone: x.timezone,
             keep_last: x.keep_last.max(1) as u32,
+            mode: x.mode,
         }),
         runs: runs
             .into_iter()
-            .map(|(id, started, finished, trigger, status, location, size_bytes, databases, error)| BackupRun {
+            .map(|(id, started, finished, trigger, status, location, size_bytes, databases, error, mode, note)| BackupRun {
                 id,
                 started_at: ms(started),
                 finished_at: finished.map(ms),
@@ -498,6 +857,8 @@ pub async fn overview(State(s): State<AppState>, user: CurrentUser) -> ApiResult
                 size_bytes,
                 databases,
                 error,
+                mode,
+                note,
             })
             .collect(),
         databases: dbs,
@@ -538,6 +899,9 @@ async fn validated(db: &sqlx::PgPool, req: &BackupSettingsUpdate) -> ApiResult<S
     if !(1..=1000).contains(&req.keep_last) {
         return Err(AppError::BadRequest("Keep between 1 and 1000 backups".into()));
     }
+    if ![backup_mode::INCREMENTAL, backup_mode::COPIES, backup_mode::SINGLE].contains(&req.mode.as_str()) {
+        return Err(AppError::BadRequest("Choose how backups are kept".into()));
+    }
     Ok(Settings {
         enabled: req.enabled,
         endpoint,
@@ -550,6 +914,7 @@ async fn validated(db: &sqlx::PgPool, req: &BackupSettingsUpdate) -> ApiResult<S
         time_minute,
         timezone,
         keep_last: req.keep_last as i32,
+        mode: req.mode.clone(),
     })
 }
 
@@ -558,12 +923,12 @@ pub async fn save(State(s): State<AppState>, user: CurrentUser, Json(req): Json<
     require_admin(&user)?;
     let x = validated(&s.db, &req).await?;
     sqlx::query(
-        "INSERT INTO backup_settings (id, enabled, endpoint, region, bucket, prefix, access_key, secret_key, path_style, time_minute, timezone, keep_last, updated_by, updated_at)
-         VALUES (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now())
+        "INSERT INTO backup_settings (id, enabled, endpoint, region, bucket, prefix, access_key, secret_key, path_style, time_minute, timezone, keep_last, updated_by, mode, updated_at)
+         VALUES (true, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now())
          ON CONFLICT (id) DO UPDATE SET enabled = EXCLUDED.enabled, endpoint = EXCLUDED.endpoint, region = EXCLUDED.region, bucket = EXCLUDED.bucket,
             prefix = EXCLUDED.prefix, access_key = EXCLUDED.access_key, secret_key = EXCLUDED.secret_key, path_style = EXCLUDED.path_style,
             time_minute = EXCLUDED.time_minute, timezone = EXCLUDED.timezone, keep_last = EXCLUDED.keep_last,
-            updated_by = EXCLUDED.updated_by, updated_at = now()",
+            updated_by = EXCLUDED.updated_by, mode = EXCLUDED.mode, updated_at = now()",
     )
     .bind(x.enabled)
     .bind(&x.endpoint)
@@ -577,9 +942,10 @@ pub async fn save(State(s): State<AppState>, user: CurrentUser, Json(req): Json<
     .bind(&x.timezone)
     .bind(x.keep_last)
     .bind(user.id)
+    .bind(&x.mode)
     .execute(&s.db)
     .await?;
-    let detail = format!("{}/{} daily {} {}, keep {}", x.endpoint, x.bucket, hhmm(x.time_minute), if x.enabled { "on" } else { "off" }, x.keep_last);
+    let detail = format!("{}/{} daily {} {}, {}, keep {}", x.endpoint, x.bucket, hhmm(x.time_minute), if x.enabled { "on" } else { "off" }, x.mode, x.keep_last);
     crate::admin::audit(&s.db, Some(user.id), None, "backup.settings_changed", None, Some(&detail), "web").await?;
     let msg = if x.enabled { format!("Backup settings saved: daily at {}", hhmm(x.time_minute)) } else { "Backup settings saved (automatic backup is off)".into() };
     Ok(Json(ActionResult { undo_token: None, message: msg }))
@@ -593,7 +959,7 @@ pub async fn test(State(s): State<AppState>, user: CurrentUser, Json(req): Json<
     let s3 = S3::new(x.clone());
     let key = format!("{}.poposta-write-test", folder(&x));
     let r = async {
-        s3.put_small(&key, b"PoPosta backup test\n").await?;
+        s3.put_bytes(&key, b"PoPosta backup test\n".to_vec(), "text/plain").await?;
         s3.list(&folder(&x)).await?;
         s3.delete(&key).await
     }
@@ -662,6 +1028,7 @@ mod tests {
             time_minute: 180,
             timezone: "Europe/Budapest".into(),
             keep_last: 14,
+            mode: "incremental".into(),
         }
     }
 
@@ -694,6 +1061,20 @@ mod tests {
         assert!(env.contains(&("PGPASSWORD", "p@ss".into())));
         assert_eq!(s3_encode("a b/c", true), "a%20b/c");
     }
+
+    #[test]
+    fn names_hashes_and_lists() {
+        assert_eq!(dated("poposta-2026-12-06-030000.sql.gz"), Some(("2026-12-06-030000", false)));
+        assert_eq!(dated("poposta-2026-12-06-030000.mail-files.gz"), Some(("2026-12-06-030000", true)));
+        assert_eq!(dated(SINGLE_NAME), None);
+        assert_eq!(dated("poposta-x.sql.gz"), None);
+        let k = [0u8, 1, 0xab, 0xff];
+        assert_eq!(unhex(&hex(&k)).unwrap(), k);
+        assert_eq!(unhex("abc"), None);
+        assert_eq!(gunzip(&gzip(b"stalwart/00ff\n")).unwrap(), "stalwart/00ff\n");
+        assert_eq!(db_url("postgres://u:p@127.0.0.1:5432/poposta?sslmode=disable", "stalwart").unwrap(), "postgres://u:p@127.0.0.1:5432/stalwart?sslmode=disable");
+        assert_eq!(human(3 << 20), "3.0 MB");
+    }
 }
 
 /// Against a real S3 server: POPOSTA_S3_TEST=endpoint,bucket,access,secret
@@ -719,9 +1100,10 @@ mod live {
             time_minute: 180,
             timezone: "UTC".into(),
             keep_last: 2,
+            mode: "incremental".into(),
         };
         let s3 = S3::new(set.clone());
-        s3.put_small("poposta test/.poposta-write-test", b"hello\n").await.unwrap();
+        s3.put_bytes("poposta test/.poposta-write-test", b"hello\n".to_vec(), "text/plain").await.unwrap();
         let path = std::env::temp_dir().join("poposta-live-test.sql.gz");
         for i in 0..4 {
             tokio::fs::write(&path, format!("backup {i}\n")).await.unwrap();

@@ -6,7 +6,7 @@ use crate::state::ctx;
 use crate::util::{self, icon};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use poposta_api_types::{ActionResult, BackupOverview, BackupSettingsUpdate};
+use poposta_api_types::{backup_mode, ActionResult, BackupOverview, BackupSettingsUpdate};
 
 #[component]
 pub fn BackupPage() -> impl IntoView {
@@ -26,6 +26,7 @@ pub fn BackupPage() -> impl IntoView {
     let time = RwSignal::new("03:00".to_string());
     let tz = RwSignal::new("Europe/Budapest".to_string());
     let keep = RwSignal::new("14".to_string());
+    let mode = RwSignal::new(backup_mode::INCREMENTAL.to_string());
     let editing = RwSignal::new(false);
     Effect::new(move |_| {
         let _ = reload.get();
@@ -45,6 +46,7 @@ pub fn BackupPage() -> impl IntoView {
                             time.set(s.time.clone());
                             tz.set(s.timezone.clone());
                             keep.set(s.keep_last.to_string());
+                            mode.set(s.mode.clone());
                         }
                     } else {
                         editing.set(true);
@@ -71,6 +73,7 @@ pub fn BackupPage() -> impl IntoView {
         time: time.get_untracked(),
         timezone: tz.get_untracked(),
         keep_last: keep.get_untracked().trim().parse().unwrap_or(0),
+        mode: mode.get_untracked(),
     };
     let call = move |path: &'static str, put: bool| {
         let b = body();
@@ -121,7 +124,7 @@ pub fn BackupPage() -> impl IntoView {
                 })}
                 <section class="card">
                     <h2>"What is backed up"</h2>
-                    <p>"Each backup is one file: a copy of the whole database server, made with pg_dumpall and compressed with gzip. It holds:"</p>
+                    <p>"A copy of the whole database server, compressed with gzip. It holds:"</p>
                     <ul class="backup-list">
                         <li><b>"PoPosta"</b>": users, mailboxes and roles, labels, notes and assignments, drafts, signatures, the address book, bots and keys, working hours, statistics, the audit log and all settings."</li>
                         {if o.mail_included {
@@ -145,9 +148,11 @@ pub fn BackupPage() -> impl IntoView {
                         <div class="help-body">
                             <p>"Restoring replaces everything in the database server with the backup: mail and settings since the backup are lost. On a new server, set it up first as on the old one (the deploy/dev folder, the same environment files, docker compose)."</p>
                             <ol class="backup-steps">
-                                <li>"Download the file from the S3 bucket (the S3 provider's web page, or any S3 tool), e.g. "<code>"poposta-2026-12-06-030000.sql.gz"</code>"."</li>
+                                <li>"Download the SQL file from the S3 bucket (the S3 provider's web page, or any S3 tool): "<code>"poposta-2026-12-06-030000.sql.gz"</code>" (or "<code>"poposta-latest.sql.gz"</code>" with \"One file, overwritten\")."</li>
                                 <li>"Stop PoPosta and the mail server, keep the database running:"<pre>"docker rm -f poposta-app\ncd ~/poposta/deploy/dev && docker compose stop stalwart\ndocker compose up -d postgres"</pre></li>
-                                <li>"Load the backup (it drops and recreates the databases; errors about the role \"poposta\" already existing are harmless):"<pre>"gunzip -c poposta-2026-12-06-030000.sql.gz | docker exec -i poposta-postgres-1 psql -U poposta -d postgres"</pre></li>
+                                <li>"Load the SQL file (it drops and recreates the databases; errors about the role \"poposta\" already existing are harmless):"<pre>"gunzip -c poposta-2026-12-06-030000.sql.gz | docker exec -i poposta-postgres-1 psql -U poposta -d postgres"</pre></li>
+                                <li><b>"Incremental backups only:"</b>" put the mail files back. PoPosta downloads the ones this backup lists from the same bucket (give the backup's date-time, or nothing for the newest; running it again continues where it stopped):"
+                                    <pre>"cd ~/poposta/deploy/dev && docker run --rm --network host --env-file poposta.env \\\n  -v poposta-target:/work/target poposta-builder \\\n  /work/target/release/poposta-server restore-mail-files 2026-12-06-030000"</pre></li>
                                 <li>"Start the mail server and PoPosta again:"<pre>"docker compose start stalwart\n./run.sh release"</pre></li>
                                 <li>"On a new server: point the mail A record (and the PTR) to its address, and check Server health."</li>
                             </ol>
@@ -181,10 +186,25 @@ pub fn BackupPage() -> impl IntoView {
                         </div>
                         <label class="check-inline"><input type="checkbox" prop:checked=move || path_style.get() on:change=move |ev| path_style.set(event_target_checked(&ev)) disabled=move || !editing.get()/>
                             "Bucket name in the path (MinIO, Garage and most self-hosted servers; untick for Amazon S3 style bucket.host addresses)"</label>
+                        <fieldset class="backup-modes" disabled=move || !editing.get()>
+                            <legend>"How backups are kept"</legend>
+                            {[
+                                (backup_mode::INCREMENTAL, "Incremental (recommended)", "Every day a small file with the databases, without the mail. Each mail file is uploaded once, to mail-files/ in the folder, and stays as long as a kept backup needs it. 100 GB of mail takes about 100 GB, not 100 GB a day."),
+                                (backup_mode::COPIES, "Full copies", "Every backup is one complete file with all mail. Simple to restore, but each copy is as large as all the mail."),
+                                (backup_mode::SINGLE, "One file, overwritten", "One complete file, poposta-latest.sql.gz, replaced every time. PoPosta deletes nothing: keep the history on the S3 server (versioning, lifecycle rules, your own tools)."),
+                            ].into_iter().map(|(value, label, hint)| view! {
+                                <label class="backup-mode">
+                                    <input type="radio" name="backup-mode" prop:checked=move || mode.get() == value on:change=move |_| mode.set(value.to_string())/>
+                                    <span><b>{label}</b><small class="muted">{hint}</small></span>
+                                </label>
+                            }).collect_view()}
+                        </fieldset>
                         <div class="work-row">
                             <label>"Every day at"<input type="time" prop:value=move || time.get() on:input=move |ev| time.set(event_target_value(&ev)) disabled=move || !editing.get()/></label>
                             {field("Time zone", "", tz, "Europe/Budapest")}
-                            <label>"Keep the last"<input type="number" min="1" max="1000" class="narrow" prop:value=move || keep.get() on:input=move |ev| keep.set(event_target_value(&ev)) disabled=move || !editing.get()/><small class="muted">"backups"</small></label>
+                            <Show when=move || mode.get() != backup_mode::SINGLE>
+                                <label>"Keep the last"<input type="number" min="1" max="1000" class="narrow" prop:value=move || keep.get() on:input=move |ev| keep.set(event_target_value(&ev)) disabled=move || !editing.get()/><small class="muted">"backups"</small></label>
+                            </Show>
                         </div>
                         <label class="check-inline"><input type="checkbox" prop:checked=move || enabled.get() on:change=move |ev| enabled.set(event_target_checked(&ev)) disabled=move || !editing.get()/>
                             "Back up automatically every day"</label>
@@ -220,6 +240,7 @@ pub fn BackupPage() -> impl IntoView {
                                             <td class=match r.status.as_str() { "failed" => "warning-text", "ok" => "ok-text", _ => "" }>
                                                 {match r.status.as_str() { "ok" => format!("done{took}"), "running" => "running…".into(), _ => "failed".into() }}
                                                 {r.error.clone().map(|e| view! { <div class="small">{e}</div> })}
+                                                {r.note.clone().map(|n| view! { <div class="small muted">{n}</div> })}
                                             </td>
                                             <td class="num">{r.size_bytes.map(util::human_size).unwrap_or_default()}</td>
                                             <td class="mono small">{r.location.clone().unwrap_or_default()}</td>

@@ -1486,6 +1486,18 @@ pub struct BackupSettings {
     pub timezone: String,
     /// Backups kept on the server; older ones are deleted.
     pub keep_last: u32,
+    /// "incremental", "copies" or "single" (see `BackupMode`).
+    pub mode: String,
+}
+
+/// How backups are stored on the S3 server.
+pub mod backup_mode {
+    /// A small daily database file; each mail file uploaded once.
+    pub const INCREMENTAL: &str = "incremental";
+    /// A full copy every time, the newest `keep_last` kept.
+    pub const COPIES: &str = "copies";
+    /// One full copy, overwritten every time (history is the S3 server's job).
+    pub const SINGLE: &str = "single";
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1502,6 +1514,12 @@ pub struct BackupSettingsUpdate {
     pub time: String,
     pub timezone: String,
     pub keep_last: u32,
+    #[serde(default = "default_backup_mode")]
+    pub mode: String,
+}
+
+fn default_backup_mode() -> String {
+    backup_mode::INCREMENTAL.into()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1519,6 +1537,12 @@ pub struct BackupRun {
     pub size_bytes: Option<i64>,
     pub databases: Vec<String>,
     pub error: Option<String>,
+    /// The mode it ran in.
+    #[serde(default)]
+    pub mode: String,
+    /// E.g. "12 new mail files (3.4 MB), 4,896 in all".
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

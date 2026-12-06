@@ -1356,3 +1356,10 @@ input.narrow { width: 6em; }
 .notify-devices small { display: block; }
 .notify .ok-text i { display: inline-flex; width: 16px; height: 16px; vertical-align: -3px; }
 .notify .icon-text i { width: 16px; height: 16px; display: inline-flex; }
+/* Backup: how backups are kept */
+.backup-modes { border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px 10px; margin: 0; display: grid; gap: 8px; min-width: 0; }
+.backup-modes legend { padding: 0 4px; font-weight: 600; }
+.backup-mode { display: flex; gap: 10px; align-items: flex-start; font-weight: 400; }
+.card .backup-mode input[type=radio] { width: auto; padding: 0; border: 0; margin: 3px 0 0; flex: none; }
+.backup-mode span { display: grid; gap: 2px; min-width: 0; }
+.backup-mode small { line-height: 1.45; white-space: normal; }
