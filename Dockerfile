@@ -15,6 +15,13 @@ FROM rust:1-bookworm AS build
 RUN rustup target add wasm32-unknown-unknown \
  && curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash \
  && cargo binstall -y cargo-leptos
+# wasm-bindgen built here: the prebuilt one cargo-leptos downloads needs a
+# newer glibc than Debian 12's. Same version as in Cargo.lock.
+COPY Cargo.lock /tmp/Cargo.lock
+RUN v=$(grep -A1 '^name = "wasm-bindgen"$' /tmp/Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p') \
+ && test -n "$v" \
+ && cargo install wasm-bindgen-cli --version "$v" --locked \
+ && rm -rf /usr/local/cargo/registry /tmp/Cargo.lock
 WORKDIR /src
 COPY . .
 # Shown by `poposta-server --version` and logged at start (the git commit).
