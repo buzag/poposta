@@ -49,12 +49,12 @@ On the server:
 docker run -d --name poposta --restart unless-stopped \
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
-  ghcr.io/buzag/poposta:0.2
+  ghcr.io/buzag/poposta:0.3
 ```
 
 - `POPOSTA_PUBLIC_URL` is the address your team opens. PoPosta gets its
   HTTPS certificate for it on its own.
-- `:0.2` follows the 0.2 releases. Use `:latest` for the newest release.
+- `:0.3` follows the 0.3 releases. Use `:latest` for the newest release.
 - Everything PoPosta stores lives in the `poposta` volume.
 
 The first start takes about a minute: it sets up the database and the mail
@@ -201,7 +201,7 @@ Back up first (**Admin → Backup → Back up now**): database changes only go
 forward. Then pull the new image and start it with the same command:
 
 ```bash
-docker pull ghcr.io/buzag/poposta:0.2
+docker pull ghcr.io/buzag/poposta:0.3
 ```
 
 ```bash

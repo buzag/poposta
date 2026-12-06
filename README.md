@@ -22,7 +22,7 @@ PoPosta keeps one copy of the mail and gives every teammate their own read
 state, role and history on top. It feels like Gmail, works like a team,
 and runs in **one Docker container**, mail server included.
 
-> **Status:** young (0.2) and in active development. It runs real mail every
+> **Status:** young (0.3) and in active development. It runs real mail every
 > day at poposta.com; expect rough edges and back up before upgrading.
 
 ## Why PoPosta
@@ -63,7 +63,7 @@ You need a Linux server with Docker, a domain, and ports 25 and 443 open.
 docker run -d --name poposta --restart unless-stopped \
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
-  ghcr.io/buzag/poposta:0.2
+  ghcr.io/buzag/poposta:0.3
 ```
 
 ```bash

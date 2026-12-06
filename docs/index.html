@@ -14,7 +14,7 @@
 <meta property="og:description" content="support@ and hello@ for your whole team, on your own server, in one Docker container. AI drafts, people send. No per-seat fees.">
 <meta name="twitter:card" content="summary">
 <script type="application/ld+json">
-{"@context":"https://schema.org","@type":"SoftwareApplication","name":"PoPosta","applicationCategory":"BusinessApplication","operatingSystem":"Linux (Docker)","description":"Self-hosted shared inbox with its own mail server, live presence, shared drafts and AI assistants over MCP.","url":"https://poposta.com/","softwareVersion":"0.2.0","license":"https://github.com/buzag/poposta/blob/main/LICENSE","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"PoPosta","applicationCategory":"BusinessApplication","operatingSystem":"Linux (Docker)","description":"Self-hosted shared inbox with its own mail server, live presence, shared drafts and AI assistants over MCP.","url":"https://poposta.com/","softwareVersion":"0.3.0","license":"https://github.com/buzag/poposta/blob/main/LICENSE","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"}}
 </script>
 <style>
   :root {
@@ -267,7 +267,7 @@
 <div class="hero">
   <div class="wrap">
     <div>
-      <span class="eyebrow"><span class="dot"></span>v0.2 · Self-hosted · Free for teams</span>
+      <span class="eyebrow"><span class="dot"></span>v0.3 · Self-hosted · Free for teams</span>
       <h1>The shared inbox that is <span class="grad">its own mail server.</span></h1>
       <p class="lead">support@, hello@ and billing@ for your whole team, on your own server. Everyone sees who is replying, nothing waits unnoticed, and AI assistants draft while people send. One Docker container, mail server included.</p>
       <div class="cta">
@@ -534,7 +534,7 @@
 <pre id="install-cmd">docker run -d --name poposta --restart unless-stopped \
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
-  ghcr.io/buzag/poposta:0.2</pre>
+  ghcr.io/buzag/poposta:0.3</pre>
     </div>
     <p class="center" style="margin-top:22px"><a class="btn" href="https://github.com/buzag/poposta/blob/main/INSTALL.md">Read the step-by-step install guide →</a></p>
   </div>
