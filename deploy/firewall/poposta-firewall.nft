@@ -29,10 +29,12 @@ table inet poposta {
 		iifname "eth0" jump public_in
 	}
 
-	# Docker-published ports are DNATed and go through FORWARD, not INPUT.
+	# Docker-published ports (docker run -p 443:443 -p 25:25) are DNATed and
+	# go through FORWARD, not INPUT: let 25 and 443 through, nothing else.
 	chain forward {
 		type filter hook forward priority filter - 5; policy accept;
 		iifname "eth0" ct state established,related accept
+		iifname "eth0" ct status dnat tcp dport { 25, 443 } accept
 		iifname "eth0" oifname != "eth0" counter drop
 	}
 }
