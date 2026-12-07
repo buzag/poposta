@@ -79,10 +79,79 @@ fi
 load_env_file "$SECRETS"
 
 PIDS=()
+PG_UPGRADED=
+
+# --- Postgres major upgrade --------------------------------------------------
+# A new major Postgres (17 -> 18 in PoPosta 0.5) can't open the data folder
+# of the old one, so it is converted once with pg_upgrade, in copy mode: the
+# old folder is never changed, and stays as /data/postgres-<old> for going
+# back to the previous image until the admin deletes it.
+upgrade_postgres() {
+  local old=$1 new=$PG_MAJOR
+  local old_bin=/usr/lib/postgresql/$old/bin new_bin=/usr/lib/postgresql/$new/bin
+  local keep=$DATA/postgres-$old work=$DATA/postgres-$new.upgrading failed=$DATA/postgres-upgrade-failed
+  (( old > new )) && die "the database in $PGDATA is from Postgres $old, newer than this image's Postgres $new: use the newer PoPosta image again"
+  [[ -x $old_bin/postgres ]] || die "the database in $PGDATA is from Postgres $old, which this image can't upgrade (it has Postgres $new and can upgrade from $(ls /usr/lib/postgresql | grep -vx "$new" | tr '\n' ' ')). Upgrade through an older PoPosta release first, see https://poposta.com/upgrade.md"
+  [[ -e $keep ]] && die "upgrading Postgres $old to $new: $keep already exists. Move it away, or if you went back to it, see https://poposta.com/upgrade.md"
+  log "upgrading the database from Postgres $old to $new (once; the old copy stays in $keep)"
+
+  # A copy of the database must fit next to it.
+  local need free
+  need=$(du -sk "$PGDATA" | cut -f1)
+  free=$(df -Pk "$DATA" | awk 'NR == 2 { print $4 }')
+  if (( free < need + need / 10 + 200 * 1024 )); then
+    die "upgrading Postgres $old to $new needs about $(( (need + need / 10) / 1024 + 200 )) MB free in /data for a copy of the database, but only $(( free / 1024 )) MB is free. Free up space and start again, or keep running the previous PoPosta image (0.4)."
+  fi
+
+  local tmp; tmp=$(mktemp -d); chown postgres "$tmp"
+  rm -rf "$work" "$failed"
+  # pg_upgrade needs a cleanly stopped old server; after a crash or a kill,
+  # start and stop it once so it can recover.
+  if ! gosu postgres "$old_bin/pg_controldata" "$PGDATA" | grep -q '^Database cluster state: *shut down$'; then
+    log "the old database wasn't shut down cleanly; letting Postgres $old recover it first"
+    gosu postgres "$old_bin/pg_ctl" -D "$PGDATA" -w -l "$tmp/recover.log" -o "-c listen_addresses= -c unix_socket_directories=$tmp" start >/dev/null \
+      && gosu postgres "$old_bin/pg_ctl" -D "$PGDATA" -w -m fast stop >/dev/null \
+      || { cat "$tmp/recover.log" >&2; die "Postgres $old could not open the old database to recover it; it is unchanged"; }
+  fi
+  # New clusters have data checksums by default; pg_upgrade needs the same setting as the old one.
+  local checksums=--no-data-checksums
+  gosu postgres "$old_bin/pg_controldata" "$PGDATA" | grep -q '^Data page checksum version: *[1-9]' && checksums=--data-checksums
+
+  local pwfile="$tmp/pw"
+  printf '%s\n' "$PG_PASSWORD" > "$pwfile"; chown postgres "$pwfile"; chmod 600 "$pwfile"
+  install -d -o postgres -g postgres -m 700 "$work"
+  if gosu postgres "$new_bin/initdb" -D "$work" -U poposta --pwfile="$pwfile" --auth=scram-sha-256 --encoding=UTF8 "$checksums" >/dev/null \
+     && (cd "$tmp" && gosu postgres env PGPASSWORD="$PG_PASSWORD" "$new_bin/pg_upgrade" --copy \
+           -b "$old_bin" -B "$new_bin" -d "$PGDATA" -D "$work" -U poposta -s "$tmp" >"$tmp/pg_upgrade.log" 2>&1); then
+    # Old folder out first: if this stops halfway, the next start finishes it (below).
+    mv "$PGDATA" "$keep"
+    mv "$work" "$PGDATA"
+    PG_UPGRADED=1
+    log "database upgraded to Postgres $new. The Postgres $old copy stays in $keep for going back; delete it once everything works (see https://poposta.com/upgrade.md)"
+  else
+    tail -n 30 "$tmp/pg_upgrade.log" >&2 2>/dev/null || true
+    local details=""
+    if [[ -d $work/pg_upgrade_output.d ]]; then cp -r "$work/pg_upgrade_output.d" "$failed"; details=" The details are in $failed."; fi
+    rm -rf "$work" "$tmp"
+    die "upgrading the database from Postgres $old to $new failed; it is unchanged.$details Start the previous PoPosta image (0.4) to keep running, and see https://poposta.com/troubleshoot.md"
+  fi
+  rm -rf "$tmp"
+}
 
 # --- Postgres ----------------------------------------------------------------
 if [[ -z ${DATABASE_URL:-} ]]; then
   export PGDATA=$DATA/postgres
+  # An upgrade stopped between its two renames: the new folder is complete.
+  for work in "$DATA"/postgres-*.upgrading; do
+    if [[ -d $work && ! -e $PGDATA ]]; then
+      log "finishing the interrupted Postgres upgrade"; mv "$work" "$PGDATA"
+    elif [[ -d $work ]]; then
+      rm -rf "$work"   # a failed attempt
+    fi
+  done
+  if [[ -s $PGDATA/PG_VERSION && $(cat "$PGDATA/PG_VERSION") != "$PG_MAJOR" ]]; then
+    upgrade_postgres "$(cat "$PGDATA/PG_VERSION")"
+  fi
   if [[ ! -s $PGDATA/PG_VERSION ]]; then
     log "initialising Postgres"
     install -d -o postgres -g postgres -m 700 "$PGDATA"
@@ -96,6 +165,11 @@ if [[ -z ${DATABASE_URL:-} ]]; then
   export PGPASSWORD=$PG_PASSWORD
   for _ in $(seq 60); do pg_isready -q -h 127.0.0.1 -U poposta -d postgres && break; sleep 1; done
   pg_isready -q -h 127.0.0.1 -U poposta -d postgres || die "Postgres did not start"
+  # pg_upgrade keeps the planner statistics but not all of them; fill in the
+  # rest in the background so queries are fast again soon.
+  if [[ -n $PG_UPGRADED ]]; then
+    (vacuumdb -h 127.0.0.1 -U poposta --all --analyze-in-stages --missing-stats-only >/dev/null 2>&1 || true) &
+  fi
   if [[ -z $(psql -h 127.0.0.1 -U poposta -d postgres -Atc "SELECT 1 FROM pg_database WHERE datname = 'poposta'") ]]; then
     createdb -h 127.0.0.1 -U poposta poposta
   fi
@@ -169,7 +243,7 @@ shutdown() {
 trap 'shutdown; exit 0' TERM INT
 
 # If any process ends, stop the rest; Docker's restart policy brings it back.
-wait -n || true
+wait -n "${PIDS[@]}" || true   # only these: the background analyze after an upgrade may end
 log "a process exited unexpectedly"
 shutdown
 exit 1

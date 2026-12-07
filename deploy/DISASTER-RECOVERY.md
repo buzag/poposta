@@ -288,7 +288,7 @@ Do this every few months, and after changing the backup settings. It doesn't
 touch the live server:
 
 ```bash
-docker run -d --name restore-test -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:17-alpine
+docker run -d --name restore-test -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 postgres:18-alpine
 gunzip -c poposta-2026-12-06-030000.sql.gz | docker exec -i restore-test psql -q -U postgres -d postgres
 docker exec restore-test psql -U postgres -d poposta -c "SELECT count(*) AS users FROM users"
 ```

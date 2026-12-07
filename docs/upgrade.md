@@ -107,6 +107,42 @@ docker run --rm --volumes-from poposta --network container:poposta -e POPOSTA_PU
   image tag. Mail received after the backup is lost, so roll back only when
   fixing forward isn't possible, and with the user's approval.
 
+## Upgrading from 0.4 to 0.5
+
+The image moves from Postgres 17 to Postgres 18. On its first start the
+0.5 image converts the database once (`pg_upgrade`), before anything else
+starts; the log says `upgrading the database from Postgres 17 to 18` and,
+when done, `database upgraded to Postgres 18`. Expect about a minute per few
+GB of mail. Only the bundled database is converted: with your own
+`DATABASE_URL` nothing changes (Postgres 17 stays supported; for backups the
+`pg_dumpall` must not be older than the database).
+
+- **Space:** the conversion copies the database, so `/data` needs free space
+  of about the size of `/data/postgres` plus 10%. `doctor` shows the free
+  space; without enough, the container stops with a message saying how much
+  is needed, and nothing is changed.
+- **The old copy** stays in `/data/postgres-17`, unchanged. `doctor` shows it
+  as a note. Once mail, sign-in and the web app work, delete it to get the
+  space back:
+
+  ```bash
+  docker exec poposta rm -rf /data/postgres-17
+  ```
+
+- **If the conversion fails**, the container stops and the database is
+  unchanged; the details are in `/data/postgres-upgrade-failed/`. Start the
+  0.4 image again with the same settings to keep running, and report the
+  log ([troubleshoot.md](https://poposta.com/troubleshoot.md#reporting-a-bug)).
+- **Going back to 0.4 after a successful conversion** (with the user's
+  approval: mail received since the upgrade is lost): stop the container,
+  swap the folders, and start the 0.4 image with the same settings:
+
+  ```bash
+  docker run --rm -v poposta:/data debian:13 sh -c 'mv /data/postgres /data/postgres-18-unused && mv /data/postgres-17 /data/postgres'
+  ```
+
+  (`-v poposta:/data` is the volume or folder of your `docker run` command.)
+
 ## Upgrading from 0.3 to 0.4
 
 - New: private web mode (`POPOSTA_WEB_ALLOW`), `doctor`, `preflight` and

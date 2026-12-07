@@ -28,6 +28,10 @@ requests count against Let's Encrypt's limits.
 | `POPOSTA_WEB_ALLOW: … is not an IP address or range` | Fix the value: addresses, CIDR ranges, `lan`, `vpn`, `localhost`, separated by commas. |
 | `address already in use` | Another service holds 25 or 443: `sudo ss -ltnp 'sport = :25'` (or `:443`). |
 | `could not create the Stalwart service account` | The bundled mail server didn't come up: the lines above it say why (often a full disk). |
+| `upgrading Postgres 17 to 18 needs about … MB free in /data` | Free that much space (see [Disk filling up](#disk-filling-up)) and start again, or keep running the 0.4 image. Nothing was changed. |
+| `upgrading the database from Postgres 17 to 18 failed; it is unchanged` | Start the 0.4 image again to keep running; report the log and `/data/postgres-upgrade-failed/` ([upgrade.md](https://poposta.com/upgrade.md#upgrading-from-04-to-05)). |
+| `the database in /data/postgres is from Postgres …, newer than this image's` | You started an older image after the database was upgraded: run the newer image again, or go back as [upgrade.md](https://poposta.com/upgrade.md#upgrading-from-04-to-05) describes. |
+| `database files are incompatible with server`, then `Postgres did not start` | A 0.4 or older image on a database already upgraded to Postgres 18: run the newer image again, or go back as [upgrade.md](https://poposta.com/upgrade.md#upgrading-from-04-to-05) describes. |
 | `migration … was previously applied but is missing in the resolved migrations` | You started an older image on a newer database: run the newer image again, or restore the backup from before the upgrade ([upgrade.md](https://poposta.com/upgrade.md#if-the-upgrade-goes-wrong)). |
 
 ## No HTTPS certificate
@@ -85,7 +89,9 @@ received at Gmail (SPF, DKIM and DMARC results).
 
 `doctor` shows the free space and, after a day of samples, when the disk
 will be full at the current rate. Mail lives in Postgres in `/data`. Common
-other causes: old Docker images (`docker image prune` after an upgrade, with
+other causes: the database copy kept after the Postgres upgrade
+(`/data/postgres-17`, shown by `doctor`; delete it once all works, see
+[upgrade.md](https://poposta.com/upgrade.md#upgrading-from-04-to-05)), old Docker images (`docker image prune` after an upgrade, with
 the user's approval), and logs. Moving to a bigger disk: volume archive and
 restore ([backup.md](https://poposta.com/backup.md)).
 

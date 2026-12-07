@@ -5,7 +5,7 @@ inbox (support@, hello@, billing@): the team reads, replies and organizes
 together, sees who is looking at what, and hands drafts to each other. Bots
 and AI assistants work in it too, under their own name and key, over MCP.
 
-One container runs everything: PoPosta, Postgres 17 and the
+One container runs everything: PoPosta, Postgres 18 and the
 [Stalwart](https://stalw.art) mail server, set up on first start.
 
 - Source, docs and issues: <https://github.com/buzag/poposta>

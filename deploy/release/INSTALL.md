@@ -14,9 +14,9 @@ Postgres and Stalwart; this tarball is for running them yourself.
 
 ## Install
 
-1. Postgres 17: a role and database `poposta`. For backups, the PostgreSQL
-   client tools (`pg_dumpall`, same major version or newer) and `gzip` must
-   be on the PATH.
+1. Postgres 17 or newer (the Docker image uses 18): a role and database
+   `poposta`. For backups, the PostgreSQL client tools (`pg_dumpall`, same
+   major version or newer) and `gzip` must be on the PATH.
 2. Stalwart 1.2.x (the version the release notes name). Keep its mail store
    in the same Postgres (a database `stalwart`): then PoPosta's backup holds
    the mail too. Its management port (8080) stays private; only SMTP (25)

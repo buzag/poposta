@@ -40,12 +40,15 @@ COPY --from=build /out /
 FROM stalwartlabs/stalwart:${STALWART_VERSION} AS stalwart
 
 # --- Runtime: official Postgres image + Stalwart + PoPosta -------------------
-FROM postgres:17-trixie
+FROM postgres:18-trixie
 LABEL org.opencontainers.image.title="PoPosta" \
       org.opencontainers.image.source="https://github.com/buzag/poposta" \
       org.opencontainers.image.licenses="FSL-1.1-ALv2"
-RUN apt-get update \
- && apt-get install -y --no-install-recommends tini ca-certificates curl libcap2-bin \
+# Postgres 17 as well, only for pg_upgrade: the entrypoint converts the data
+# of installs from PoPosta 0.4 and older (Postgres 17) on their first start.
+RUN sed -i 's/ main 18$/ main 18 17/' /etc/apt/sources.list.d/pgdg.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends tini ca-certificates curl libcap2-bin postgresql-17 \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --home-dir /data --shell /usr/sbin/nologin stalwart \
  && useradd --system --home-dir /data --shell /usr/sbin/nologin poposta
