@@ -63,7 +63,7 @@ You need a Linux server with Docker, a domain, and ports 25 and 443 open.
 docker run -d --name poposta --restart unless-stopped \
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
-  ghcr.io/buzag/poposta:0.4
+  ghcr.io/buzag/poposta:0.5
 ```
 
 ```bash
