@@ -618,7 +618,7 @@ pub fn Composer(
                     {tool("underline", "underline", "Underline (Ctrl/Cmd+U)")}
                     {tool("strikeThrough", "strike", "Strikethrough")}
                     <span class="color-tool">
-                        <button type="button" class="tool" data-tip="Text and background colour" aria-label="Colour"
+                        <button type="button" class="tool" tabindex="-1" data-tip="Text and background colour" aria-label="Colour"
                             on:mousedown=|ev| ev.prevent_default()
                             on:click=move |_| palette.update(|p| *p = !*p)>
                             <i inner_html=icon("palette")></i>
@@ -633,7 +633,7 @@ pub fn Composer(
                                     <div class="swatch-grid">
                                         {COLORS.iter().map(|c| {
                                             let sync = sync_editor.clone();
-                                            view! { <button type="button" class="swatch-dot" style=format!("background:{c}") data-tip=*c
+                                            view! { <button type="button" class="swatch-dot" tabindex="-1" style=format!("background:{c}") data-tip=*c
                                                 on:click=move |_| { exec("foreColor", Some(*c)); sync(); palette.set(false); }></button> }
                                         }).collect_view()}
                                     </div>
@@ -643,7 +643,7 @@ pub fn Composer(
                                     <div class="swatch-grid">
                                         {BACKGROUNDS.iter().map(|c| {
                                             let sync = sync_editor.clone();
-                                            view! { <button type="button" class="swatch-dot" style=format!("background:{c}") data-tip=*c
+                                            view! { <button type="button" class="swatch-dot" tabindex="-1" style=format!("background:{c}") data-tip=*c
                                                 on:click=move |_| { exec("backColor", Some(*c)); sync(); palette.set(false); }></button> }
                                         }).collect_view()}
                                     </div>
