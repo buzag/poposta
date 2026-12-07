@@ -25,11 +25,13 @@ tools/site-report/ analytics snapshot of the project page
 
 ## Dev environment
 
-Everything builds and runs in Docker on a Linux VM (here a Flatcar VM called
-`poposta.netbird.local`); nothing needs to be installed on your laptop.
+Everything builds and runs in Docker on a Linux VM (here a Flatcar VM,
+`mail.aazta.com`: public like a normal install, with real mail for
+aazta.com); nothing needs to be installed on your laptop. The examples
+below with `poposta.netbird.local` (Dex, Mailpit) are for a VPN-only dev VM.
 
 ```bash
-ssh core@poposta.netbird.local
+ssh core@mail.aazta.com
 cd ~/poposta/deploy/dev
 docker compose --profile dev up -d         # postgres, stalwart + dex, mailpit (dev only)
 cp poposta.example.env poposta.env         # then fill in the secrets

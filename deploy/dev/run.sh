@@ -19,9 +19,11 @@ case "$CMD" in
 esac
 
 docker rm -f poposta-app >/dev/null 2>&1 || true
+# Dex on the old dev VM is reached by its NetBird name, which containers can't resolve.
+DEX_HOST=$(getent hosts poposta.netbird.local | awk '{print $1}')
 if [ "$CMD" = "seed" ]; then MODE="--rm"; else MODE="-d --restart unless-stopped"; fi
 exec docker run $MODE --name poposta-app --network host \
-  --add-host poposta.netbird.local:$(getent hosts poposta.netbird.local | awk '{print $1}') \
+  ${DEX_HOST:+--add-host poposta.netbird.local:$DEX_HOST} \
   --env-file "$ENV_FILE" \
   -e LEPTOS_ENV="$LEPTOS_ENV" \
   -v "$HOME/poposta:/work" \

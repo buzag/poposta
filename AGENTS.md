@@ -68,6 +68,7 @@ CI runs the tests and the hydrate check (`.github/workflows/check.yml`) and
   links to a missing file.
 - **Style:** plain-language UI and log text; comments say why. Keep changes
   small and in the existing style; no new dependencies without need.
-- **The live dev server** (`deploy/dev`) handles real mail: don't run
-  `./run.sh seed` there, don't change its firewall, and back up before
-  risky tests.
+- **Servers:** the dev VM (`deploy/dev`, mail.aazta.com) handles real
+  mail for its test domain: don't run `./run.sh seed` there, don't change
+  its firewall, and back up before risky tests. mail.poposta.com is
+  production: no builds or experiments there.
