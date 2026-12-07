@@ -17,6 +17,7 @@ use chrono::{DateTime, Utc};
 use hickory_resolver::config::{NameServerConfigGroup, ResolverConfig, ResolverOpts};
 use hickory_resolver::error::ResolveErrorKind;
 use hickory_resolver::TokioAsyncResolver;
+use poposta_stalwart::Stalwart;
 use poposta_api_types::{ActionResult, BotScope, DiskUsage, HealthCheck, HealthNotice, HealthStatus, MailboxHealth, MailboxUsage, Role, StorageOverview};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -163,19 +164,19 @@ async fn save(state: &AppState, section: &str, checks: Vec<Check>) {
 // Server: mail engine, disk, queue
 // ---------------------------------------------------------------------------
 
-struct Disk {
-    path: String,
-    used: i64,
-    avail: i64,
+pub(crate) struct Disk {
+    pub path: String,
+    pub used: i64,
+    pub avail: i64,
 }
 
 impl Disk {
-    fn total(&self) -> i64 {
+    pub fn total(&self) -> i64 {
         self.used + self.avail
     }
 }
 
-fn disks() -> Vec<Disk> {
+pub(crate) fn disks() -> Vec<Disk> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for path in ["/", "/data"] {
@@ -220,9 +221,19 @@ fn gb(bytes: i64) -> String {
 }
 
 async fn server_checks(state: &AppState) -> Vec<Check> {
+    let out = server_core(&state.db, &state.st, &state.cfg.stalwart.base_url, true).await;
+    if out.iter().any(|c| c.id == "stalwart" && c.status == Good) {
+        read_sizes(state).await;
+    }
+    out
+}
+
+/// Mail server, disks, queue and backup. `record`: keep a disk sample for
+/// the forecast (the background run does; `doctor` only reads).
+async fn server_core(db: &sqlx::PgPool, st: &Stalwart, stalwart_url: &str, record: bool) -> Vec<Check> {
     let mut out = Vec::new();
 
-    let stalwart = state.st.domains().await;
+    let stalwart = st.domains().await;
     out.push(
         check(
             "stalwart",
@@ -231,21 +242,23 @@ async fn server_checks(state: &AppState) -> Vec<Check> {
             "Mail server (Stalwart)",
             match &stalwart {
                 Ok(_) => "answering".to_string(),
-                Err(e) => format!("not answering at {}: {e}", state.cfg.stalwart.base_url),
+                Err(e) => format!("not answering at {stalwart_url}: {e}"),
             },
         )
         .tell_users("The mail server is not responding: new mail may not arrive and sending may fail."),
     );
 
     for d in disks() {
-        let _ = sqlx::query("INSERT INTO disk_samples (path, used_bytes, total_bytes) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
-            .bind(&d.path)
-            .bind(d.used)
-            .bind(d.total())
-            .execute(&state.db)
-            .await;
+        if record {
+            let _ = sqlx::query("INSERT INTO disk_samples (path, used_bytes, total_bytes) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING")
+                .bind(&d.path)
+                .bind(d.used)
+                .bind(d.total())
+                .execute(db)
+                .await;
+        }
         let pct = d.used as f64 * 100.0 / d.total().max(1) as f64;
-        let left = days_left(&state.db, &d).await;
+        let left = days_left(db, &d).await;
         // Red when (nearly) full or full within a week; amber within a month.
         let status = if pct >= 95.0 || left.is_some_and(|l| l <= 7.0) {
             Fail
@@ -269,13 +282,14 @@ async fn server_checks(state: &AppState) -> Vec<Check> {
             }),
         );
     }
-    let _ = sqlx::query("DELETE FROM disk_samples WHERE at < now() - interval '35 days'").execute(&state.db).await;
+    if record {
+        let _ = sqlx::query("DELETE FROM disk_samples WHERE at < now() - interval '35 days'").execute(db).await;
+    }
 
     if stalwart.is_ok() {
-        out.push(queue_check(state).await);
-        read_sizes(state).await;
+        out.push(queue_check(st).await);
     }
-    out.push(match crate::backup::health(&state.db).await {
+    out.push(match crate::backup::health(db).await {
         Some((true, d)) => check("backup", None, Good, "Backup", d),
         Some((false, d)) if d.starts_with("automatic backup is off") => check("backup", None, Note, "Backup", d),
         Some((false, d)) => check("backup", None, Warn, "Backup", d),
@@ -287,11 +301,10 @@ async fn server_checks(state: &AppState) -> Vec<Check> {
 /// Outgoing mail that has waited in the queue for over an hour. Stalwart's
 /// own DMARC and TLS reports are left out of the warning: it sends them an
 /// hour or two after queueing them on purpose, every night.
-async fn queue_check(state: &AppState) -> Check {
+async fn queue_check(st: &Stalwart) -> Check {
     let msgs: Result<Vec<serde_json::Value>, String> = async {
-        let aid = state.st.admin_account_id().await.map_err(|e| e.to_string())?;
-        let r = state
-            .st
+        let aid = st.admin_account_id().await.map_err(|e| e.to_string())?;
+        let r = st
             .admin(vec![
                 json!(["x:QueuedMessage/query", {"accountId": aid}, "0"]),
                 json!(["x:QueuedMessage/get", {
@@ -764,6 +777,43 @@ async fn blocklist_checks(ips: &[IpAddr], domains: &[String]) -> Vec<Check> {
                 check(id, domain.as_deref(), status, format!("{zone}: {shown}"), detail)
                     .tell_users(format!("{what} is on the {zone} spam blocklist. Mail you send may be rejected or land in spam.")),
             );
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// poposta-server doctor
+// ---------------------------------------------------------------------------
+
+/// One result of [`fresh`].
+pub(crate) struct Finding {
+    pub section: &'static str,
+    pub id: String,
+    pub domain: Option<String>,
+    pub status: HealthStatus,
+    pub title: String,
+    pub detail: String,
+}
+
+fn finding(section: &'static str, c: Check) -> Finding {
+    Finding { section, id: c.id, domain: c.domain, status: c.status, title: c.title, detail: c.detail }
+}
+
+/// The health checks, run now and stored nowhere: mail server, disks, queue
+/// and backup, and with `with_dns` every domain's DNS records and the
+/// blocklists.
+pub(crate) async fn fresh(db: &sqlx::PgPool, st: &Stalwart, stalwart_url: &str, with_dns: bool) -> Vec<Finding> {
+    let mut out: Vec<Finding> = server_core(db, st, stalwart_url, false).await.into_iter().map(|c| finding("server", c)).collect();
+    if with_dns {
+        match st.domain_details().await {
+            Ok(domains) => {
+                let (dns, ips) = dns_checks(&domains).await;
+                out.extend(dns.into_iter().map(|c| finding("dns", c)));
+                let names: Vec<String> = domains.iter().filter(|d| d.enabled).map(|d| d.name.clone()).collect();
+                out.extend(blocklist_checks(&ips, &names).await.into_iter().map(|c| finding("blocklists", c)));
+            }
+            Err(e) => out.push(finding("dns", check("domains", None, Fail, "Domains", format!("could not read the domains from the mail server: {e}")))),
         }
     }
     out

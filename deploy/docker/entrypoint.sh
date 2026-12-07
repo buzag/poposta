@@ -4,9 +4,19 @@
 #   /data/secrets.env        generated passwords and first-start choices (root only)
 #   /data/postgres/          bundled Postgres (skipped when DATABASE_URL is set): databases
 #                            poposta and stalwart (the mail, so Admin → Backup holds everything)
+#   /data/acme/              Let's Encrypt certificates (built-in HTTPS)
+#   /data/poposta/           setup-link.txt and first-admin-key.txt, for the admin (root only)
 #   /data/stalwart/          bundled Stalwart's config.json (skipped when STALWART_URL is set);
 #                            installs set up before 0.1.0 keep their mail here in RocksDB (db/)
 set -eu
+
+# Commands that need no installation: `docker run --rm --network host
+# ghcr.io/buzag/poposta preflight --hostname mail.example.com`.
+case "${1:-}" in
+  preflight|version|--version) exec /usr/local/lib/poposta/poposta-server "$@" ;;
+  "") ;;
+  *) echo "[poposta] unknown command: $1 (the image takes preflight or version; for the rest use docker exec <container> poposta-server …)" >&2; exit 64 ;;
+esac
 
 DATA=/data
 SECRETS=$DATA/secrets.env
@@ -30,6 +40,11 @@ load_env_file() {
 
 mkdir -p "$DATA"
 chmod 755 "$DATA"
+# Written by the unprivileged app: its Let's Encrypt certificates, and the
+# files it leaves for the admin instead of the log (setup link, first admin key).
+install -d -o poposta -g poposta -m 700 "$DATA/acme" "$DATA/poposta"
+chown -R poposta:poposta "$DATA/acme" "$DATA/poposta"
+export POPOSTA_STATE_DIR=${POPOSTA_STATE_DIR:-$DATA/poposta}
 
 # --- First-start choices and secrets -----------------------------------------
 export POPOSTA_PUBLIC_URL=${POPOSTA_PUBLIC_URL:-http://localhost:3000}

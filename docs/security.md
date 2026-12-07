@@ -1,0 +1,101 @@
+# PoPosta security
+
+How PoPosta is exposed, how people and bots sign in, where secrets live, and
+how to audit an installation. For AI agents and admins. PoPosta 0.4. Index:
+[llms.txt](https://poposta.com/llms.txt).
+
+## What is reachable
+
+| Port | Who must reach it | What |
+| --- | --- | --- |
+| 25/tcp | The internet | Incoming mail (SMTP, with STARTTLS). |
+| 443/tcp | The internet (also in private mode) | Web app, API and MCP over HTTPS; Let's Encrypt's check; the MTA-STS policy. |
+| 3000/tcp | Nobody outside (a reverse proxy at most) | Plain HTTP; with built-in HTTPS it only redirects. |
+| 8080 and the rest of Stalwart's ports | Nobody | The mail server's internal management API. Never publish it. |
+
+The image publishes nothing by itself: `-p 443:443 -p 25:25` is all it needs.
+IMAP and POP stay closed: people read mail in the web app.
+
+**Private web mode** (`POPOSTA_WEB_ALLOW`) limits the web app, API and MCP
+to chosen networks (LAN, NetBird, Tailscale) while port 443 stays open for
+Let's Encrypt and MTA-STS: everyone else gets a 403 before any of the app
+runs. Details and pitfalls (Docker's IPv6 gateway, routers that rewrite
+addresses, reverse proxies): [configure.md](https://poposta.com/configure.md#private-web-mode).
+
+## Sign-in
+
+- **People** sign in with your OpenID Connect provider (Zitadel, Keycloak,
+  Authentik, Google…). PoPosta stores no passwords. Only verified email
+  addresses count; access comes from invitations to mailboxes, with a role.
+- **The first admin.** A fresh install is in *setup mode*: the setup link
+  signs in a temporary setup admin. The first person who signs in with the
+  provider becomes the admin and takes over; the setup link then stops
+  working. Until then, anyone with the link is admin: keep it private.
+- **Bots** (assistants, scripts) use API keys (`ppb_…`) with a role per
+  mailbox, or admin scopes. Keys are stored hashed; a key is shown once.
+- **Recovery** needs the server: `poposta-server sign-in-link` makes a
+  one-time link valid for 15 minutes. Shell access to the server is
+  therefore admin access.
+- Sessions: the cookie is `HttpOnly`, `SameSite=Lax`, and `Secure` with an
+  https public URL; only its hash is stored. When the provider ends a session, PoPosta notices on the next
+  token refresh.
+
+## Secrets
+
+| Secret | Where | Notes |
+| --- | --- | --- |
+| Internal passwords (Postgres, Stalwart service account, URL signing) | `/data/secrets.env`, root only | Generated on first start. Keep a copy off the server: a restore needs them. |
+| Stalwart admin | `/data/stalwart-admin.env`, root only | |
+| Setup link | `/data/poposta/setup-link.txt`, root only | Only in setup mode; removed when setup ends. |
+| First admin key | `/data/poposta/first-admin-key.txt`, root only | Written once. Store it, then delete the file. |
+| Sign-in provider secret, S3 keys, push key | In the `poposta` database | Never sent back to the browser once saved. |
+| Certificates | `/data/acme` | Renewed automatically. |
+
+The log contains no passwords or keys; it says where the setup link and the
+first admin key are. Commands that create a secret on purpose
+(`admin-key`, `sign-in-link`) print it to their own output only.
+
+**For AI agents:** never display these values or ask people to paste them
+into a conversation. Read them into commands by reference (`$(…)`, files,
+environment variables) and let people read them on the server themselves.
+
+## Mail security
+
+- Outgoing mail is DKIM-signed (RSA and Ed25519); SPF and DMARC records come
+  from `poposta-server dns-records`.
+- MTA-STS and TLS reporting are supported (optional records); the policy
+  starts in `testing` mode.
+- Incoming DMARC and TLS reports are read and summarised in Server health.
+- Spam filtering is done by Stalwart; scores above 5 go to Spam.
+- HTML mail is cleaned on the server and shown in a sandboxed frame without
+  scripts; remote images are blocked until the reader asks for them, and
+  then load through PoPosta's proxy.
+
+## Audit an installation
+
+```bash
+docker exec poposta poposta-server doctor --json
+```
+
+Then check, and report each item:
+
+1. `doctor` exit code 0, or every warning explained.
+2. From outside: only 25 and 443 answer (`nmap -Pn -p- mail.example.com`
+   if the user agrees to a scan of their own server). 8080 must not.
+3. Private mode, if used: a request from outside gets `403` on `/` and
+   `/mcp`; `doctor` shows no gateway warning.
+4. Admins: `list_users` (MCP) or **Admin → People**. Remove admin rights
+   nobody needs.
+5. Bots and keys: `list_bots`. Delete unused bots, prefer keys with an expiry
+   and mailbox roles over full admin keys.
+6. `/data/poposta/first-admin-key.txt` deleted after it was stored.
+7. Backups run and a restore was tested ([backup.md](https://poposta.com/backup.md)).
+8. The image is a current release ([upgrade.md](https://poposta.com/upgrade.md)).
+9. The audit log (`audit_log`, or **Admin → Audit log**) shows nothing
+   unexpected.
+
+## Reporting a vulnerability
+
+Please report it privately through GitHub's security advisories for
+[buzag/poposta](https://github.com/buzag/poposta/security/advisories/new),
+not in a public issue.

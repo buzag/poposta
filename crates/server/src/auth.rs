@@ -237,6 +237,14 @@ pub async fn startup_settings(cfg: &crate::config::Config, db: &sqlx::PgPool) ->
 pub fn announce_setup(cfg: &crate::config::Config, token: &str) {
     let url = format!("{}/setup/{token}", cfg.public_url.trim_end_matches('/'));
     let line = "=".repeat(72);
+    // Into a file the admin reads, not the log (logs get collected and shared).
+    if let Some(path) = crate::ops::write_secret(crate::ops::SETUP_LINK_FILE, &format!("{url}\n")) {
+        let read = crate::ops::where_is(crate::ops::SETUP_LINK_FILE, &format!("cat {}", path.display()));
+        println!(
+            "\n{line}\n PoPosta isn't set up yet: it has no sign-in provider.\n\n 1. Open the setup link. It signs you in as the setup admin. It is not\n    in this log: read it on the server with\n\n      {read}\n\n 2. Set everything up. In Admin → System settings → Sign-in provider,\n    enter your OpenID Connect provider and click \"Test sign-in\".\n\n 3. Sign in there with your own account. The first person who signs in\n    becomes the PoPosta admin, and the provider is switched on.\n\n Keep the link private: it works for anyone until step 3. After that it\n stops working; a restart before then makes a new one.\n{line}\n"
+        );
+        return;
+    }
     // Plain stdout so it stands out in `docker logs`.
     println!(
         "\n{line}\n PoPosta isn't set up yet: it has no sign-in provider.\n\n 1. Open this setup link. It signs you in as the setup admin:\n\n      {url}\n\n 2. Set everything up. In Admin → System settings → Sign-in provider,\n    enter your OpenID Connect provider and click \"Test sign-in\".\n\n 3. Sign in there with your own account. The first person who signs in\n    becomes the PoPosta admin, and the provider is switched on.\n\n Keep the link private: it works for anyone until step 3. After that it\n stops working; a restart before then makes a new one.\n{line}\n"
@@ -246,7 +254,7 @@ pub fn announce_setup(cfg: &crate::config::Config, token: &str) {
 pub(crate) const SETUP_ISSUER: &str = "poposta:setup";
 const SETUP_SESSION_DAYS: i64 = 1;
 
-/// Setup mode only: the link from the server log signs in the setup admin
+/// Setup mode only: the setup link (file or server log) signs in the setup admin
 /// without a provider, so they can configure one. The first person to sign
 /// in with the provider takes over from the setup admin (see `firstadmin`).
 pub async fn setup_login(
@@ -290,16 +298,21 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
 
 /// Shown instead of the provider redirect while PoPosta is in setup mode.
 fn setup_mode_page() -> Response {
-    let body = r#"<!doctype html><meta charset="utf-8"><title>PoPosta setup</title>
+    let (where_, cmd) = match crate::ops::state_dir() {
+        Some(_) => ("left a setup link for the admin", crate::ops::where_is(crate::ops::SETUP_LINK_FILE, "")),
+        None => ("printed a setup link in its log", "docker logs poposta".to_string()),
+    };
+    let body = format!(
+        r#"<!doctype html><meta charset="utf-8"><title>PoPosta setup</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <body style="font-family:system-ui,sans-serif;max-width:34rem;margin:15vh auto;padding:0 1.5rem;line-height:1.5">
 <h1 style="font-size:1.4rem">PoPosta isn't set up yet</h1>
-<p>No sign-in provider is configured yet. The server printed a setup link
-in its log. On the server, run:</p>
-<pre style="background:#f3f3f3;padding:.75rem;border-radius:6px">docker logs poposta</pre>
+<p>No sign-in provider is configured yet. The server {where_}. On the server, run:</p>
+<pre style="background:#f3f3f3;padding:.75rem;border-radius:6px">{cmd}</pre>
 <p>Open the link, then add your sign-in provider under
 <b>Admin → System settings</b> and click <b>Test sign-in</b>. The first person
-who signs in there becomes the PoPosta admin.</p></body>"#;
+who signs in there becomes the PoPosta admin.</p></body>"#
+    );
     (axum::http::StatusCode::SERVICE_UNAVAILABLE, axum::response::Html(body)).into_response()
 }
 
@@ -486,6 +499,8 @@ async fn finish_test(s: &AppState, jar: CookieJar, meta: &ClientMeta, code: Stri
     save_settings(&s.db, "", &pending, id).await?;
     delete_settings(&s.db, PENDING).await?;
     s.oidc.set(oidc, "database");
+    // Setup mode is over: the setup link no longer works.
+    crate::ops::remove_state_file(crate::ops::SETUP_LINK_FILE);
     let done = if first { format!("Signed in as {}, now the PoPosta admin; settings activated", who.email) } else { format!("Signed in as {}; settings activated", who.email) };
     record_test(&s.db, Some(id), &pending, true, &done).await?;
     crate::admin::audit(&s.db, Some(id), None, "auth.settings_activated", None, Some(&format!("{} · {}", pending.issuer, pending.client_id)), "web").await?;

@@ -1,7 +1,7 @@
 //! The first admin.
 //!
 //! A fresh install has no admin. Until someone signs in with the sign-in
-//! provider, the setup link from the server log and the first-start admin key
+//! provider, the setup link (a file for the admin, or the server log) and the first-start admin key
 //! act as the *setup admin*, a placeholder user. The first person who signs in
 //! with the provider while no other admin exists becomes the admin and takes
 //! over from the setup admin: its browser session, its admin keys and its

@@ -2,7 +2,8 @@
 //!
 //! Admin keys are bots with full admin rights (see `bots`): they act under
 //! their own name through the API and the MCP server. The first one is made
-//! on first start and printed once in the server log, so a fresh container
+//! on first start and written to a file for the admin (or printed once in the
+//! server log, without a state directory), so a fresh container
 //! can be set up entirely over MCP. It belongs to the setup admin until the
 //! first person signs in (see `firstadmin`).
 //! `poposta-server admin-key` makes another one later.
@@ -58,6 +59,18 @@ pub fn announce(base: &str, owner: &str, key: &str, expires_at: Option<DateTime<
     )
 }
 
+/// The first admin key went to a file: where it is and how to use it, without the key.
+fn announce_file(base: &str, path: &std::path::Path) -> String {
+    let line = "=".repeat(72);
+    let read = crate::ops::where_is(crate::ops::FIRST_KEY_FILE, &format!("cat {}", path.display()));
+    let setup = mcp_setup(base, "poposta-admin", "$POPOSTA_ADMIN_KEY");
+    format!(
+        "\n{line}\n PoPosta made an admin key for the setup admin. It is not in this log:\n it is in {path}, readable only by root. Read it with:\n\n   {read}\n\n It is a bot with full admin rights over MCP and the API: set up\n domains, mailboxes, people and bots from your AI assistant. The first\n person who signs in with your sign-in provider becomes the admin and\n takes it over. Store the key safely, then delete the file. Manage it in\n Admin → Bots and API keys; `poposta-server admin-key` makes a new one.\n\n Add it to your assistant, with the key in POPOSTA_ADMIN_KEY:\n\n   POPOSTA_ADMIN_KEY=$({read})\n\n{}\n{line}\n",
+        indent(&setup.text()),
+        path = path.display(),
+    )
+}
+
 fn indent(t: &str) -> String {
     t.lines().map(|l| if l.is_empty() { String::new() } else { format!("   {l}") }).collect::<Vec<_>>().join("\n")
 }
@@ -81,7 +94,11 @@ pub async fn first_start(db: &PgPool, cfg: &crate::config::Config) -> ApiResult<
     if fresh {
         let owner = crate::firstadmin::setup_user(db).await?;
         let key = crate::bots::create_full_admin(db, "First admin key", Some(owner), None).await?;
-        println!("{}", announce(&cfg.public_url, SETUP_OWNER, &key, None));
+        // Into a file the admin reads, not the log (logs get collected and shared).
+        match crate::ops::write_secret(crate::ops::FIRST_KEY_FILE, &format!("{key}\n")) {
+            Some(path) => println!("{}", announce_file(&cfg.public_url, &path)),
+            None => println!("{}", announce(&cfg.public_url, SETUP_OWNER, &key, None)),
+        }
     }
     Ok(())
 }

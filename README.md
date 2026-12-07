@@ -63,18 +63,30 @@ You need a Linux server with Docker, a domain, and ports 25 and 443 open.
 docker run -d --name poposta --restart unless-stopped \
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
-  ghcr.io/buzag/poposta:0.3
+  ghcr.io/buzag/poposta:0.4
 ```
 
 ```bash
-docker logs poposta
+docker exec poposta cat /data/poposta/setup-link.txt
 ```
 
-The log shows a setup link for the browser and an admin key for your AI
-assistant. Open the link, set everything up and connect your sign-in
-provider: the first person who signs in with it becomes the admin. The
-[install guide](INSTALL.md) walks you through DNS, sign-in, mailboxes and
-backups, step by step.
+That is the setup link for the browser (an admin key for your AI assistant
+is next to it, in `first-admin-key.txt`). Open the link, set everything up
+and connect your sign-in provider: the first person who signs in with it
+becomes the admin. The [install guide](INSTALL.md) walks you through DNS,
+sign-in, mailboxes and backups, step by step.
+
+**Or let your AI agent do it.** Give Claude Code, Codex or another agent
+with access to your server this prompt:
+
+> Install and securely configure PoPosta on my server by following
+> https://poposta.com/install.md. Ask me only for information you cannot
+> determine automatically, and verify that everything works before
+> finishing.
+
+`docker exec poposta poposta-server doctor` checks a running installation;
+the web app can also be limited to your LAN or VPN
+([private web app](INSTALL.md#private-web-app)).
 
 ## How it fits together
 

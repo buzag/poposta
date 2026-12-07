@@ -44,20 +44,22 @@ docker run -d --name poposta --restart unless-stopped \
   poposta/poposta:latest
 ```
 
-```bash
-docker logs poposta
-```
+On first start PoPosta leaves two secrets in the volume (root only, not in
+the log):
 
-The log shows:
-
-- an **admin key** (`ppb_…`) with ready-to-paste commands for your AI
-  assistant, e.g.
+- a **setup link**: `docker exec poposta cat /data/poposta/setup-link.txt`.
+  Open it, connect your OIDC sign-in provider (Zitadel, Keycloak, Authentik,
+  …) in Admin → System settings, and sign in there with your own account.
+  The first person who signs in becomes the admin.
+- an **admin key** (`ppb_…`) for your AI assistant:
+  `docker exec poposta cat /data/poposta/first-admin-key.txt`. `docker logs
+  poposta` shows how to add it, e.g.
   `claude mcp add --transport http poposta-admin https://mail.example.com/mcp --header "Authorization: Bearer ppb_…"`.
   Then ask it: *"Add example.com, tell me the DNS records, create support@
   and add anna@example.com as a User."*
-- a **setup link**: open it, connect your OIDC sign-in provider (Zitadel,
-  Keycloak, Authentik, …) in Admin → System settings, and sign in there with
-  your own account. The first person who signs in becomes the admin.
+
+`docker exec poposta poposta-server doctor` checks the installation. With
+an AI agent, start from https://poposta.com/install.md.
 
 Lost admin access? `docker exec poposta poposta-server sign-in-link` prints a
 one-time admin sign-in link.

@@ -33,6 +33,8 @@ mod setup;
 mod signatures;
 mod stats;
 mod threads;
+mod ops;
+mod webaccess;
 mod backup;
 mod push;
 mod tls;
@@ -85,16 +87,32 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,sqlx=warn,tower_http=warn")))
-        .init();
+    let cmd = args.get(1).map(String::as_str).unwrap_or("");
+    let report = matches!(cmd, "preflight" | "doctor" | "dns-records");
+    if report {
+        // Reports print to stdout (maybe JSON): log lines go to stderr, and only problems.
+        tracing_subscriber::fmt().with_env_filter(EnvFilter::new("warn,sqlx=error")).with_writer(std::io::stderr).init();
+    } else {
+        tracing_subscriber::fmt()
+            .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,sqlx=warn,tower_http=warn")))
+            .init();
+    }
+    if cmd == "preflight" {
+        return ops::preflight(&args[2..]).await;
+    }
 
     if let Some(cmd) = args.get(1).filter(|c| c.starts_with("stalwart-")) {
         return setup::run(cmd, &args[2..]).await;
     }
 
     let cfg = Arc::new(config::Config::from_env()?);
+    if cmd == "dns-records" {
+        return ops::dns_records(&cfg, &args[2..]).await;
+    }
     let db = PgPoolOptions::new().max_connections(20).connect(&cfg.database_url).await?;
+    if cmd == "doctor" {
+        return ops::doctor(&db, &cfg, &args[2..]).await;
+    }
     sqlx::migrate!("./migrations").run(&db).await?;
 
     let st = Arc::new(Stalwart::new(cfg.stalwart.clone()));
@@ -128,6 +146,7 @@ async fn main() -> anyhow::Result<()> {
     let oidc = match settings {
         Some(settings) => {
             tracing::info!(issuer = %settings.issuer, source, "sign-in provider");
+            ops::remove_state_file(ops::SETUP_LINK_FILE);
             Some(auth::Oidc::discover(settings, &cfg.public_url, 30).await?)
         }
         None => {
@@ -137,6 +156,14 @@ async fn main() -> anyhow::Result<()> {
         }
     };
     let oidc = Arc::new(auth::OidcHolder::new(oidc, source));
+
+    let web_access = Arc::new(webaccess::WebAccess::from_env()?);
+    tracing::info!("web access: {}", web_access.describe());
+    if let Some((gw, net)) = web_access.risky_gateway() {
+        tracing::warn!(
+            "POPOSTA_WEB_ALLOW includes {net}, which contains this container's gateway {gw}: connections forwarded by Docker's port proxy come from there, so the internet may get in. Allow your LAN's exact range instead (for example 192.168.1.0/24)"
+        );
+    }
 
     let conf = get_configuration(None)?;
     let leptos_options = conf.leptos_options;
@@ -281,7 +308,9 @@ async fn main() -> anyhow::Result<()> {
             axum::http::header::CACHE_CONTROL,
             axum::http::HeaderValue::from_static("no-cache"),
         ))
-        .with_state(state);
+        .with_state(state)
+        // Private web mode: outermost, so nothing else runs for a refused visitor.
+        .layer(axum::middleware::from_fn_with_state(web_access, webaccess::guard));
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     match tls::TlsConfig::from_env(&public_url)? {

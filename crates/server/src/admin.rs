@@ -265,18 +265,30 @@ pub async fn create_mailbox_cli(db: &PgPool, st: &Stalwart, args: &[String]) -> 
     }
     let address = address.ok_or_else(|| anyhow::anyhow!(USAGE))?;
     let (local, domain) = address.split_once('@').ok_or_else(|| anyhow::anyhow!("{address} is not an email address"))?;
-    if !st.domains().await?.iter().any(|(_, n)| n.eq_ignore_ascii_case(domain)) {
-        anyhow::bail!("{domain} is not a mail domain in Stalwart yet; add it under Admin → Mailboxes first");
-    }
-    let req = CreateInboxRequest {
-        local_part: local.to_string(),
-        domain: domain.to_string(),
-        display_name: name,
-        signature_name: String::new(),
-        signature_body: String::new(),
+    // Safe to run again: an existing mailbox is left as it is (the manager is still added).
+    let existing: Option<(Uuid, String)> =
+        sqlx::query_as("SELECT id, address FROM inboxes WHERE lower(address) = lower($1)").bind(address.trim()).fetch_optional(db).await?;
+    let inbox_id = match existing {
+        Some((id, addr)) => {
+            println!("{addr} already exists; left unchanged");
+            id
+        }
+        None => {
+            if !st.domains().await?.iter().any(|(_, n)| n.eq_ignore_ascii_case(domain)) {
+                anyhow::bail!("{domain} is not a mail domain in Stalwart yet; add it under Admin → Mailboxes first");
+            }
+            let req = CreateInboxRequest {
+                local_part: local.to_string(),
+                domain: domain.to_string(),
+                display_name: name,
+                signature_name: String::new(),
+                signature_body: String::new(),
+            };
+            let inbox = provision_inbox(db, st, &req, None).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            println!("created {} ({})", inbox.address, inbox.display_name);
+            inbox.id
+        }
     };
-    let inbox = provision_inbox(db, st, &req, None).await.map_err(|e| anyhow::anyhow!("{e:?}"))?;
-    println!("created {} ({})", inbox.address, inbox.display_name);
     if let Some(email) = manager {
         let uid: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1 AND kind = 'person'")
             .bind(&email)
@@ -286,7 +298,7 @@ pub async fn create_mailbox_cli(db: &PgPool, st: &Stalwart, args: &[String]) -> 
             Some((uid,)) => {
                 sqlx::query("INSERT INTO memberships (principal_id, inbox_id, role) VALUES ($1, $2, 'manager') ON CONFLICT DO NOTHING")
                     .bind(uid)
-                    .bind(inbox.id)
+                    .bind(inbox_id)
                     .execute(db)
                     .await?;
                 println!("{email} is its Manager");
@@ -297,7 +309,7 @@ pub async fn create_mailbox_cli(db: &PgPool, st: &Stalwart, args: &[String]) -> 
                      ON CONFLICT (email, inbox_id) DO UPDATE SET role = 'manager', expires_at = now() + interval '30 days'",
                 )
                 .bind(&email)
-                .bind(inbox.id)
+                .bind(inbox_id)
                 .execute(db)
                 .await?;
                 println!("{email} is invited as Manager (applies on first sign-in)");

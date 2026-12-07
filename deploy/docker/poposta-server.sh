@@ -17,4 +17,5 @@ if [[ -z ${DATABASE_URL:-} && -n ${PG_PASSWORD:-} ]]; then
   export DATABASE_URL="postgres://poposta:$PG_PASSWORD@127.0.0.1:5432/poposta"
 fi
 unset PG_PASSWORD STALWART_RECOVERY_PASSWORD
+export POPOSTA_STATE_DIR=${POPOSTA_STATE_DIR:-/data/poposta}
 exec /usr/local/lib/poposta/poposta-server "$@"

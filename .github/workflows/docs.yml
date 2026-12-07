@@ -1,0 +1,24 @@
+# The docs match the code: commands, settings and links (tools/check-docs.py).
+name: Docs
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docs:
+    runs-on: ubuntu-24.04
+    steps:
+      # actions/checkout can't fetch this repository: it uses SHA-256 object ids.
+      - name: Check out
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: git clone --quiet --depth 1 --branch "$BRANCH" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+      - name: Check the docs
+        run: python3 tools/check-docs.py

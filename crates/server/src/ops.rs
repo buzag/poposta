@@ -1,0 +1,663 @@
+//! Commands for the people and AI agents who install and run PoPosta:
+//!
+//! * `poposta-server preflight [--hostname h] [--domain d]`: before installing,
+//!   is this machine ready (ports, memory, disk, outgoing port 25, DNS)?
+//!   Needs no database.
+//! * `poposta-server doctor [--no-dns]`: is the running installation healthy?
+//! * `poposta-server dns-records [--domain d]`: the DNS records to publish.
+//!
+//! All take `--json`. They only read, never change anything, and never print a
+//! password, key or token. Exit code: 0 when everything is fine (notes
+//! allowed), 1 when something deserves attention, 2 when something is broken.
+//!
+//! Also here: the state directory where the server leaves the first admin key
+//! and the setup link for the admin to read, instead of the log.
+
+use crate::health;
+use poposta_api_types::HealthStatus::{self, Fail, Note, Ok as Good, Warn};
+use poposta_stalwart::Stalwart;
+use serde::Serialize;
+use serde_json::json;
+use sqlx::PgPool;
+use std::net::{IpAddr, UdpSocket};
+use std::path::PathBuf;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+// ---------------------------------------------------------------------------
+// Results
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct Item {
+    section: String,
+    id: String,
+    status: HealthStatus,
+    title: String,
+    detail: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    domain: Option<String>,
+    /// What to do about it, when the status is not ok.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fix: Option<String>,
+}
+
+fn item(section: &str, id: impl Into<String>, status: HealthStatus, title: impl Into<String>, detail: impl Into<String>) -> Item {
+    Item { section: section.into(), id: id.into(), status, title: title.into(), detail: detail.into(), domain: None, fix: None }
+}
+
+impl Item {
+    fn fix(mut self, f: impl Into<String>) -> Item {
+        if self.status != Good {
+            self.fix = Some(f.into());
+        }
+        self
+    }
+}
+
+fn exit_code(items: &[Item]) -> i32 {
+    match items.iter().map(|i| i.status).max() {
+        Some(Fail) => 2,
+        Some(Warn) => 1,
+        _ => 0,
+    }
+}
+
+/// Prints the results and ends the process with the exit code.
+fn finish(command: &str, items: Vec<Item>, json_out: bool) -> ! {
+    let code = exit_code(&items);
+    let count = |s: HealthStatus| items.iter().filter(|i| i.status == s).count();
+    let overall = items.iter().map(|i| i.status).max().unwrap_or(Good);
+    if json_out {
+        let out = json!({
+            "command": command,
+            "version": crate::version(),
+            "status": overall,
+            "summary": {"ok": count(Good), "note": count(Note), "warn": count(Warn), "fail": count(Fail)},
+            "checks": items,
+        });
+        println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+    } else {
+        println!("PoPosta {command} ({})\n", crate::version());
+        let mut section = String::new();
+        for i in &items {
+            if i.section != section {
+                section = i.section.clone();
+                println!("{}", section_title(&section));
+            }
+            let mark = match i.status {
+                Good => "  ok  ",
+                Note => "  note",
+                Warn => "  WARN",
+                Fail => "  FAIL",
+            };
+            let dom = i.domain.as_deref().map(|d| format!("[{d}] ")).unwrap_or_default();
+            println!("{mark}  {dom}{}: {}", i.title, i.detail);
+            if let Some(f) = &i.fix {
+                println!("        → {f}");
+            }
+        }
+        println!(
+            "\n{} ok, {} notes, {} warnings, {} problems",
+            count(Good),
+            count(Note),
+            count(Warn),
+            count(Fail)
+        );
+    }
+    std::process::exit(code)
+}
+
+fn section_title(s: &str) -> &str {
+    match s {
+        "system" => "System",
+        "network" => "Network",
+        "dns" => "DNS",
+        "database" => "Database",
+        "server" => "Server",
+        "blocklists" => "Blocklists",
+        "access" => "Sign-in and access",
+        "mail" => "Mail",
+        other => other,
+    }
+}
+
+/// `--flag` present?
+fn flag(args: &[String], name: &str) -> bool {
+    args.iter().any(|a| a == name)
+}
+
+/// `--name value`
+fn value(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(|v| v.trim().trim_end_matches('.').to_lowercase())
+}
+
+fn check_args(args: &[String], flags: &[&str], values: &[&str], usage: &str) -> anyhow::Result<()> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if flags.contains(&a.as_str()) {
+            continue;
+        }
+        if values.contains(&a.as_str()) && it.next().is_some() {
+            continue;
+        }
+        // Not 1 or 2: those mean warnings and problems.
+        eprintln!("{usage}");
+        std::process::exit(64);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Shared probes
+// ---------------------------------------------------------------------------
+
+/// Connects to an SMTP server and reads its greeting ("220 …").
+async fn smtp_greeting(addr: &str) -> Result<String, String> {
+    let fut = async {
+        let mut s = tokio::net::TcpStream::connect(addr).await.map_err(|e| e.to_string())?;
+        let mut buf = [0u8; 512];
+        let n = s.read(&mut buf).await.map_err(|e| e.to_string())?;
+        let _ = s.write_all(b"QUIT\r\n").await;
+        let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string();
+        if line.starts_with("220") {
+            Ok(line)
+        } else {
+            Err(format!("unexpected answer: {line}"))
+        }
+    };
+    match tokio::time::timeout(Duration::from_secs(10), fut).await {
+        Ok(r) => r,
+        Err(_) => Err("no answer within 10 seconds".into()),
+    }
+}
+
+async fn outbound_25() -> Item {
+    match smtp_greeting("gmail-smtp-in.l.google.com:25").await {
+        Ok(_) => item("network", "outbound-25", Good, "Outgoing port 25", "other mail servers can be reached"),
+        Err(e) => item("network", "outbound-25", Fail, "Outgoing port 25", format!("blocked or unreachable ({e})"))
+            .fix("Mail can't be delivered to other servers. Many hosting providers block port 25 on new servers: ask yours to unblock it."),
+    }
+}
+
+/// The address this machine uses to reach the internet (no packet is sent).
+fn local_addr(v6: bool) -> Option<IpAddr> {
+    let (bind, target) = if v6 { ("[::]:0", "[2606:4700:4700::1111]:53") } else { ("0.0.0.0:0", "1.1.1.1:53") };
+    let s = UdpSocket::bind(bind).ok()?;
+    s.connect(target).ok()?;
+    s.local_addr().ok().map(|a| a.ip())
+}
+
+fn is_public(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            !(v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_unspecified() || (o[0] == 100 && (o[1] & 0xc0) == 64))
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments()[0];
+            !(v6.is_loopback() || v6.is_unspecified() || (s & 0xfe00) == 0xfc00 || (s & 0xffc0) == 0xfe80)
+        }
+    }
+}
+
+async fn lookup(name: &str, v6: bool) -> Vec<IpAddr> {
+    let Some(r) = health::resolver() else { return vec![] };
+    match r.lookup_ip(format!("{name}.")).await {
+        Ok(l) => l.iter().filter(|ip| ip.is_ipv6() == v6).collect(),
+        Err(_) => vec![],
+    }
+}
+
+async fn reverse(ip: IpAddr) -> Vec<String> {
+    let Some(r) = health::resolver() else { return vec![] };
+    match r.reverse_lookup(ip).await {
+        Ok(l) => l.iter().map(|n| n.to_utf8().trim_end_matches('.').to_lowercase()).collect(),
+        Err(_) => vec![],
+    }
+}
+
+async fn mx(domain: &str) -> Result<Vec<String>, String> {
+    let r = health::resolver().ok_or("no DNS resolver")?;
+    match r.mx_lookup(format!("{domain}.")).await {
+        Ok(l) => Ok(l.iter().map(|m| m.exchange().to_utf8().trim_end_matches('.').to_lowercase()).collect()),
+        Err(e) if matches!(e.kind(), hickory_resolver::error::ResolveErrorKind::NoRecordsFound { .. }) => Ok(vec![]),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn gb(bytes: i64) -> String {
+    format!("{:.1} GB", bytes as f64 / 1e9)
+}
+
+// ---------------------------------------------------------------------------
+// preflight
+// ---------------------------------------------------------------------------
+
+const PREFLIGHT_USAGE: &str = "usage: poposta-server preflight [--hostname <mail.example.com>] [--domain <example.com>] [--json]";
+
+/// `poposta-server preflight`: is this machine ready for PoPosta? Run it in
+/// the image with the host's network, before the first start:
+/// `docker run --rm --network host ghcr.io/buzag/poposta preflight --hostname mail.example.com`
+pub async fn preflight(args: &[String]) -> anyhow::Result<()> {
+    check_args(args, &["--json"], &["--hostname", "--domain"], PREFLIGHT_USAGE)?;
+    let hostname = value(args, "--hostname");
+    let domain = value(args, "--domain").or_else(|| hostname.as_deref().and_then(|h| h.split_once('.')).filter(|(_, d)| d.contains('.')).map(|(_, d)| d.to_string()));
+    let mut items = Vec::new();
+
+    // System
+    let os = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("PRETTY_NAME=").map(|v| v.trim_matches('"').to_string())))
+        .unwrap_or_else(|| std::env::consts::OS.to_string());
+    let container = std::path::Path::new("/.dockerenv").exists();
+    items.push(item(
+        "system",
+        "platform",
+        Good,
+        "Platform",
+        format!("{} {}{}", std::env::consts::ARCH, os, if container { " (inside a container: memory and disk are the host's)" } else { "" }),
+    ));
+    if let Some((total, avail)) = meminfo() {
+        // A "1 GB" server reports a little less than 1e9 bytes.
+        let status = if total < 700_000_000 {
+            Fail
+        } else if total < 1_400_000_000 {
+            Note
+        } else {
+            Good
+        };
+        items.push(
+            item("system", "memory", status, "Memory", format!("{} total, {} available", gb(total), gb(avail)))
+                .fix("About 1 GB is enough to start (a small team uses about 300 MB); add swap or memory as the team and the mail grow."),
+        );
+    }
+    for d in health::disks() {
+        let status = if d.avail < 2_000_000_000 {
+            Fail
+        } else if d.avail < 10_000_000_000 {
+            Warn
+        } else {
+            Good
+        };
+        items.push(
+            item("system", format!("disk:{}", d.path), status, format!("Disk space ({})", d.path), format!("{} free of {}", gb(d.avail), gb(d.total())))
+                .fix("Mail, attachments and backups need room to grow: at least 10 GB free is a good start."),
+        );
+    }
+
+    // Ports
+    for (port, need, what) in [(25u16, Fail, "receiving mail"), (443, Fail, "the web app and its certificate"), (80, Note, "redirecting http:// to https:// (optional)")] {
+        items.push(port_check(port, need, what));
+    }
+    items.push(outbound_25().await);
+
+    // Addresses
+    let v4 = local_addr(false);
+    let v6 = local_addr(true).filter(|ip| is_public(*ip));
+    match v4 {
+        Some(ip) if is_public(ip) => items.push(item("network", "ipv4", Good, "IPv4 address", ip.to_string())),
+        Some(ip) => items.push(
+            item("network", "ipv4", Note, "IPv4 address", format!("{ip} is a private address: this machine is behind NAT or a firewall"))
+                .fix("Forward TCP ports 25 and 443 from the public address to this machine, and point DNS at the public address."),
+        ),
+        None => items.push(item("network", "ipv4", Warn, "IPv4 address", "no IPv4 route to the internet").fix("Mail servers need IPv4: most of the internet's mail still uses it.")),
+    }
+    items.push(match v6 {
+        Some(ip) => item("network", "ipv6", Good, "IPv6 address", ip.to_string()),
+        None => item("network", "ipv6", Note, "IPv6 address", "none (fine: IPv4 is enough)"),
+    });
+
+    // DNS for the hostname
+    if let Some(h) = &hostname {
+        let a = lookup(h, false).await;
+        let aaaa = lookup(h, true).await;
+        let here4 = v4.filter(|ip| is_public(*ip));
+        items.push(match (a.is_empty(), here4) {
+            (true, Some(ip)) => item("dns", "a", Warn, format!("A record of {h}"), "missing").fix(format!("Create an A record: {h} → {ip}")),
+            (true, None) => item("dns", "a", Warn, format!("A record of {h}"), "missing").fix(format!("Create an A record for {h} pointing at this server's public IPv4 address")),
+            (false, Some(ip)) if a.contains(&ip) => item("dns", "a", Good, format!("A record of {h}"), format!("{ip}, this server")),
+            (false, Some(ip)) => item("dns", "a", Fail, format!("A record of {h}"), format!("{}, but this server is {ip}", join(&a)))
+                .fix(format!("Point {h} at {ip}, unless the address in DNS forwards to this machine")),
+            (false, None) => item("dns", "a", Note, format!("A record of {h}"), format!("{} (can't compare from behind NAT)", join(&a)))
+                .fix("Make sure that address forwards ports 25 and 443 to this machine."),
+        });
+        if !aaaa.is_empty() {
+            items.push(match v6 {
+                Some(ip) if aaaa.contains(&ip) => item("dns", "aaaa", Good, format!("AAAA record of {h}"), format!("{ip}, this server")),
+                Some(ip) => item("dns", "aaaa", Warn, format!("AAAA record of {h}"), format!("{}, but this server's IPv6 address is {ip}", join(&aaaa)))
+                    .fix(format!("Fix or remove the AAAA record of {h}: visitors and mail servers that try IPv6 first would miss this server")),
+                None => item("dns", "aaaa", Warn, format!("AAAA record of {h}"), format!("{}, but this server has no IPv6 address", join(&aaaa)))
+                    .fix(format!("Remove the AAAA record of {h}: visitors and mail servers that try IPv6 first would miss this server")),
+            });
+        }
+        if let Some(ip) = here4 {
+            let names = reverse(ip).await;
+            items.push(if names.iter().any(|n| n == h) {
+                item("dns", "ptr", Good, format!("Reverse DNS (PTR) of {ip}"), h.clone())
+            } else {
+                item("dns", "ptr", Warn, format!("Reverse DNS (PTR) of {ip}"), if names.is_empty() { "none".to_string() } else { names.join(", ") })
+                    .fix(format!("Ask your hosting provider (usually a field in its control panel) to set the reverse DNS of {ip} to {h}: many mail servers reject mail without it"))
+            });
+        }
+    }
+
+    // Existing mail for the domain
+    if let Some(d) = &domain {
+        items.push(match mx(d).await {
+            Ok(list) if list.is_empty() => item("dns", "mx", Good, format!("Mail for {d}"), "no MX record yet: nothing receives mail for this domain today"),
+            Ok(list) if hostname.as_ref().is_some_and(|h| list.contains(h)) => item("dns", "mx", Good, format!("Mail for {d}"), format!("already pointed at {}", list.join(", "))),
+            Ok(list) => item("dns", "mx", Warn, format!("Mail for {d}"), format!("received today by {}", list.join(", ")))
+                .fix(format!("Changing the MX record moves all mail for {d} to PoPosta and the current mailboxes stop receiving: plan the move (or use another domain or a subdomain to try PoPosta first)")),
+            Err(e) => item("dns", "mx", Note, format!("Mail for {d}"), format!("could not look up the MX record: {e}")),
+        });
+    }
+
+    finish("preflight", items, flag(args, "--json"))
+}
+
+fn join(ips: &[IpAddr]) -> String {
+    ips.iter().map(IpAddr::to_string).collect::<Vec<_>>().join(", ")
+}
+
+/// (total, available) bytes from /proc/meminfo.
+fn meminfo() -> Option<(i64, i64)> {
+    let t = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let kb = |key: &str| t.lines().find_map(|l| l.strip_prefix(key)).and_then(|v| v.split_whitespace().next()).and_then(|v| v.parse::<i64>().ok()).map(|v| v * 1024);
+    Some((kb("MemTotal:")?, kb("MemAvailable:").unwrap_or(0)))
+}
+
+fn port_check(port: u16, need: HealthStatus, what: &str) -> Item {
+    let title = format!("Port {port}");
+    match std::net::TcpListener::bind(("0.0.0.0", port)) {
+        Ok(_) => item("network", format!("port-{port}"), Good, title, format!("free, for {what}")),
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            let hint = match port {
+                25 => "Another mail server (Postfix, Exim, Sendmail…) is probably running: PoPosta needs port 25 for itself. Find it with `ss -ltnp 'sport = :25'`.",
+                443 => "A web server or reverse proxy is using it. Either stop it, or keep it in front of PoPosta (see https://poposta.com/configure.md, \"Behind a reverse proxy\").",
+                _ => "Something else serves plain HTTP here; PoPosta works without port 80.",
+            };
+            item("network", format!("port-{port}"), need, title, format!("in use, needed for {what}"))
+                .fix(format!("{hint} (If PoPosta already runs here, it is PoPosta itself: preflight is meant for before the installation.)"))
+        }
+        Err(e) => item("network", format!("port-{port}"), Note, title, format!("could not test ({e})")).fix("Run preflight as root, or in the PoPosta image with --network host."),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// doctor
+// ---------------------------------------------------------------------------
+
+const DOCTOR_USAGE: &str = "usage: poposta-server doctor [--no-dns] [--json]";
+
+/// `poposta-server doctor`: the health of this installation, checked now.
+pub async fn doctor(db: &PgPool, cfg: &crate::config::Config, args: &[String]) -> anyhow::Result<()> {
+    check_args(args, &["--json", "--no-dns"], &[], DOCTOR_USAGE)?;
+    let mut items = Vec::new();
+
+    // Database and migrations (read only: the server applies them when it starts).
+    let migrator = sqlx::migrate!("./migrations");
+    let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success").fetch_all(db).await.unwrap_or_default();
+    let known: Vec<i64> = migrator.iter().map(|m| m.version).collect();
+    let pending = known.iter().filter(|v| !applied.contains(v)).count();
+    let newer: Vec<&i64> = applied.iter().filter(|v| !known.contains(v)).collect();
+    items.push(if !newer.is_empty() {
+        item("database", "migrations", Fail, "Database", format!("changed by a newer PoPosta (migration {}): this version can't run on it", newer.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ")))
+            .fix("Run the newer PoPosta version again, or restore the backup taken before the upgrade (see https://poposta.com/upgrade.md)")
+    } else if pending > 0 {
+        item("database", "migrations", Note, "Database", format!("connected; {pending} update(s) will be applied when the server starts"))
+    } else {
+        item("database", "migrations", Good, "Database", format!("connected, up to date ({} migrations)", applied.len()))
+    });
+
+    // Server, DNS and blocklists: the same checks as Admin → Server health.
+    let st = Stalwart::new(cfg.stalwart.clone());
+    for f in health::fresh(db, &st, &cfg.stalwart.base_url, !flag(args, "--no-dns")).await {
+        let fix = fix_for(f.section, &f.id, f.status);
+        items.push(Item { section: f.section.into(), id: f.id, status: f.status, title: f.title, detail: f.detail, domain: f.domain, fix });
+    }
+
+    // Mail ports
+    let smtp_host = url::Url::parse(&cfg.stalwart.base_url).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_else(|| "127.0.0.1".into());
+    items.push(match smtp_greeting(&format!("{smtp_host}:25")).await {
+        Ok(g) => item("mail", "smtp-in", Good, "Incoming mail (port 25)", g.chars().take(80).collect::<String>()),
+        Err(e) => item("mail", "smtp-in", Fail, "Incoming mail (port 25)", format!("the mail server does not answer on {smtp_host}:25: {e}"))
+            .fix("Check that the mail engine runs (`docker logs` of the PoPosta container) and that nothing else holds port 25."),
+    });
+    let mut out25 = outbound_25().await;
+    out25.section = "mail".into();
+    items.push(out25);
+
+    // Sign-in
+    match crate::auth::startup_settings(cfg, db).await {
+        Ok((Some(set), source)) => items.push(match crate::auth::Oidc::discover(set.clone(), &cfg.public_url, 1).await {
+            Ok(_) => item("access", "sign-in", Good, "Sign-in provider", format!("{} answers (settings from the {source})", set.issuer)),
+            Err(e) => item("access", "sign-in", Fail, "Sign-in provider", format!("{} does not answer: {e}", set.issuer))
+                .fix("Nobody can sign in. Check the provider, or get in with `poposta-server sign-in-link` and fix it in Admin → System settings."),
+        }),
+        Ok((None, _)) => items.push(
+            item("access", "sign-in", Warn, "Sign-in provider", "not set up yet: the server is in setup mode")
+                .fix(format!("Open the setup link ({}) and set up the sign-in provider in Admin → System settings.", where_is(SETUP_LINK_FILE, "the server log"))),
+        ),
+        Err(e) => items.push(item("access", "sign-in", Fail, "Sign-in provider", e.to_string())),
+    }
+    items.push(match crate::firstadmin::any_admin(db).await {
+        Ok(true) => item("access", "admin", Good, "Admin", "at least one person is an admin"),
+        Ok(false) => item("access", "admin", Note, "Admin", "nobody has signed in yet: the first person who signs in with the sign-in provider becomes the admin"),
+        Err(e) => item("access", "admin", Warn, "Admin", format!("could not check: {e}")),
+    });
+
+    // Web access
+    match crate::webaccess::WebAccess::from_env() {
+        Ok(wa) => {
+            items.push(item("access", "web-access", if wa.is_private() { Good } else { Note }, "Web app", wa.describe()));
+            if let Some((gw, net)) = wa.risky_gateway() {
+                items.push(
+                    item("access", "web-access-gateway", Fail, "Private web mode", format!("{net} contains the container's gateway {gw}: connections through Docker's port proxy come from there, so the internet may get in"))
+                        .fix("Give POPOSTA_WEB_ALLOW your LAN's exact range instead (for example 192.168.1.0/24), one that doesn't contain the gateway"),
+                );
+            }
+        }
+        Err(e) => items.push(item("access", "web-access", Fail, "Web app", e.to_string())),
+    }
+
+    // HTTPS, as seen from this server.
+    if cfg.public_url.starts_with("https://") {
+        let url = format!("{}/healthz", cfg.public_url.trim_end_matches('/'));
+        let client = reqwest::Client::builder().timeout(Duration::from_secs(10)).build()?;
+        items.push(match client.get(&url).send().await {
+            Ok(r) if r.status().is_success() => item("access", "https", Good, "HTTPS", format!("{} answers with a valid certificate (checked from this server)", cfg.public_url)),
+            Ok(r) => item("access", "https", Warn, "HTTPS", format!("{url} answered {}", r.status())),
+            Err(e) => item("access", "https", Fail, "HTTPS", format!("{}: {}", cfg.public_url, error_chain(&e)))
+                .fix("Let's Encrypt needs the DNS name to point here and port 443 to be reachable from the internet; see the certificate lines in the server log."),
+        });
+    } else {
+        items.push(
+            item("access", "https", Note, "HTTPS", format!("the public URL is {}", cfg.public_url))
+                .fix("Fine for a test. For real use set POPOSTA_PUBLIC_URL to https://<mail hostname>: browsers need HTTPS for notifications and the installable app."),
+        );
+    }
+
+    finish("doctor", items, flag(args, "--json"))
+}
+
+/// Advice for the stored health checks, by id.
+fn fix_for(section: &str, id: &str, status: HealthStatus) -> Option<String> {
+    if status == Good {
+        return None;
+    }
+    if section == "blocklists" {
+        return Some("The server's address or the domain is on a blocklist: the list's website explains why and how to get removed.".into());
+    }
+    let base = id.split(':').next().unwrap_or(id);
+    let f = match base {
+        "stalwart" => "The mail engine does not answer: check the PoPosta container's log.",
+        "disk" => "Free up space or grow the disk; old backups and Docker images are common culprits.",
+        "queue" => "Outgoing mail is stuck: check outgoing port 25, and the reverse DNS and SPF of the mail hostname.",
+        "backup" => "Set up automatic backups in Admin → Backup (see https://poposta.com/backup.md).",
+        "ptr" => "Ask your hosting provider to set the reverse DNS of the server's address to the mail hostname.",
+        _ if section == "dns" => "Publish the records from `poposta-server dns-records` at your DNS provider (changes can take up to an hour to show).",
+        _ => return None,
+    };
+    Some(f.to_string())
+}
+
+fn error_chain(e: &dyn std::error::Error) -> String {
+    let mut s = e.to_string();
+    let mut cur = e.source();
+    while let Some(c) = cur {
+        s.push_str(": ");
+        s.push_str(&c.to_string());
+        cur = c.source();
+    }
+    s
+}
+
+// ---------------------------------------------------------------------------
+// dns-records
+// ---------------------------------------------------------------------------
+
+const DNS_USAGE: &str = "usage: poposta-server dns-records [--domain <example.com>] [--json]";
+
+/// `poposta-server dns-records`: the records each mail domain needs, from the
+/// mail engine (it holds the DKIM keys).
+pub async fn dns_records(cfg: &crate::config::Config, args: &[String]) -> anyhow::Result<()> {
+    check_args(args, &["--json"], &["--domain"], DNS_USAGE)?;
+    let only = value(args, "--domain");
+    let st = Stalwart::new(cfg.stalwart.clone());
+    let domains = st.domain_details().await.map_err(|e| anyhow::anyhow!("could not read the domains from the mail server: {e}"))?;
+    let domains: Vec<_> = domains.into_iter().filter(|d| only.as_ref().is_none_or(|o| d.name.eq_ignore_ascii_case(o))).collect();
+    if domains.is_empty() {
+        anyhow::bail!("no such domain{}", only.map(|o| format!(": {o}")).unwrap_or_default());
+    }
+    let host = url::Url::parse(&cfg.public_url).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+    let ip4 = local_addr(false).filter(|ip| is_public(*ip)).map(|ip| ip.to_string());
+
+    let mut out = Vec::new();
+    for d in &domains {
+        let dom = d.name.to_lowercase();
+        let mut records: Vec<serde_json::Value> = Vec::new();
+        for (name, rtype, value) in health::parse_zone(&d.dns_zone) {
+            let required = match rtype.as_str() {
+                "MX" => name == dom,
+                "TXT" => (name == dom && value.starts_with("v=spf1")) || name.contains("._domainkey.") || name == format!("_dmarc.{dom}"),
+                _ => false,
+            };
+            records.push(json!({"name": name, "type": rtype, "value": value, "required": required}));
+        }
+        out.push(json!({"domain": dom, "enabled": d.enabled, "records": records}));
+    }
+    let host_record = json!({
+        "name": host,
+        "type": "A",
+        "value": ip4.clone().unwrap_or_else(|| "<this server's public IPv4 address>".into()),
+        "required": true,
+        "note": "the mail and web hostname; also set the reverse DNS (PTR) of that address to this name at the hosting provider",
+    });
+
+    if flag(args, "--json") {
+        println!("{}", serde_json::to_string_pretty(&json!({"hostname": host_record, "domains": out}))?);
+        return Ok(());
+    }
+    println!("; DNS records for PoPosta. Required first; the optional ones add MTA-STS,");
+    println!("; TLS reports and mail client auto-configuration. Don't remove unrelated records.\n");
+    println!("; The server's name (and, at the hosting provider, its reverse DNS / PTR):");
+    println!("{host}. IN A {}\n", host_record["value"].as_str().unwrap_or_default());
+    for d in &out {
+        let recs = d["records"].as_array().cloned().unwrap_or_default();
+        for (label, req) in [("required", true), ("optional", false)] {
+            let list: Vec<_> = recs.iter().filter(|r| r["required"] == req).collect();
+            if list.is_empty() {
+                continue;
+            }
+            println!("; {} ({label})", d["domain"].as_str().unwrap_or_default());
+            for r in list {
+                let (n, t, v) = (r["name"].as_str().unwrap_or_default(), r["type"].as_str().unwrap_or_default(), r["value"].as_str().unwrap_or_default());
+                let v = if t == "TXT" { format!("\"{}\"", v.replace('"', "\\\"")) } else { v.to_string() };
+                println!("{n}. IN {t} {v}");
+            }
+            println!();
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// State directory: files for the admin, instead of the log
+// ---------------------------------------------------------------------------
+
+pub const FIRST_KEY_FILE: &str = "first-admin-key.txt";
+pub const SETUP_LINK_FILE: &str = "setup-link.txt";
+
+/// POPOSTA_STATE_DIR (the Docker image sets /data/poposta), if set.
+pub fn state_dir() -> Option<PathBuf> {
+    std::env::var("POPOSTA_STATE_DIR").ok().filter(|d| !d.trim().is_empty()).map(PathBuf::from)
+}
+
+/// Writes a secret file readable only by its owner. None when there is no
+/// state directory or it can't be written (the caller then logs the secret,
+/// as before).
+pub fn write_secret(name: &str, content: &str) -> Option<PathBuf> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = state_dir()?;
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        tracing::warn!(dir = %dir.display(), error = %e, "state directory");
+        return None;
+    }
+    let path = dir.join(name);
+    let r = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&path).and_then(|mut f| f.write_all(content.as_bytes()));
+    match r {
+        Ok(()) => Some(path),
+        Err(e) => {
+            tracing::warn!(file = %path.display(), error = %e, "could not write");
+            None
+        }
+    }
+}
+
+pub fn remove_state_file(name: &str) {
+    if let Some(dir) = state_dir() {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+}
+
+/// How to read a state file: "docker exec poposta cat /data/poposta/…" in the
+/// image, the path elsewhere. `otherwise` when there is no state directory.
+pub fn where_is(name: &str, otherwise: &str) -> String {
+    match state_dir() {
+        Some(dir) if std::path::Path::new("/.dockerenv").exists() => format!("docker exec poposta cat {}", dir.join(name).display()),
+        Some(dir) => format!("cat {}", dir.join(name).display()),
+        None => otherwise.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_addresses() {
+        assert!(is_public("87.229.101.103".parse().unwrap()));
+        assert!(!is_public("192.168.1.10".parse().unwrap()));
+        assert!(!is_public("100.111.2.3".parse().unwrap()));
+        assert!(is_public("2a01:4f8::1".parse().unwrap()));
+        assert!(!is_public("fd7a:115c:a1e0::1".parse().unwrap()));
+        assert!(!is_public("fe80::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn exit_codes() {
+        let i = |s| item("x", "y", s, "t", "d");
+        assert_eq!(exit_code(&[i(Good), i(Note)]), 0);
+        assert_eq!(exit_code(&[i(Good), i(Warn)]), 1);
+        assert_eq!(exit_code(&[i(Warn), i(Fail)]), 2);
+    }
+
+    #[test]
+    fn args() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(check_args(&a(&["--json", "--domain", "x.com"]), &["--json"], &["--domain"], "u").is_ok());
+        assert_eq!(value(&a(&["--domain", "Example.COM."]), "--domain").as_deref(), Some("example.com"));
+    }
+}

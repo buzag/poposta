@@ -5,6 +5,13 @@ PoPosta runs as **one Docker container**: the web app, its own mail server
 from Let's Encrypt. This guide takes you from an empty server to a team
 reading mail, in about half an hour. Most of that is waiting for DNS.
 
+> **With an AI agent:** give Claude Code, Codex or another agent with
+> access to your server this prompt: *"Install and securely configure
+> PoPosta on my server by following https://poposta.com/install.md. Ask me
+> only for information you cannot determine automatically, and verify that
+> everything works before finishing."* It follows the same steps as this
+> guide.
+
 - [What you need](#what-you-need)
 - [1. Point a name at your server](#1-point-a-name-at-your-server)
 - [2. Start PoPosta](#2-start-poposta)
@@ -41,6 +48,13 @@ Check it from your laptop (it can take a few minutes to show up):
 dig +short mail.example.com
 ```
 
+Optionally let PoPosta check the server first (free ports, outgoing port 25,
+memory, disk, DNS). It changes nothing:
+
+```bash
+docker run --rm --network host ghcr.io/buzag/poposta:0.4 preflight --hostname mail.example.com
+```
+
 ## 2. Start PoPosta
 
 On the server:
@@ -49,12 +63,14 @@ On the server:
 docker run -d --name poposta --restart unless-stopped \
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
-  ghcr.io/buzag/poposta:0.3
+  ghcr.io/buzag/poposta:0.4
 ```
 
 - `POPOSTA_PUBLIC_URL` is the address your team opens. PoPosta gets its
   HTTPS certificate for it on its own.
-- `:0.3` follows the 0.3 releases. Use `:latest` for the newest release.
+- `:0.4` follows the 0.4 releases. Use `:latest` for the newest release.
+- To keep the web app off the internet (only your LAN or VPN), add
+  `-e POPOSTA_WEB_ALLOW=…`: see [Private web app](#private-web-app).
 - Everything PoPosta stores lives in the `poposta` volume.
 
 The first start takes about a minute: it sets up the database and the mail
@@ -62,17 +78,24 @@ server.
 
 ## 3. Sign in for the first time
 
-```bash
-docker logs poposta
-```
-
-The log shows two things:
+PoPosta leaves two secrets for you in its volume, readable only by root.
+They are not in the log, which often ends up in other places.
 
 - **A setup link** (`https://mail.example.com/setup/…`) that signs you in to
   the web app as the *setup admin*: a temporary admin, for while there is no
   sign-in provider yet.
-- **An admin key** (`ppb_…`) with a ready-made command for your AI
-  assistant. Copy it now: it is shown only once.
+
+  ```bash
+  docker exec poposta cat /data/poposta/setup-link.txt
+  ```
+
+- **An admin key** (`ppb_…`) for your AI assistant: a bot with full admin
+  rights. Store it in your password manager, then delete the file
+  (`docker exec poposta rm /data/poposta/first-admin-key.txt`).
+
+  ```bash
+  docker exec poposta cat /data/poposta/first-admin-key.txt
+  ```
 
 In short: **open the setup link, set everything up, then sign in with your
 sign-in provider. The first person who signs in becomes the PoPosta admin.**
@@ -91,7 +114,7 @@ sign-in provider. The first person who signs in becomes the PoPosta admin.**
    yours, and the setup link stops working.
 
 Keep the setup link private until step 4: anyone who has it can sign in.
-Restarting the container before then prints a new one.
+Restarting the container before then writes a new one.
 
 Started with `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`? Then
 there is no setup link and the first person who signs in becomes the admin,
@@ -99,8 +122,9 @@ so sign in yourself right after the first start.
 
 You can also do the setting up with your AI assistant, before or after step 4:
 
-**With an AI assistant (Claude Code, Codex, Hermes…).** Run the command from
-the log, for example:
+**With an AI assistant (Claude Code, Codex, Hermes…).** Add PoPosta's MCP
+server with the admin key. `docker logs poposta` shows the commands for
+each assistant; for Claude Code, on your laptop:
 
 ```bash
 claude mcp add --transport http poposta-admin https://mail.example.com/mcp --header "Authorization: Bearer ppb_…"
@@ -155,8 +179,13 @@ For MTA-STS also add a CNAME `mta-sts.example.com` → `mail.example.com`, run
 `docker restart poposta` (PoPosta adds that name to its certificate), then
 publish the `_mta-sts` record from the list.
 
+The same list on the server: `docker exec poposta poposta-server
+dns-records`.
+
 Every mailbox has a **Server health** page that checks these records in
-plain words. When everything is green, send a test mail to Gmail and back.
+plain words, and `docker exec poposta poposta-server doctor` checks them
+together with the rest of the server. When everything is green, send a test
+mail to Gmail and back.
 
 ## 5. Create mailboxes and invite your team
 
@@ -201,7 +230,7 @@ Back up first (**Admin → Backup → Back up now**): database changes only go
 forward. Then pull the new image and start it with the same command:
 
 ```bash
-docker pull ghcr.io/buzag/poposta:0.3
+docker pull ghcr.io/buzag/poposta:0.4
 ```
 
 ```bash
@@ -213,6 +242,11 @@ volume. `docker exec poposta poposta-server --version` shows the running
 version.
 
 ## Troubleshooting
+
+Start with `docker exec poposta poposta-server doctor`: it checks the
+database, mail server, ports, sign-in, HTTPS, DNS and blocklists, and says
+what to do about each problem. More in
+[troubleshoot.md](https://poposta.com/troubleshoot.md).
 
 | Problem | Check |
 | --- | --- |
@@ -230,6 +264,9 @@ version.
 | Variable | Default | |
 | --- | --- | --- |
 | `POPOSTA_PUBLIC_URL` | `http://localhost:3000` | The address people open. With `https://`, PoPosta serves HTTPS on 443 with a Let's Encrypt certificate and cookies are secure-only. |
+| `POPOSTA_WEB_ALLOW` | empty: public | Private web app: only these networks may use the web app, API and MCP, e.g. `vpn,192.168.1.0/24`. See [Private web app](#private-web-app). |
+| `POPOSTA_TRUSTED_PROXIES` | | Reverse proxies whose `X-Forwarded-For` PoPosta believes (for private mode behind a proxy). |
+| `POPOSTA_STATE_DIR` | `/data/poposta` | Where the setup link and the first admin key are written. |
 | `POPOSTA_TLS` | `auto` | `off` when a reverse proxy handles HTTPS in front of port 3000. |
 | `POPOSTA_ACME_EMAIL` | | Contact address for Let's Encrypt (certificate expiry warnings). |
 | `POPOSTA_ACME_STAGING` | `false` | `true` for Let's Encrypt test certificates. |
@@ -258,7 +295,8 @@ Stalwart's 8080: it is the internal management API.
 
 Everything lives in the `/data` volume: `secrets.env` (generated internal
 passwords), `postgres/` with the databases `poposta` and `stalwart` (the
-mail), and `stalwart/config.json`. Admin → Backup therefore holds everything,
+mail), `stalwart/config.json`, `acme/` (the HTTPS certificate) and
+`poposta/` (the setup link and first admin key). Admin → Backup therefore holds everything,
 mail included. Images set up before 0.1.0 keep the mail in RocksDB
 (`/data/stalwart/db`) instead: back up their whole volume.
 
@@ -270,11 +308,36 @@ Caddy, Traefik or nginx handle HTTPS. The proxy must pass WebSockets
 then needs a certificate of its own for STARTTLS (`STALWART_ACME`, or one you
 add); a self-signed one works between mail servers, but not with MTA-STS.
 
+### Private web app
+
+To let only your LAN or VPN (NetBird, Tailscale…) use the web app, API and
+MCP, add `-e POPOSTA_WEB_ALLOW=` with the allowed networks: IP addresses,
+ranges, and the shortcuts `vpn` (100.64.0.0/10, NetBird and Tailscale),
+`lan` and `localhost`, separated by commas.
+
+```bash
+-e POPOSTA_WEB_ALLOW=vpn,192.168.1.0/24
+```
+
+Everyone else gets *Not available from this network*. Port 443 still has to
+be open to the internet: Let's Encrypt checks it for the certificate, and
+other mail servers read the MTA-STS policy there; those keep working, and
+so does mail on port 25.
+
+- Your users' devices must resolve `mail.example.com` to the server's VPN or
+  LAN address (split DNS in the VPN, your LAN's DNS server, or a hosts
+  entry), so that they arrive from an allowed network.
+- Give exact ranges rather than `lan`: Docker passes IPv6 connections on
+  from its own gateway address (often 172.17.0.1), and allowing that would
+  let everyone in. PoPosta warns about it in the log and in `doctor`.
+- Behind a reverse proxy, also list the proxy in `POPOSTA_TRUSTED_PROXIES`.
+
+Details: [configure.md](https://poposta.com/configure.md#private-web-mode).
+
 ### Firewall
 
-Only 25 and 443 need to be public. To keep the web app private, leave 443
-closed, reach it over a VPN and set `POPOSTA_TLS=off`. Keep SSH and port
-8080 private. [deploy/firewall/](deploy/firewall/) has an nftables example
+Only 25 and 443 need to be public, also with a private web app. Keep SSH and
+port 8080 private. [deploy/firewall/](deploy/firewall/) has an nftables example
 that opens only SMTP, HTTPS and WireGuard.
 
 ### Mail server details
@@ -287,6 +350,24 @@ that opens only SMTP, HTTPS and WireGuard.
   with DNS edited by hand they stay as they are.
 
 ### Command-line helpers
+
+Health check, DNS records, and a check before installing (all read only;
+`--json` for scripts and AI agents):
+
+```bash
+docker exec poposta poposta-server doctor
+```
+
+```bash
+docker exec poposta poposta-server dns-records
+```
+
+```bash
+docker run --rm --network host ghcr.io/buzag/poposta:0.4 preflight --hostname mail.example.com --domain example.com
+```
+
+Admin keys, sign-in links and mailboxes (`create-mailbox` leaves an
+existing mailbox as it is, so it is safe to repeat):
 
 ```bash
 docker exec poposta poposta-server admin-key --email you@example.com --name "My laptop" --expires-days 90
