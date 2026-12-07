@@ -83,7 +83,8 @@ image to `docker.io/poposta/poposta` with the same tags. Without the secret
 that step is skipped.
 
 The `release` job also replaces the repository's overview on Docker Hub
-with `deploy/docker/DOCKERHUB.md`. Docker Hub allows that only to a token
+with `deploy/docker/DOCKERHUB.md`, and the one-line description with
+`SHORT` in the step. Categories are set by hand on Docker Hub, once. Docker Hub allows that only to a token
 with the **Read, Write, Delete** scope; with a Read & Write token the step
 fails (without failing the release) and the file has to be pasted into the
 overview by hand.

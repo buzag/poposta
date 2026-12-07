@@ -159,7 +159,10 @@ struct S3 {
 
 impl S3 {
     fn new(set: Settings) -> Self {
-        S3 { set, http: reqwest::Client::new() }
+        // An unreachable server (wrong address, firewall, VPN-only host)
+        // should fail in seconds, not after the long upload timeouts.
+        let http = reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10)).build().unwrap_or_default();
+        S3 { set, http }
     }
 
     /// URL for an object key ("" for the bucket itself).
@@ -237,7 +240,7 @@ impl S3 {
             .body(reqwest::Body::from(file))
             .send()
             .await
-            .map_err(|e| format!("upload: {e}"))?;
+            .map_err(|e| net("upload", &e))?;
         Self::check(resp, "upload").await.map(|_| ())
     }
 
@@ -250,7 +253,7 @@ impl S3 {
             .body(body)
             .send()
             .await
-            .map_err(|e| format!("write: {e}"))?;
+            .map_err(|e| net("write", &e))?;
         Self::check(resp, "write").await.map(|_| ())
     }
 
@@ -271,7 +274,7 @@ impl S3 {
             .timeout(std::time::Duration::from_secs(30))
             .send()
             .await
-            .map_err(|e| format!("delete: {e}"))?;
+            .map_err(|e| net("delete", &e))?;
         Self::check(resp, "delete").await.map(|_| ())
     }
 
@@ -290,7 +293,7 @@ impl S3 {
                 .timeout(std::time::Duration::from_secs(60))
                 .send()
                 .await
-                .map_err(|e| format!("list: {e}"))?;
+                .map_err(|e| net("list", &e))?;
             let body = Self::check(resp, "list").await?.text().await.map_err(|e| e.to_string())?;
             keys.extend(xml_values(&body, "Key"));
             let truncated = xml_values(&body, "IsTruncated").first().is_some_and(|t| t == "true");
@@ -303,6 +306,21 @@ impl S3 {
 }
 
 /// The text of every `<tag>…</tag>` (S3 answers are simple XML).
+/// A network error with its cause ("connection refused", "dns error…"):
+/// reqwest's own text only says that sending failed.
+fn net(what: &str, e: &reqwest::Error) -> String {
+    let mut msg = format!("{what}: could not reach the S3 server");
+    let mut src = std::error::Error::source(e);
+    while let Some(s) = src {
+        msg = format!("{msg}: {s}");
+        src = s.source();
+    }
+    if e.is_timeout() {
+        msg.push_str(" (timed out)");
+    }
+    msg
+}
+
 fn xml_values(xml: &str, tag: &str) -> Vec<String> {
     let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
     let mut out = Vec::new();
@@ -962,11 +980,11 @@ pub async fn test(State(s): State<AppState>, user: CurrentUser, Json(req): Json<
         s3.put_bytes(&key, b"PoPosta backup test\n".to_vec(), "text/plain").await?;
         s3.list(&folder(&x)).await?;
         s3.delete(&key).await
-    }
-    .await;
-    match r {
-        Ok(()) => Ok(Json(ActionResult { undo_token: None, message: format!("Connected: PoPosta can write to {}/{}", x.bucket, folder(&x)) })),
-        Err(e) => Err(AppError::BadRequest(format!("The S3 server said no. {e}"))),
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(30), r).await {
+        Ok(Ok(())) => Ok(Json(ActionResult { undo_token: None, message: format!("Connected: PoPosta can write to {}/{}", x.bucket, folder(&x)) })),
+        Ok(Err(e)) => Err(AppError::BadRequest(format!("The test failed. {e}"))),
+        Err(_) => Err(AppError::BadRequest("The test failed: the S3 server didn't answer within 30 seconds. Check the address, and that this server can reach it (firewall, VPN).".into())),
     }
 }
 

@@ -231,12 +231,14 @@ jobs:
         continue-on-error: true
         env:
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          # The one-line description under the name (at most 100 characters).
+          SHORT: "Self-hosted shared mailbox server for teams: group email, web app, API and MCP for AI agents."
         run: |
           if [ -z "$DOCKERHUB_TOKEN" ]; then echo "no DOCKERHUB_TOKEN: skipped"; exit 0; fi
           repo="${DOCKERHUB_IMAGE#docker.io/}"
           jwt=$(jq -n --arg u "$DOCKERHUB_USERNAME" --arg p "$DOCKERHUB_TOKEN" '{username: $u, password: $p}' \
             | curl -fsS -H 'Content-Type: application/json' --data @- https://hub.docker.com/v2/users/login | jq -r .token)
-          jq -n --rawfile d deploy/docker/DOCKERHUB.md '{full_description: $d}' \
+          jq -n --rawfile d deploy/docker/DOCKERHUB.md --arg s "$SHORT" '{full_description: $d, description: $s}' \
             | curl -fsS -o /dev/null -X PATCH -H "Authorization: JWT $jwt" -H 'Content-Type: application/json' \
                 --data @- "https://hub.docker.com/v2/repositories/$repo/"
           echo "Docker Hub description updated"
