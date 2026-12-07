@@ -246,7 +246,6 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
             }),
             ..Default::default()
         }));
-        util::after(80, || util::focus("compose-body"));
     };
     let reply = move |all: bool| reply_to(None, all);
     // Forward message `idx` (None = the latest): its formatted body, inline
@@ -283,7 +282,6 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
                 seen_latest: d.messages.last().map(|l| l.id.clone()),
                 ..Default::default()
             }));
-            util::after(50, || util::focus("compose-to"));
         };
         // Pictures from the web are hidden on screen until asked for; the
         // forward should carry them anyway, so fetch the message with them.

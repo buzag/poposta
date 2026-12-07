@@ -87,6 +87,15 @@ pub fn Composer(
             el.set_inner_html(&html);
             body.set(html);
             filled.set_value(true);
+            // A new message starts where you type next: the recipient if there
+            // is none yet (new message, forward), otherwise the text (reply).
+            if is_new_draft {
+                if to.get_untracked().trim().is_empty() {
+                    util::focus("compose-to");
+                } else {
+                    focus_start(&el);
+                }
+            }
         }
     };
     {
@@ -444,7 +453,7 @@ pub fn Composer(
         move |cmd: &'static str, glyph: &'static str, label: &'static str| {
             let sync_editor = sync_editor.clone();
             view! {
-                <button type="button" class="tool" data-tip=label aria-label=label
+                <button type="button" class="tool" tabindex="-1" data-tip=label aria-label=label
                     on:mousedown=|ev| ev.prevent_default()
                     on:click=move |_| {
                         if cmd == "createLink" {
@@ -560,7 +569,7 @@ pub fn Composer(
             <label>"To"
                 <RecipientInput value=to inbox_id=inbox_id.clone() read_only input_id="compose-to" on_change=Callback::new(move |_| c_to())/>
                 <Show when=move || !show_cc.get()>
-                    <button type="button" class="link" on:click=move |_| show_cc.set(true)>"Cc/Bcc"</button>
+                    <button type="button" class="link" tabindex="-1" on:click=move |_| show_cc.set(true)>"Cc/Bcc"</button>
                 </Show>
             </label>
             <Show when=move || show_cc.get()>
@@ -572,7 +581,7 @@ pub fn Composer(
             </Show>
             <Show when=move || read_only.get().is_none()>
                 <div class="toolbar-rte" role="toolbar" aria-label="Formatting">
-                    <select class="tool-select" data-tip="Text style" aria-label="Text style"
+                    <select class="tool-select" tabindex="-1" data-tip="Text style" aria-label="Text style"
                         on:mousedown=move |_| save_selection()
                         on:change={ let sync = sync_editor.clone(); move |ev| {
                             let v = event_target_value(&ev);
@@ -588,7 +597,7 @@ pub fn Composer(
                         <option value="h3">"Subheading"</option>
                         <option value="pre">"Code"</option>
                     </select>
-                    <select class="tool-select" data-tip="Text size" aria-label="Text size"
+                    <select class="tool-select" tabindex="-1" data-tip="Text size" aria-label="Text size"
                         on:mousedown=move |_| save_selection()
                         on:change={ let sync = sync_editor.clone(); move |ev| {
                             let v = event_target_value(&ev);
@@ -657,14 +666,14 @@ pub fn Composer(
                     {tool("createLink", "link", "Insert link")}
                     {tool("removeFormat", "clear", "Remove formatting")}
                     <span class="toolbar-separator"></span>
-                    <button type="button" class="tool" data-tip="Insert image" aria-label="Insert image"
+                    <button type="button" class="tool" tabindex="-1" data-tip="Insert image" aria-label="Insert image"
                         on:mousedown=move |ev| { ev.prevent_default(); if let Some(el) = editor.get_untracked() { saved_range.set_value(save_range(&el)); } }
                         on:click=move |_| if let Some(i) = image_input.get_untracked() { i.click(); }>
                         <i inner_html=icon("image")></i>
                     </button>
                     <input type="file" accept="image/*" multiple=true hidden=true node_ref=image_input
                         on:change={ let add = add_images_picker.clone(); move |ev| { add(picked_files(&ev)); clear_input(&ev); } }/>
-                    <button type="button" class="tool" data-tip="Attach files" aria-label="Attach files"
+                    <button type="button" class="tool" tabindex="-1" data-tip="Attach files" aria-label="Attach files"
                         on:click=move |_| if let Some(i) = file_input.get_untracked() { i.click(); }>
                         <i inner_html=icon("clip")></i>
                     </button>
@@ -841,6 +850,32 @@ const BACKGROUNDS: [&str; 16] = [
 #[cfg(feature = "hydrate")]
 thread_local! {
     static SAVED_RANGE: std::cell::RefCell<Option<web_sys::Range>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Focuses the editor with the caret at the very start of the text (before
+/// the signature and any quote), so typing starts the message.
+fn focus_start(editor: &leptos::web_sys::HtmlDivElement) {
+    #[cfg(feature = "hydrate")]
+    {
+        let _ = editor.focus();
+        if let (Some(w), Some(doc)) = (web_sys::window(), web_sys::window().and_then(|w| w.document())) {
+            if let (Ok(Some(sel)), Ok(r)) = (w.get_selection(), doc.create_range()) {
+                let first: web_sys::Node = match editor.first_element_child() {
+                    Some(c) => c.into(),
+                    None => editor.clone().into(),
+                };
+                if r.select_node_contents(&first).is_ok() {
+                    r.collapse_with_to_start(true);
+                    let _ = sel.remove_all_ranges();
+                    let _ = sel.add_range(&r);
+                }
+            }
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = editor;
+    }
 }
 
 /// Selects (dropdowns) take focus from the editor; keep its selection.
