@@ -19,7 +19,7 @@ services:
       retries: 20
 
   stalwart:
-    image: stalwartlabs/stalwart:latest
+    image: stalwartlabs/stalwart:v1.2.4  # same version as STALWART_VERSION in the Dockerfile
     network_mode: host
     restart: unless-stopped
     depends_on:

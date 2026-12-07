@@ -5,7 +5,7 @@
 #   docker run -d --name poposta -p 443:443 -p 25:25 -v poposta:/data \
 #     -e POPOSTA_PUBLIC_URL=https://mail.example.com poposta
 
-ARG STALWART_VERSION=v1.2.2
+ARG STALWART_VERSION=v1.2.4
 
 # --- Build: SSR server + WASM client with cargo-leptos ----------------------
 # Debian 12 (glibc 2.36), so the binary in the release tarballs also runs on
