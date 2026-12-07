@@ -106,7 +106,7 @@ pub fn AdminShell() -> impl IntoView {
         <Title text="Admin — PoPosta"/>
         <div class="shell admin-shell" class:menu-open=move || menu_open.get()>
             <aside class="sidebar" id="admin-nav" aria-label="Admin">
-                <div class="brand"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span><span class="admin-badge">"Admin"</span></div>
+                <a class="brand" href="/"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span><span class="admin-badge">"Admin"</span></a>
                 <a class="nav-button back-link" href="/"><i inner_html=icon("back")></i><span>"Back to mail"</span></a>
                 <nav>
                     {link("/admin/mailboxes", "inbox", "Mailboxes")}

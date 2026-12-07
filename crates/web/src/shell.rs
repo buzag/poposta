@@ -242,7 +242,7 @@ fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoVie
     let ctx = ctx();
     view! {
         <aside class="sidebar" aria-label="Mailboxes">
-            <div class="brand"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span></div>
+            <a class="brand" href="/"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span></a>
             // The mailbox you are in, top left (unmistakable in the All view);
             // click to switch.
             <MailboxSwitcher slug current/>
@@ -425,7 +425,7 @@ fn Topbar(slug: Memo<String>, current: Memo<Option<InboxInfo>>, menu_open: RwSig
                 <i inner_html=icon("menu")></i>
                 <span class="mobile-mailbox">{move || current.get().map(|c| c.display_name).unwrap_or_else(|| "All inboxes".into())}</span>
             </button>
-            <div class="brand top-brand"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span></div>
+            <a class="brand top-brand" href="/"><span class="brand-icon" inner_html=util::LOGO></span><span>"PoPosta"</span></a>
             <div class="top-switch"><MailboxSwitcher slug current compact=true/></div>
             <button class="icon search-toggle" aria-label="Search mail" data-tip="Search"
                 on:click=move |_| { search_open.set(true); util::after(30, || util::focus("search")); }>
