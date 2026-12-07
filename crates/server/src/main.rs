@@ -88,7 +88,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let cmd = args.get(1).map(String::as_str).unwrap_or("");
-    let report = matches!(cmd, "preflight" | "doctor" | "dns-records");
+    let report = matches!(cmd, "preflight" | "doctor" | "dns-records" | "audit" | "upgrade-check");
     if report {
         // Reports print to stdout (maybe JSON): log lines go to stderr, and only problems.
         tracing_subscriber::fmt().with_env_filter(EnvFilter::new("warn,sqlx=error")).with_writer(std::io::stderr).init();
@@ -99,6 +99,9 @@ async fn main() -> anyhow::Result<()> {
     }
     if cmd == "preflight" {
         return ops::preflight(&args[2..]).await;
+    }
+    if cmd == "upgrade-check" {
+        return ops::upgrade_check(&args[2..]).await;
     }
 
     if let Some(cmd) = args.get(1).filter(|c| c.starts_with("stalwart-")) {
@@ -112,6 +115,9 @@ async fn main() -> anyhow::Result<()> {
     let db = PgPoolOptions::new().max_connections(20).connect(&cfg.database_url).await?;
     if cmd == "doctor" {
         return ops::doctor(&db, &cfg, &args[2..]).await;
+    }
+    if cmd == "audit" {
+        return ops::audit(&db, &args[2..]).await;
     }
     sqlx::migrate!("./migrations").run(&db).await?;
 

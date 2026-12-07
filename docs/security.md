@@ -74,24 +74,28 @@ environment variables) and let people read them on the server themselves.
 ## Audit an installation
 
 ```bash
+docker exec poposta poposta-server audit --json
+```
+
+```bash
 docker exec poposta poposta-server doctor --json
 ```
 
-Then check, and report each item:
+`audit` reviews admins (and who hasn't signed in for 90 days), bots and
+their keys (full admin keys without an expiry are a warning), secret files
+left in `/data/poposta`, failed sign-ins, web access, backups and whether a
+newer release is out. It names people and bots, never keys. Exit code 0 ok,
+1 warnings, 2 problems. Then check what only you can, and report each item:
 
-1. `doctor` exit code 0, or every warning explained.
+1. `audit` and `doctor`: exit code 0, or every warning explained.
 2. From outside: only 25 and 443 answer (`nmap -Pn -p- mail.example.com`
    if the user agrees to a scan of their own server). 8080 must not.
 3. Private mode, if used: a request from outside gets `403` on `/` and
-   `/mcp`; `doctor` shows no gateway warning.
-4. Admins: `list_users` (MCP) or **Admin → People**. Remove admin rights
-   nobody needs.
-5. Bots and keys: `list_bots`. Delete unused bots, prefer keys with an expiry
-   and mailbox roles over full admin keys.
-6. `/data/poposta/first-admin-key.txt` deleted after it was stored.
-7. Backups run and a restore was tested ([backup.md](https://poposta.com/backup.md)).
-8. The image is a current release ([upgrade.md](https://poposta.com/upgrade.md)).
-9. The audit log (`audit_log`, or **Admin → Audit log**) shows nothing
+   `/mcp`.
+4. Every admin and bot `audit` lists is still needed (**Admin → Users**,
+   **Admin → Bots and API keys**).
+5. A restore was tested ([backup.md](https://poposta.com/backup.md)).
+6. The audit log (`audit_log`, or **Admin → Audit log**) shows nothing
    unexpected.
 
 ## Reporting a vulnerability

@@ -14,12 +14,15 @@ Rules for agents: never print or ask for secrets (passwords, keys, sign-in links
 - [Upgrade](https://poposta.com/upgrade.md): versions, backup first, forward-only migrations, rollback
 - [Backup and restore](https://poposta.com/backup.md): S3 backups, volume archives, restore overview
 - [Troubleshoot](https://poposta.com/troubleshoot.md): doctor, symptoms and fixes
+- [Manage with AI](https://poposta.com/manage-with-ai.md): prompts people give their AI agent for everyday admin tasks
 
 ## Commands
 
 - `docker run --rm --network host ghcr.io/buzag/poposta:0.4 preflight --hostname mail.example.com --json`: is this machine ready (read only)
 - `docker exec poposta poposta-server doctor --json`: health of an installation (read only; exit 0 ok, 1 warnings, 2 problems)
 - `docker exec poposta poposta-server dns-records --json`: DNS records to publish (read only)
+- `docker exec poposta poposta-server audit --json`: security review: admins, keys, secrets on disk, backups, version (read only)
+- `docker exec poposta poposta-server upgrade-check --json`: newer releases and their notes (read only)
 
 ## Reference
 

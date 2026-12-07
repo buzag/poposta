@@ -13,9 +13,9 @@ set -eu
 # Commands that need no installation: `docker run --rm --network host
 # ghcr.io/buzag/poposta preflight --hostname mail.example.com`.
 case "${1:-}" in
-  preflight|version|--version) exec /usr/local/lib/poposta/poposta-server "$@" ;;
+  preflight|upgrade-check|version|--version) exec /usr/local/lib/poposta/poposta-server "$@" ;;
   "") ;;
-  *) echo "[poposta] unknown command: $1 (the image takes preflight or version; for the rest use docker exec <container> poposta-server …)" >&2; exit 64 ;;
+  *) echo "[poposta] unknown command: $1 (the image takes preflight, upgrade-check or version; for the rest use docker exec <container> poposta-server …)" >&2; exit 64 ;;
 esac
 
 DATA=/data

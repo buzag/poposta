@@ -644,10 +644,7 @@ async fn dns_checks(domains: &[poposta_stalwart::DomainDetails]) -> (Vec<Check>,
 
     // Reverse DNS of the mail hosts (server-wide: it affects every domain).
     for host in &hosts {
-        let addrs: Vec<IpAddr> = match r.lookup_ip(format!("{host}.")).await {
-            Ok(l) => l.iter().collect(),
-            Err(_) => vec![],
-        };
+        let addrs = public_addresses(host).await;
         if addrs.is_empty() {
             out.push(check(format!("a:{host}"), None, Fail, format!("Address of {host}"), "no A/AAAA record").tell_users("Mail cannot reach this server: its address is missing from DNS."));
         }
@@ -675,16 +672,36 @@ async fn dns_checks(domains: &[poposta_stalwart::DomainDetails]) -> (Vec<Check>,
     (out, ips)
 }
 
+/// The addresses the internet sees for `host`, asked of its own zone's
+/// nameservers: with private web mode the VPN's split DNS often points the
+/// name at the VPN address, also for this server, and that is not where
+/// mail and Let's Encrypt arrive. Falls back to the system resolver when
+/// those nameservers don't answer with addresses (a CNAME into another zone).
+pub(crate) async fn public_addresses(host: &str) -> Vec<IpAddr> {
+    if let Some(r) = authoritative(host).await {
+        if let Ok(l) = r.lookup_ip(format!("{host}.")).await {
+            let ips: Vec<IpAddr> = l.iter().collect();
+            if !ips.is_empty() {
+                return ips;
+            }
+        }
+    }
+    match resolver() {
+        Some(r) => r.lookup_ip(format!("{host}.")).await.map(|l| l.iter().collect()).unwrap_or_default(),
+        None => vec![],
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Blocklists
 // ---------------------------------------------------------------------------
 
-/// A resolver that asks the list's own nameservers.
-async fn list_resolver(zone: &str) -> Option<TokioAsyncResolver> {
+/// A resolver that asks the nameservers of the zone `name` is in, walking
+/// up until a zone has NS records (some blocklists are served by their
+/// parent domain's: bl.spamcop.net by spamcop.net).
+async fn authoritative(name: &str) -> Option<TokioAsyncResolver> {
     let r = resolver()?;
-    // Some lists are served by their parent domain's nameservers
-    // (bl.spamcop.net by spamcop.net): walk up until a zone has NS records.
-    let mut name = zone.to_string();
+    let mut name = name.to_string();
     let ns = loop {
         if let Ok(ns) = r.ns_lookup(format!("{name}.")).await {
             break ns;
@@ -735,7 +752,7 @@ async fn verified_resolver(zone: &str, test: &str) -> Option<TokioAsyncResolver>
         let ok = query_list(&r, &format!("{test}.{zone}")).await.is_some_and(|c| !c.is_empty());
         ok.then_some(r)
     };
-    if let Some(own) = list_resolver(zone).await {
+    if let Some(own) = authoritative(zone).await {
         if let Some(r) = works(own).await {
             return Some(r);
         }

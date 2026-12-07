@@ -222,3 +222,21 @@ jobs:
           case "$GITHUB_REF_NAME" in *-*) prerelease="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --notes "$(cat notes.md)" \
             --title "PoPosta $version" $prerelease poposta-*.tar.gz SHA256SUMS
+      # Docker Hub's overview page, from deploy/docker/DOCKERHUB.md. Docker
+      # Hub only lets a token with the "Read, Write, Delete" scope change it;
+      # with a narrower token this step fails without failing the release
+      # (paste the file into the overview by hand then).
+      - name: Docker Hub description
+        if: ${{ !contains(github.ref_name, '-') }}
+        continue-on-error: true
+        env:
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -z "$DOCKERHUB_TOKEN" ]; then echo "no DOCKERHUB_TOKEN: skipped"; exit 0; fi
+          repo="${DOCKERHUB_IMAGE#docker.io/}"
+          jwt=$(jq -n --arg u "$DOCKERHUB_USERNAME" --arg p "$DOCKERHUB_TOKEN" '{username: $u, password: $p}' \
+            | curl -fsS -H 'Content-Type: application/json' --data @- https://hub.docker.com/v2/users/login | jq -r .token)
+          jq -n --rawfile d deploy/docker/DOCKERHUB.md '{full_description: $d}' \
+            | curl -fsS -o /dev/null -X PATCH -H "Authorization: JWT $jwt" -H 'Content-Type: application/json' \
+                --data @- "https://hub.docker.com/v2/repositories/$repo/"
+          echo "Docker Hub description updated"

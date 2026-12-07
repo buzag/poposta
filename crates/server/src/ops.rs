@@ -5,6 +5,9 @@
 //!   Needs no database.
 //! * `poposta-server doctor [--no-dns]`: is the running installation healthy?
 //! * `poposta-server dns-records [--domain d]`: the DNS records to publish.
+//! * `poposta-server audit`: a security review (admins, keys, secrets on
+//!   disk, web access, backups, version).
+//! * `poposta-server upgrade-check`: newer releases and what to read first.
 //!
 //! All take `--json`. They only read, never change anything, and never print a
 //! password, key or token. Exit code: 0 when everything is fine (notes
@@ -118,6 +121,13 @@ fn section_title(s: &str) -> &str {
         "blocklists" => "Blocklists",
         "access" => "Sign-in and access",
         "mail" => "Mail",
+        "admins" => "Admins",
+        "bots" => "Bots and API keys",
+        "secrets" => "Secrets",
+        "backup" => "Backups",
+        "version" => "Version",
+        "releases" => "Releases since this version",
+        "upgrade" => "Upgrading",
         other => other,
     }
 }
@@ -202,11 +212,7 @@ fn is_public(ip: IpAddr) -> bool {
 }
 
 async fn lookup(name: &str, v6: bool) -> Vec<IpAddr> {
-    let Some(r) = health::resolver() else { return vec![] };
-    match r.lookup_ip(format!("{name}.")).await {
-        Ok(l) => l.iter().filter(|ip| ip.is_ipv6() == v6).collect(),
-        Err(_) => vec![],
-    }
+    health::public_addresses(name).await.into_iter().filter(|ip| ip.is_ipv6() == v6).collect()
 }
 
 async fn reverse(ip: IpAddr) -> Vec<String> {
@@ -447,19 +453,7 @@ pub async fn doctor(db: &PgPool, cfg: &crate::config::Config, args: &[String]) -
         Err(e) => item("access", "admin", Warn, "Admin", format!("could not check: {e}")),
     });
 
-    // Web access
-    match crate::webaccess::WebAccess::from_env() {
-        Ok(wa) => {
-            items.push(item("access", "web-access", if wa.is_private() { Good } else { Note }, "Web app", wa.describe()));
-            if let Some((gw, net)) = wa.risky_gateway() {
-                items.push(
-                    item("access", "web-access-gateway", Fail, "Private web mode", format!("{net} contains the container's gateway {gw}: connections through Docker's port proxy come from there, so the internet may get in"))
-                        .fix("Give POPOSTA_WEB_ALLOW your LAN's exact range instead (for example 192.168.1.0/24), one that doesn't contain the gateway"),
-                );
-            }
-        }
-        Err(e) => items.push(item("access", "web-access", Fail, "Web app", e.to_string())),
-    }
+    web_access_items(&mut items);
 
     // HTTPS, as seen from this server.
     if cfg.public_url.starts_with("https://") {
@@ -479,6 +473,22 @@ pub async fn doctor(db: &PgPool, cfg: &crate::config::Config, args: &[String]) -
     }
 
     finish("doctor", items, flag(args, "--json"))
+}
+
+/// Who can reach the web app, API and MCP (doctor and audit).
+fn web_access_items(items: &mut Vec<Item>) {
+    match crate::webaccess::WebAccess::from_env() {
+        Ok(wa) => {
+            items.push(item("access", "web-access", if wa.is_private() { Good } else { Note }, "Web app", wa.describe()));
+            if let Some((gw, net)) = wa.risky_gateway() {
+                items.push(
+                    item("access", "web-access-gateway", Fail, "Private web mode", format!("{net} contains the container's gateway {gw}: connections through Docker's port proxy come from there, so the internet may get in"))
+                        .fix("Give POPOSTA_WEB_ALLOW your LAN's exact range instead (for example 192.168.1.0/24), one that doesn't contain the gateway"),
+                );
+            }
+        }
+        Err(e) => items.push(item("access", "web-access", Fail, "Web app", e.to_string())),
+    }
 }
 
 /// Advice for the stored health checks, by id.
@@ -583,6 +593,229 @@ pub async fn dns_records(cfg: &crate::config::Config, args: &[String]) -> anyhow
 }
 
 // ---------------------------------------------------------------------------
+// audit
+// ---------------------------------------------------------------------------
+
+const AUDIT_USAGE: &str = "usage: poposta-server audit [--json]";
+
+/// `poposta-server audit`: a security review of the installation: who has
+/// admin rights, which keys could do the most harm, secrets left on disk,
+/// who can reach the web app, backups and whether the version still gets
+/// security fixes. Names admins and bots, never keys.
+pub async fn audit(db: &PgPool, args: &[String]) -> anyhow::Result<()> {
+    check_args(args, &["--json"], &[], AUDIT_USAGE)?;
+    let now = chrono::Utc::now();
+    let days = |t: chrono::DateTime<chrono::Utc>| (now - t).num_days();
+    let mut items = Vec::new();
+
+    // People with admin rights. Each one can read every mailbox and make keys.
+    let admins: Vec<(String, Option<chrono::DateTime<chrono::Utc>>)> =
+        sqlx::query_as(&format!("SELECT email, last_login FROM users WHERE {} ORDER BY email", crate::firstadmin::REAL_ADMIN)).fetch_all(db).await?;
+    let names: Vec<&str> = admins.iter().map(|(e, _)| e.as_str()).collect();
+    items.push(match admins.len() {
+        0 => item("admins", "admins", Note, "Admins", "nobody yet: the first person who signs in becomes the admin"),
+        n @ 1..=3 => item("admins", "admins", Good, "Admins", format!("{n}: {}", names.join(", "))),
+        n => item("admins", "admins", Note, "Admins", format!("{n}: {}", names.join(", ")))
+            .fix("Every admin can read every mailbox and create keys: keep admin rights to the people who need them (Admin → Users)."),
+    });
+    for (email, last) in &admins {
+        let idle = last.map(days);
+        if idle.is_none_or(|d| d > 90) {
+            let when = idle.map(|d| format!("last signed in {d} days ago")).unwrap_or_else(|| "never signed in".into());
+            items.push(item("admins", format!("admin-idle:{email}"), Warn, email.clone(), format!("admin, {when}")).fix("Remove admin rights nobody uses (Admin → Users)."));
+        }
+    }
+
+    // Bots and API keys.
+    let bots: Vec<(String, Option<String>, Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>, chrono::DateTime<chrono::Utc>, Vec<String>, Option<String>)> = sqlx::query_as(
+        "SELECT u.name, b.key_prefix, b.expires_at, b.last_used_at, b.created_at, b.admin_scopes, b.all_mailboxes_role
+         FROM bots b JOIN users u ON u.id = b.id ORDER BY u.name",
+    )
+    .fetch_all(db)
+    .await?;
+    if bots.is_empty() {
+        items.push(item("bots", "bots", Good, "Bots", "none"));
+    }
+    for (name, prefix, expires, used, created, scopes, all_role) in bots {
+        let id = format!("bot:{name}");
+        let key = prefix.map(|p| format!("key {p}…")).unwrap_or_else(|| "no key".into());
+        let rights = if scopes.iter().any(|s| s == "admin") {
+            "full admin".to_string()
+        } else if !scopes.is_empty() {
+            format!("admin: {}", scopes.join(", "))
+        } else if let Some(r) = all_role {
+            format!("{r} in every mailbox")
+        } else {
+            "chosen mailboxes".to_string()
+        };
+        let expiry = match expires {
+            Some(t) if t <= now => "expired".to_string(),
+            Some(t) => format!("expires {}", t.format("%Y-%m-%d")),
+            None => "never expires".to_string(),
+        };
+        let idle = used.map(days);
+        let usage = idle.map(|d| if d == 0 { "used today".to_string() } else { format!("last used {d} days ago") }).unwrap_or_else(|| "never used".into());
+        let detail = format!("{rights}, {key}, {expiry}, {usage}");
+        let it = if expires.is_some_and(|t| t <= now) {
+            item("bots", id, Note, name, detail).fix("Delete expired bots (Admin → Bots and API keys).")
+        } else if rights == "full admin" && expires.is_none() {
+            item("bots", id, Warn, name, detail)
+                .fix("A full admin key that never expires is the most valuable thing to steal: give the bot an expiry, or only the admin permissions it needs (Admin → Bots and API keys).")
+        } else if idle.map_or(days(created) > 30, |d| d > 90) {
+            item("bots", id, Note, name, detail).fix("Delete bots nobody uses (Admin → Bots and API keys).")
+        } else {
+            item("bots", id, Good, name, detail)
+        };
+        items.push(it);
+    }
+
+    // Secrets and leftovers.
+    let first_key = state_dir().map(|d| d.join(FIRST_KEY_FILE)).filter(|p| p.exists());
+    items.push(match first_key {
+        Some(p) => item("secrets", "first-admin-key", Warn, "First admin key file", format!("{} still exists", p.display()))
+            .fix("Store the key in a password manager (the admin reads it themselves), then delete the file."),
+        None => item("secrets", "first-admin-key", Good, "First admin key file", "not on disk"),
+    });
+    let setup_link = state_dir().map(|d| d.join(SETUP_LINK_FILE)).filter(|p| p.exists());
+    if let Some(p) = setup_link {
+        items.push(
+            item("secrets", "setup-link", Warn, "Setup link file", format!("{} exists: whoever has the link is admin until someone signs in", p.display()))
+                .fix("Finish the setup (the first sign-in ends it), or restart the server to replace the link."),
+        );
+    }
+    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM login_links WHERE expires_at > now()").fetch_one(db).await.unwrap_or(0);
+    if links > 0 {
+        items.push(item("secrets", "sign-in-links", Note, "Sign-in links", format!("{links} not used yet; each expires within 15 minutes")));
+    }
+    if std::env::var("POPOSTA_FIRST_ADMIN").is_ok_and(|v| !v.trim().is_empty()) {
+        items.push(item("secrets", "first-admin-env", Note, "POPOSTA_FIRST_ADMIN", "set, but no longer used").fix("Remove it from the container's settings."));
+    }
+    let failed: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE action = 'auth.login_failed' AND at > now() - interval '7 days'")
+        .fetch_one(db)
+        .await
+        .unwrap_or(0);
+    items.push(match failed {
+        0 => item("access", "failed-sign-ins", Good, "Failed sign-ins", "none in the last 7 days"),
+        n @ 1..=20 => item("access", "failed-sign-ins", Note, "Failed sign-ins", format!("{n} in the last 7 days")),
+        n => item("access", "failed-sign-ins", Warn, "Failed sign-ins", format!("{n} in the last 7 days"))
+            .fix("Look at them in Admin → Audit log; private web mode keeps strangers away from the sign-in page."),
+    });
+    web_access_items(&mut items);
+
+    // Backups.
+    let enabled: bool = sqlx::query_scalar("SELECT enabled FROM backup_settings").fetch_optional(db).await.ok().flatten().unwrap_or(false);
+    let last_ok: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT max(finished_at) FROM backup_runs WHERE status = 'ok'").fetch_one(db).await.ok().flatten();
+    items.push(match (enabled, last_ok) {
+        (false, _) => item("backup", "backup", Warn, "Automatic backups", "off").fix("Set up S3 backups in Admin → Backup (https://poposta.com/backup.md)."),
+        (true, None) => item("backup", "backup", Warn, "Automatic backups", "on, but none has finished yet").fix("Run one in Admin → Backup → Back up now, and check it finishes."),
+        (true, Some(t)) if days(t) > 2 => item("backup", "backup", Warn, "Automatic backups", format!("last successful one {} days ago", days(t)))
+            .fix("Admin → Backup shows why the recent ones failed."),
+        (true, Some(t)) => item("backup", "backup", Good, "Automatic backups", format!("on, last one {}", t.format("%Y-%m-%d %H:%M UTC"))),
+    });
+
+    // Version: security fixes only go to the newest minor release.
+    items.push(match releases().await {
+        Ok(list) => version_item(&list),
+        Err(e) => item("version", "version", Note, "Version", format!("{}; could not check for newer releases: {e}", env!("CARGO_PKG_VERSION"))),
+    });
+
+    finish("audit", items, flag(args, "--json"))
+}
+
+// ---------------------------------------------------------------------------
+// upgrade-check
+// ---------------------------------------------------------------------------
+
+const UPGRADE_USAGE: &str = "usage: poposta-server upgrade-check [--json]";
+const RELEASES_API: &str = "https://api.github.com/repos/buzag/poposta/releases?per_page=30";
+
+struct Release {
+    version: (u64, u64, u64),
+    tag: String,
+    url: String,
+    date: String,
+}
+
+fn parse_version(s: &str) -> Option<(u64, u64, u64)> {
+    let mut p = s.trim().trim_start_matches('v').split(['.', '-', '+']).map(|x| x.parse::<u64>().ok());
+    Some((p.next()??, p.next()??, p.next()??))
+}
+
+/// Published releases from GitHub, newest first (no drafts or pre-releases).
+async fn releases() -> Result<Vec<Release>, String> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .user_agent(format!("poposta-server/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let r = client.get(RELEASES_API).send().await.map_err(|e| error_chain(&e))?;
+    if !r.status().is_success() {
+        return Err(format!("GitHub answered {}", r.status()));
+    }
+    let list: Vec<serde_json::Value> = r.json().await.map_err(|e| e.to_string())?;
+    let mut out: Vec<Release> = list
+        .iter()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false) && !r["prerelease"].as_bool().unwrap_or(false))
+        .filter_map(|r| {
+            let tag = r["tag_name"].as_str()?.to_string();
+            Some(Release {
+                version: parse_version(&tag)?,
+                url: r["html_url"].as_str().unwrap_or_default().to_string(),
+                date: r["published_at"].as_str().unwrap_or_default().chars().take(10).collect(),
+                tag,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| b.version.cmp(&a.version));
+    Ok(out)
+}
+
+fn version_item(list: &[Release]) -> Item {
+    let here = env!("CARGO_PKG_VERSION");
+    let mine = parse_version(here).unwrap_or_default();
+    match list.first() {
+        Some(latest) if latest.version > mine => {
+            let minor = (latest.version.0, latest.version.1) != (mine.0, mine.1);
+            item("version", "version", if minor { Warn } else { Note }, "Version", format!("{here}; {} is out ({})", latest.tag.trim_start_matches('v'), latest.date))
+                .fix(if minor { "Security fixes only go to the newest minor version: plan the upgrade (`poposta-server upgrade-check`, https://poposta.com/upgrade.md)." } else { "A patch release only fixes things: upgrade soon (https://poposta.com/upgrade.md)." })
+        }
+        Some(_) => item("version", "version", Good, "Version", format!("{here}, the newest release")),
+        None => item("version", "version", Note, "Version", format!("{here}; no releases found")),
+    }
+}
+
+/// `poposta-server upgrade-check`: is there a newer release, which release
+/// notes to read first, and how to upgrade. Asks GitHub; changes nothing.
+pub async fn upgrade_check(args: &[String]) -> anyhow::Result<()> {
+    check_args(args, &["--json"], &[], UPGRADE_USAGE)?;
+    let mine = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or_default();
+    let mut items = Vec::new();
+    match releases().await {
+        Err(e) => items.push(item("version", "version", Warn, "Version", format!("{}; could not ask GitHub: {e}", env!("CARGO_PKG_VERSION"))).fix("Check the releases yourself: https://github.com/buzag/poposta/releases")),
+        Ok(list) => {
+            let newer: Vec<&Release> = list.iter().filter(|r| r.version > mine).collect();
+            items.push(version_item(&list));
+            for r in newer.iter().rev() {
+                let minor = (r.version.0, r.version.1) != (mine.0, mine.1) && r.version.2 == 0;
+                items.push(
+                    item("releases", r.tag.clone(), Note, r.tag.clone(), format!("{}, {}", r.date, r.url))
+                        .fix(if minor { "New minor version: read its notes, especially \"Upgrading from …\"." } else { "Patch release: fixes only." }),
+                );
+            }
+            if let Some(latest) = newer.first() {
+                let (a, b, _) = latest.version;
+                items.push(
+                    item("upgrade", "how", Note, "How", format!("image ghcr.io/buzag/poposta:{a}.{b}; back up first, the database only goes forward"))
+                        .fix("Follow https://poposta.com/upgrade.md; its dry run shows the database changes before you upgrade."),
+                );
+            }
+        }
+    }
+    finish("upgrade-check", items, flag(args, "--json"))
+}
+
+// ---------------------------------------------------------------------------
 // State directory: files for the admin, instead of the log
 // ---------------------------------------------------------------------------
 
@@ -635,6 +868,14 @@ pub fn where_is(name: &str, otherwise: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions() {
+        assert_eq!(parse_version("v0.4.0"), Some((0, 4, 0)));
+        assert_eq!(parse_version("1.12.3-rc1"), Some((1, 12, 3)));
+        assert_eq!(parse_version("v0.4"), None);
+        assert!(parse_version("0.10.0") > parse_version("0.9.9"));
+    }
 
     #[test]
     fn public_addresses() {

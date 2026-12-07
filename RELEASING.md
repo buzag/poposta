@@ -81,3 +81,9 @@ With the repository secret `DOCKERHUB_TOKEN` (a Docker Hub access token of
 the `poposta` account, Read & Write), the `image` job also copies every
 image to `docker.io/poposta/poposta` with the same tags. Without the secret
 that step is skipped.
+
+The `release` job also replaces the repository's overview on Docker Hub
+with `deploy/docker/DOCKERHUB.md`. Docker Hub allows that only to a token
+with the **Read, Write, Delete** scope; with a Read & Write token the step
+fails (without failing the release) and the file has to be pasted into the
+overview by hand.

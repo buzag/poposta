@@ -20,7 +20,7 @@ For AI agents and admins. Index: [llms.txt](https://poposta.com/llms.txt).
 1. **Find out what runs and what's new.**
 
    ```bash
-   docker exec poposta poposta-server --version
+   docker exec poposta poposta-server upgrade-check
    ```
 
    ```bash
@@ -73,12 +73,23 @@ For AI agents and admins. Index: [llms.txt](https://poposta.com/llms.txt).
    Compare with `doctor-before.json`: no new warnings, and the version is the
    new one. Ask the user to open the web app and to send one mail.
 
+## Is there a newer version?
+
+```bash
+docker exec poposta poposta-server upgrade-check
+```
+
+It asks GitHub for releases newer than the running one and lists them with
+their release notes (exit code 1 when a new minor version is out, which is
+when security fixes stop for the old one). It changes nothing; the upgrade
+itself is the steps above.
+
 ## Dry run
 
-There is no `upgrade` command yet. To see what an upgrade would change
-before doing it: read the release notes, and run the new image's `doctor`
-against the current installation; it reports the database updates the new
-version would apply, without applying them:
+To see what an upgrade would change before doing it: read the release
+notes, and run the new image's `doctor` against the current installation;
+it reports the database updates the new version would apply, without
+applying them:
 
 ```bash
 docker run --rm --volumes-from poposta --network container:poposta -e POPOSTA_PUBLIC_URL=https://mail.example.com \

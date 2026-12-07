@@ -351,8 +351,8 @@ that opens only SMTP, HTTPS and WireGuard.
 
 ### Command-line helpers
 
-Health check, DNS records, and a check before installing (all read only;
-`--json` for scripts and AI agents):
+Health check, DNS records, a security review, newer releases, and a check
+before installing (all read only; `--json` for scripts and AI agents):
 
 ```bash
 docker exec poposta poposta-server doctor
@@ -360,6 +360,14 @@ docker exec poposta poposta-server doctor
 
 ```bash
 docker exec poposta poposta-server dns-records
+```
+
+```bash
+docker exec poposta poposta-server audit
+```
+
+```bash
+docker exec poposta poposta-server upgrade-check
 ```
 
 ```bash

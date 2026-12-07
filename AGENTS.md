@@ -57,7 +57,7 @@ CI runs the tests and the hydrate check (`.github/workflows/check.yml`) and
   in server output. Secrets for the admin go to files in
   `POPOSTA_STATE_DIR` (see `crates/server/src/ops.rs`). Never commit `.env`
   files.
-- **Operator commands** (`doctor`, `preflight`, `dns-records` in
+- **Operator commands** (`doctor`, `preflight`, `dns-records`, `audit`, `upgrade-check` in
   `crates/server/src/ops.rs`) only read, take `--json`, and exit 0/1/2 for
   ok/warnings/problems. New checks go there or into `health.rs`.
 - **Docs follow the code:** a change to settings, CLI commands, ports or the

@@ -54,6 +54,8 @@ Run inside the container. All are safe to repeat.
 | --- | --- |
 | `poposta-server doctor [--no-dns] [--json]` | Health of the installation, checked now. Exit 0 ok, 1 warnings, 2 problems. Read only. |
 | `poposta-server dns-records [--domain d] [--json]` | DNS records each mail domain needs. Read only. |
+| `poposta-server audit [--json]` | Security review: admins, bots and their keys, secrets left on disk, failed sign-ins, web access, backups, version. Names people and bots, never keys. Read only. |
+| `poposta-server upgrade-check [--json]` | Newer releases (asks GitHub), which release notes to read, how to upgrade. Exit 1 when a new minor version is out. Read only. |
 | `poposta-server preflight [--hostname h] [--domain d] [--json]` | Is a machine ready for PoPosta. Run it with `docker run --rm --network host ghcr.io/buzag/poposta:0.4 preflight …` before installing. Read only. |
 | `poposta-server create-mailbox <address> [--name "Name"] [--manager <email>]` | Creates a shared mailbox; if it exists, leaves it as it is (and still adds the manager). |
 | `poposta-server admin-key --email <admin> [--name n] [--expires-days n]` | A new admin key. **Prints the key.** |
@@ -114,7 +116,8 @@ fd7a:115c:a1e0::/48, used by NetBird and Tailscale), `lan` (10.0.0.0/8,
   public name over the VPN or LAN, so their DNS must resolve
   `mail.example.com` to the server's VPN or LAN address (split DNS in the VPN,
   a local DNS server or a hosts entry). Over the public address they are
-  refused.
+  refused. `doctor` asks the domain's own nameservers about the server's
+  addresses, so split DNS on the server itself doesn't confuse it.
 - **Phones.** Notifications on phones come through the browser vendors' push
   services and still work; opening the app needs the VPN.
 - `doctor` shows the mode under *Sign-in and access*.
