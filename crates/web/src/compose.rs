@@ -54,7 +54,6 @@ pub fn Composer(
     let edit_gen = RwSignal::new(0u64);
     let full = RwSignal::new(start_full);
     let dragging = RwSignal::new(false);
-    let palette = RwSignal::new(false);
     let editor = NodeRef::<leptos::html::Div>::new();
     let file_input = NodeRef::<leptos::html::Input>::new();
     let image_input = NodeRef::<leptos::html::Input>::new();
@@ -448,35 +447,8 @@ pub fn Composer(
         }
     };
 
-    let tool = {
-        let sync_editor = sync_editor.clone();
-        move |cmd: &'static str, glyph: &'static str, label: &'static str| {
-            let sync_editor = sync_editor.clone();
-            view! {
-                <button type="button" class="tool" tabindex="-1" data-tip=label aria-label=label
-                    on:mousedown=|ev| ev.prevent_default()
-                    on:click=move |_| {
-                        if cmd == "createLink" {
-                            if let Some(url) = prompt("Link address (https://…)") {
-                                let url = url.trim().to_string();
-                                if !url.is_empty() {
-                                    let url = if url.contains("://") || url.starts_with("mailto:") { url } else { format!("https://{url}") };
-                                    exec(cmd, Some(&url));
-                                }
-                            }
-                        } else if cmd == "blockquote" {
-                            exec("formatBlock", Some("blockquote"));
-                        } else {
-                            exec(cmd, None);
-                        }
-                        sync_editor();
-                    }>
-                    <i inner_html=icon(glyph)></i>
-                </button>
-            }
-        }
-    };
-
+    let sync_cb = Callback::new({ let sync = sync_editor.clone(); move |_| sync() });
+    let inbox_id_tpl = inbox_id.clone();
     let c_to = changed.clone();
     let inbox_id_cc = inbox_id.clone();
     let inbox_id_bcc = inbox_id.clone();
@@ -581,90 +553,7 @@ pub fn Composer(
             </Show>
             <Show when=move || read_only.get().is_none()>
                 <div class="toolbar-rte" role="toolbar" aria-label="Formatting">
-                    <select class="tool-select" tabindex="-1" data-tip="Text style" aria-label="Text style"
-                        on:mousedown=move |_| save_selection()
-                        on:change={ let sync = sync_editor.clone(); move |ev| {
-                            let v = event_target_value(&ev);
-                            restore_selection();
-                            exec("formatBlock", Some(&format!("<{v}>")));
-                            sync();
-                            reset_select(&ev);
-                        } }>
-                        <option value="" selected=true disabled=true>"Style"</option>
-                        <option value="div">"Normal text"</option>
-                        <option value="h1">"Title"</option>
-                        <option value="h2">"Heading"</option>
-                        <option value="h3">"Subheading"</option>
-                        <option value="pre">"Code"</option>
-                    </select>
-                    <select class="tool-select" tabindex="-1" data-tip="Text size" aria-label="Text size"
-                        on:mousedown=move |_| save_selection()
-                        on:change={ let sync = sync_editor.clone(); move |ev| {
-                            let v = event_target_value(&ev);
-                            restore_selection();
-                            exec("fontSize", Some(&v));
-                            sync();
-                            reset_select(&ev);
-                        } }>
-                        <option value="" selected=true disabled=true>"Size"</option>
-                        <option value="2">"Small"</option>
-                        <option value="3">"Normal"</option>
-                        <option value="5">"Large"</option>
-                        <option value="6">"Huge"</option>
-                    </select>
-                    <span class="toolbar-separator"></span>
-                    {tool("bold", "bold", "Bold (Ctrl/Cmd+B)")}
-                    {tool("italic", "italic", "Italic (Ctrl/Cmd+I)")}
-                    {tool("underline", "underline", "Underline (Ctrl/Cmd+U)")}
-                    {tool("strikeThrough", "strike", "Strikethrough")}
-                    <span class="color-tool">
-                        <button type="button" class="tool" tabindex="-1" data-tip="Text and background colour" aria-label="Colour"
-                            on:mousedown=|ev| ev.prevent_default()
-                            on:click=move |_| palette.update(|p| *p = !*p)>
-                            <i inner_html=icon("palette")></i>
-                        </button>
-                        {
-                            let sync_editor = sync_editor.clone();
-                            view! {
-                        <Show when=move || palette.get()>
-                            <div class="palette" on:mousedown=|ev| ev.prevent_default()>
-                                <div class="palette-col">
-                                    <small>"Text colour"</small>
-                                    <div class="swatch-grid">
-                                        {COLORS.iter().map(|c| {
-                                            let sync = sync_editor.clone();
-                                            view! { <button type="button" class="swatch-dot" tabindex="-1" style=format!("background:{c}") data-tip=*c
-                                                on:click=move |_| { exec("foreColor", Some(*c)); sync(); palette.set(false); }></button> }
-                                        }).collect_view()}
-                                    </div>
-                                </div>
-                                <div class="palette-col">
-                                    <small>"Background"</small>
-                                    <div class="swatch-grid">
-                                        {BACKGROUNDS.iter().map(|c| {
-                                            let sync = sync_editor.clone();
-                                            view! { <button type="button" class="swatch-dot" tabindex="-1" style=format!("background:{c}") data-tip=*c
-                                                on:click=move |_| { exec("backColor", Some(*c)); sync(); palette.set(false); }></button> }
-                                        }).collect_view()}
-                                    </div>
-                                </div>
-                            </div>
-                        </Show>
-                            }
-                        }
-                    </span>
-                    <span class="toolbar-separator"></span>
-                    {tool("justifyLeft", "align-left", "Align left")}
-                    {tool("justifyCenter", "align-center", "Align centre")}
-                    {tool("justifyRight", "align-right", "Align right")}
-                    <span class="toolbar-separator"></span>
-                    {tool("insertUnorderedList", "ul", "Bulleted list")}
-                    {tool("insertOrderedList", "ol", "Numbered list")}
-                    {tool("outdent", "outdent", "Decrease indent")}
-                    {tool("indent", "indent", "Increase indent")}
-                    {tool("blockquote", "quote", "Quote")}
-                    {tool("createLink", "link", "Insert link")}
-                    {tool("removeFormat", "clear", "Remove formatting")}
+                    <FormatButtons editor_id="compose-body" on_change=sync_cb/>
                     <span class="toolbar-separator"></span>
                     <button type="button" class="tool" tabindex="-1" data-tip="Insert image" aria-label="Insert image"
                         on:mousedown=move |ev| { ev.prevent_default(); if let Some(el) = editor.get_untracked() { saved_range.set_value(save_range(&el)); } }
@@ -737,6 +626,9 @@ pub fn Composer(
                     <button class="icon-text" title="Send and archive (Ctrl/Cmd+Shift+Enter)" prop:disabled=move || read_only.get().is_some() || sending.get()
                         on:click={ let s = send_archive_btn.clone(); move |_| s(true, false) }>"Send & archive"</button>
                 </Show>
+                <Show when=move || read_only.get().is_none()>
+                    <crate::templates::TemplatesMenu inbox_id=inbox_id_tpl.clone() editor saved_range subject in_thread on_change=sync_cb/>
+                </Show>
                 <span class="drop-hint">"Drop files here to attach"</span>
                 <button class="icon-text push-right discard" class:danger=move || read_only.get().is_none()
                     title=move || if read_only.get().is_some() { "Close" } else { "Delete this draft" }
@@ -749,6 +641,121 @@ pub fn Composer(
                 </button>
             </div>
         </div>
+    }
+}
+
+/// The formatting buttons of a rich-text editor (the composer, the template
+/// editor), for inside a `.toolbar-rte`. They act on the selection in the
+/// element `editor_id`.
+#[component]
+pub fn FormatButtons(editor_id: &'static str, on_change: Callback<()>) -> impl IntoView {
+    let palette = RwSignal::new(false);
+    let sync_editor = move || on_change.run(());
+    let tool = move |cmd: &'static str, glyph: &'static str, label: &'static str| {
+        view! {
+            <button type="button" class="tool" tabindex="-1" data-tip=label aria-label=label
+                on:mousedown=|ev| ev.prevent_default()
+                on:click=move |_| {
+                    if cmd == "createLink" {
+                        if let Some(url) = prompt("Link address (https://…)") {
+                            let url = url.trim().to_string();
+                            if !url.is_empty() {
+                                let url = if url.contains("://") || url.starts_with("mailto:") { url } else { format!("https://{url}") };
+                                exec(cmd, Some(&url));
+                            }
+                        }
+                    } else if cmd == "blockquote" {
+                        exec("formatBlock", Some("blockquote"));
+                    } else {
+                        exec(cmd, None);
+                    }
+                    sync_editor();
+                }>
+                <i inner_html=icon(glyph)></i>
+            </button>
+        }
+    };
+
+    view! {
+        <select class="tool-select" tabindex="-1" data-tip="Text style" aria-label="Text style"
+            on:mousedown=move |_| save_selection()
+            on:change={ let sync = sync_editor; move |ev| {
+                let v = event_target_value(&ev);
+                restore_selection(editor_id);
+                exec("formatBlock", Some(&format!("<{v}>")));
+                sync();
+                reset_select(&ev);
+            } }>
+            <option value="" selected=true disabled=true>"Style"</option>
+            <option value="div">"Normal text"</option>
+            <option value="h1">"Title"</option>
+            <option value="h2">"Heading"</option>
+            <option value="h3">"Subheading"</option>
+            <option value="pre">"Code"</option>
+        </select>
+        <select class="tool-select" tabindex="-1" data-tip="Text size" aria-label="Text size"
+            on:mousedown=move |_| save_selection()
+            on:change={ let sync = sync_editor; move |ev| {
+                let v = event_target_value(&ev);
+                restore_selection(editor_id);
+                exec("fontSize", Some(&v));
+                sync();
+                reset_select(&ev);
+            } }>
+            <option value="" selected=true disabled=true>"Size"</option>
+            <option value="2">"Small"</option>
+            <option value="3">"Normal"</option>
+            <option value="5">"Large"</option>
+            <option value="6">"Huge"</option>
+        </select>
+        <span class="toolbar-separator"></span>
+        {tool("bold", "bold", "Bold (Ctrl/Cmd+B)")}
+        {tool("italic", "italic", "Italic (Ctrl/Cmd+I)")}
+        {tool("underline", "underline", "Underline (Ctrl/Cmd+U)")}
+        {tool("strikeThrough", "strike", "Strikethrough")}
+        <span class="color-tool">
+            <button type="button" class="tool" tabindex="-1" data-tip="Text and background colour" aria-label="Colour"
+                on:mousedown=|ev| ev.prevent_default()
+                on:click=move |_| palette.update(|p| *p = !*p)>
+                <i inner_html=icon("palette")></i>
+            </button>
+            <Show when=move || palette.get()>
+                <div class="palette" on:mousedown=|ev| ev.prevent_default()>
+                    <div class="palette-col">
+                        <small>"Text colour"</small>
+                        <div class="swatch-grid">
+                            {COLORS.iter().map(|c| {
+                                let sync = sync_editor;
+                                view! { <button type="button" class="swatch-dot" tabindex="-1" style=format!("background:{c}") data-tip=*c
+                                    on:click=move |_| { exec("foreColor", Some(*c)); sync(); palette.set(false); }></button> }
+                            }).collect_view()}
+                        </div>
+                    </div>
+                    <div class="palette-col">
+                        <small>"Background"</small>
+                        <div class="swatch-grid">
+                            {BACKGROUNDS.iter().map(|c| {
+                                let sync = sync_editor;
+                                view! { <button type="button" class="swatch-dot" tabindex="-1" style=format!("background:{c}") data-tip=*c
+                                    on:click=move |_| { exec("backColor", Some(*c)); sync(); palette.set(false); }></button> }
+                            }).collect_view()}
+                        </div>
+                    </div>
+                </div>
+            </Show>
+        </span>
+        <span class="toolbar-separator"></span>
+        {tool("justifyLeft", "align-left", "Align left")}
+        {tool("justifyCenter", "align-center", "Align centre")}
+        {tool("justifyRight", "align-right", "Align right")}
+        <span class="toolbar-separator"></span>
+        {tool("insertUnorderedList", "ul", "Bulleted list")}
+        {tool("insertOrderedList", "ol", "Numbered list")}
+        {tool("outdent", "outdent", "Decrease indent")}
+        {tool("indent", "indent", "Increase indent")}
+        {tool("blockquote", "quote", "Quote")}
+        {tool("createLink", "link", "Insert link")}
+        {tool("removeFormat", "clear", "Remove formatting")}
     }
 }
 
@@ -778,12 +785,12 @@ impl FileHandle {
 }
 
 #[cfg(feature = "hydrate")]
-type SavedRange = web_sys::Range;
+pub(crate) type SavedRange = web_sys::Range;
 #[cfg(not(feature = "hydrate"))]
-type SavedRange = ();
+pub(crate) type SavedRange = ();
 
 /// The selection, if it is inside `editor`.
-fn save_range(editor: &leptos::web_sys::HtmlDivElement) -> Option<SavedRange> {
+pub(crate) fn save_range(editor: &leptos::web_sys::HtmlDivElement) -> Option<SavedRange> {
     #[cfg(feature = "hydrate")]
     {
         let sel = web_sys::window()?.get_selection().ok()??;
@@ -802,7 +809,7 @@ fn save_range(editor: &leptos::web_sys::HtmlDivElement) -> Option<SavedRange> {
 }
 
 /// Inserts HTML at a saved caret position in the editor (or at its end).
-fn insert_html_at(editor: &leptos::web_sys::HtmlDivElement, range: Option<SavedRange>, html: &str) {
+pub(crate) fn insert_html_at(editor: &leptos::web_sys::HtmlDivElement, range: Option<SavedRange>, html: &str) {
     #[cfg(feature = "hydrate")]
     {
         let _ = editor.focus();
@@ -854,7 +861,7 @@ thread_local! {
 
 /// Focuses the editor with the caret at the very start of the text (before
 /// the signature and any quote), so typing starts the message.
-fn focus_start(editor: &leptos::web_sys::HtmlDivElement) {
+pub(crate) fn focus_start(editor: &leptos::web_sys::HtmlDivElement) {
     #[cfg(feature = "hydrate")]
     {
         let _ = editor.focus();
@@ -887,13 +894,13 @@ fn save_selection() {
     }
 }
 
-fn restore_selection() {
+fn restore_selection(editor_id: &str) {
     #[cfg(feature = "hydrate")]
     {
         use wasm_bindgen::JsCast;
         if let Some(el) = web_sys::window()
             .and_then(|w| w.document())
-            .and_then(|d| d.get_element_by_id("compose-body"))
+            .and_then(|d| d.get_element_by_id(editor_id))
             .and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
         {
             let _ = el.focus();
@@ -905,6 +912,8 @@ fn restore_selection() {
             }
         });
     }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = editor_id;
 }
 
 fn reset_select(ev: &leptos::ev::Event) {

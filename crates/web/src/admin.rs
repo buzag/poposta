@@ -1447,7 +1447,7 @@ pub fn RolesHelp(#[prop(optional)] open: bool) -> impl IntoView {
                 <div class="role-ladder">
                     {step("Viewer", false, &["Read and search the mail", "Keep their own read and unread marks"], Some("Can't write, send or change anything shared"))}
                     {step("Drafter", true, &["Write, edit and discard shared drafts", "Add attachments"], Some("Can't send: a User reviews and sends their drafts"))}
-                    {step("User", true, &["Reply, send and forward", "Labels, archive, spam, trash, star", "Assign conversations", "Edit the shared signature"], None)}
+                    {step("User", true, &["Reply, send and forward", "Labels, archive, spam, trash, star", "Assign conversations", "Edit the shared signature", "Change team templates"], None)}
                     {step("Manager", true, &["Add and remove people", "Change their roles", "Rename the mailbox, plus-address labels", "Delete forever from Trash (after the retention period)"], None)}
                 </div>
                 <div class="role-global">

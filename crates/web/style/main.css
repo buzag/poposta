@@ -1439,3 +1439,39 @@ input.narrow { width: 6em; }
 .backup-page .keep-input input { width: 90px; }
 .backup-page .card > .kv { margin-top: 4px; }
 .backup-page .check-inline small { margin-left: 4px; }
+
+/* ---------- Templates ---------- */
+.templates-tool { position: relative; }
+/* Opens upwards from the composer's bottom bar. */
+.templates-menu { top: auto; bottom: calc(100% + 8px); left: 0; right: auto; width: min(340px, calc(100vw - 16px)); max-height: min(460px, 70dvh); }
+.templates-menu .menu-item { padding: 8px 12px; }
+.templates-menu .menu-item i svg { width: 17px; height: 17px; }
+.templates-menu .tpl-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-head { display: flex; align-items: center; gap: 6px; padding: 4px 6px 6px; font-weight: 650; font-size: .9rem; }
+.menu-note { padding: 8px 12px; color: var(--muted); font-size: .88rem; }
+.menu-sep { height: 1px; background: var(--line); margin: 6px 4px; }
+.template-save { display: grid; gap: 10px; padding: 4px 8px 8px; }
+.template-save input { border: 1px solid var(--input-line); border-radius: 7px; padding: 7px 9px; background: var(--surface); color: var(--ink); }
+.template-save .segmented { justify-self: start; }
+.templates-page .mail-controls { padding: 6px 0; }
+.templates-page .mail-controls .toolbar { min-height: 36px; }
+.templates-body { padding: 4px 16px 40px; }
+.templates-split { display: grid; grid-template-columns: minmax(220px, 320px) minmax(0, 1fr); gap: 16px; align-items: start; }
+.tpl-list { display: grid; gap: 2px; }
+.tpl-row { display: grid; gap: 2px; width: 100%; text-align: left; padding: 9px 12px; border-radius: 10px; min-width: 0; }
+.tpl-row:hover { background: var(--row-hover); }
+.tpl-row.active { background: var(--accent-soft); }
+.tpl-row b, .tpl-row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tpl-row b { font-weight: 620; }
+.tpl-row small { color: var(--muted); font-size: .82rem; }
+.tpl-editor { display: grid; gap: 12px; }
+.tpl-editor.closed { display: none; }
+.tpl-editor label { display: grid; gap: 4px; font-size: .85rem; color: var(--muted); }
+.tpl-editor input { border: 1px solid var(--input-line); border-radius: 7px; padding: 7px 9px; background: var(--surface); color: var(--ink); font-size: .95rem; }
+.tpl-editor input[readonly] { background: var(--row-unread); }
+.tpl-editor .toolbar-rte { margin-bottom: -13px; }
+.tpl-scope { display: flex; align-items: center; gap: 10px; font-size: .85rem; color: var(--muted); }
+@media (max-width: 850px) {
+  .templates-split { grid-template-columns: 1fr; }
+  .templates-body { padding: 6px 14px 96px; }
+}

@@ -21,6 +21,7 @@ mod notify;
 mod shell;
 mod state;
 mod stats;
+mod templates;
 mod thread;
 mod ui;
 mod util;
@@ -133,6 +134,7 @@ pub fn App() -> impl IntoView {
                 <ParentRoute path=path!("/i/:inbox") view=shell::MailShell>
                     <Route path=path!("t/:thread") view=thread::ThreadPage/>
                     <Route path=path!("contacts") view=contacts::AddressBook/>
+                    <Route path=path!("templates") view=templates::TemplatesPage/>
                     <Route path=path!("stats") view=stats::StatsPage/>
                     <Route path=path!("health/reports") view=health::ReportsPage/>
                     <Route path=path!("health") view=health::HealthPage/>

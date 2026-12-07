@@ -76,6 +76,10 @@ codex mcp add poposta --url {{BASE}}/mcp --bearer-token-env-var POPOSTA_KEY</pre
   <tr><td><code>update_draft</code></td><td>Change some fields of a draft the bot is editing.</td></tr>
   <tr><td><code>delete_draft</code></td><td>Discard a draft.</td></tr>
   <tr><td><code>send_draft</code></td><td>Send a draft (User role; 6 second hold).</td></tr>
+  <tr><td><code>list_templates</code></td><td>The mailbox's templates: the team's and the bot's personal ones, with a preview.</td></tr>
+  <tr><td><code>get_template</code></td><td>One template's subject and whole text (plain and HTML), by id or by name with <code>mailbox</code>.</td></tr>
+  <tr><td><code>create_template</code>, <code>update_template</code>, <code>delete_template</code></td><td>Save, rename or change, and delete templates. Team templates need the User role; <code>personal: true</code> keeps one for the bot alone.</td></tr>
+  <tr><td><code>apply_template</code></td><td>A new shared draft from a template; with <code>reply_to_thread_id</code> a reply (recipients and threading filled in, the reply keeps its subject). Drafter or higher.</td></tr>
   <tr><td><code>update_thread</code></td><td>read, unread, archive, move_to_inbox, trash, untrash, spam, not_spam, star, unstar, add_label, remove_label, assign, unassign.</td></tr>
 </table>
 
@@ -96,6 +100,8 @@ codex mcp add poposta --url {{BASE}}/mcp --bearer-token-env-var POPOSTA_KEY</pre
   <tr><td><code>GET /contacts?inbox=&amp;q=&amp;suggest=</code></td><td>Address book entries: one mailbox (<code>inbox</code>) or all of yours; <code>q</code> matches name or email; <code>suggest=true</code> gives one entry per address, most used first.</td></tr>
   <tr><td><code>POST /inboxes/{inbox}/contacts</code></td><td>Add someone. Body: <code>{"email", "name"}</code>.</td></tr>
   <tr><td><code>PUT / DELETE /contacts/{id}</code></td><td>Change the name or email, or remove the entry.</td></tr>
+  <tr><td><code>GET / POST /inboxes/{inbox}/templates</code></td><td>The team's templates and your own, or save one. Body: <code>{"name", "subject", "body", "personal"}</code>; <code>body</code> is HTML. Team templates need the User role to change.</td></tr>
+  <tr><td><code>GET / PUT / DELETE /templates/{id}</code></td><td>Read, change (<code>{"name"?, "subject"?, "body"?}</code>, fields left out stay) or delete a template.</td></tr>
   <tr><td><code>POST /messages</code></td><td>Send: <code>{"draft": {…draft fields…}, "draft_id": "…", "archive": false, "seen_latest": null, "force": false}</code>. User role.</td></tr>
   <tr><td><code>DELETE /messages/{pending_id}</code></td><td>Undo a send within its 6 second hold.</td></tr>
   <tr><td><code>POST /threads/actions</code></td><td><code>{"inbox_id", "thread_ids": […], "action": "archive"}</code>; also <code>read</code>, <code>unread</code>, <code>trash</code>, <code>star</code>, <code>add_label</code> + <code>label_id</code>, <code>assign</code> + <code>assignee_id</code>, …</td></tr>

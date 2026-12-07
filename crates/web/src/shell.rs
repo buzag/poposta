@@ -265,7 +265,7 @@ fn Sidebar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoVie
     }
 }
 
-/// Address book, Statistics and Server health at the foot of the side menu
+/// Address book, Templates, Statistics and Server health at the foot of the side menu
 /// (top tabs have them in PagesMenu).
 #[component]
 fn PageLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoView {
@@ -282,6 +282,7 @@ fn PageLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoV
     view! {
         {link("contacts", "users", "Address book")}
         <Show when=move || current.get().is_some()>
+            {link("templates", "page", "Templates")}
             {link("stats", "chart", "Statistics")}
             <A href=health_href attr:class=move || if pathname.get().starts_with(&health_href()) { "nav-button active" } else { "nav-button" }>
                 <i inner_html=icon("activity")></i><span>"Server health"</span><crate::health::HealthDot slug/>
@@ -308,7 +309,7 @@ fn TabBar(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoView
     }
 }
 
-/// Top tabs: Address book, Statistics and Server health behind a ⋮ button
+/// Top tabs: Address book, Templates, Statistics and Server health behind a ⋮ button
 /// at the right end. The button carries the health dot when something
 /// needs attention.
 #[component]
@@ -321,7 +322,7 @@ fn PagesMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoV
     });
     let on_page = move || {
         let p = pathname.get();
-        ["/contacts", "/stats", "/health"].iter().any(|s| p.ends_with(s)) || p.ends_with("/health/reports")
+        ["/contacts", "/templates", "/stats", "/health"].iter().any(|s| p.ends_with(s)) || p.ends_with("/health/reports")
     };
     let item = move |page: &'static str, glyph: &'static str, label: &'static str| {
         let href = move || format!("/i/{}/{page}", slug.get());
@@ -335,7 +336,7 @@ fn PagesMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoV
     view! {
         <div class="pages-menu">
             <button class="icon pages-button" class:active=on_page aria-haspopup="menu" aria-expanded=move || open.get().to_string()
-                aria-label="Address book, statistics and server health" title="Address book, statistics and server health"
+                aria-label="Address book, templates, statistics and server health" title="Address book, templates, statistics and server health"
                 on:click=move |_| open.update(|o| *o = !*o)>
                 <i inner_html=icon("dots-v")></i>
                 <crate::health::HealthDot slug problems_only=true/>
@@ -345,6 +346,7 @@ fn PagesMenu(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl IntoV
                 <div class="account-menu pages-list" role="menu" on:keydown=move |ev| if ev.key() == "Escape" { open.set(false) }>
                     {item("contacts", "users", "Address book")}
                     <Show when=move || current.get().is_some()>
+                        {item("templates", "page", "Templates")}
                         {item("stats", "chart", "Statistics")}
                         <A href=health_href attr:class=move || if pathname.get() == health_href() { "menu-item active" } else { "menu-item" } attr:role="menuitem">
                             <i inner_html=icon("activity")></i><span>"Server health"</span><crate::health::HealthDot slug/>

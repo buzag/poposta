@@ -59,7 +59,8 @@ impl Role {
     pub fn can_send(self) -> bool {
         self >= Role::User
     }
-    /// Labels, archive, spam, trash, star, assign, shared signatures.
+    /// Labels, archive, spam, trash, star, assign, shared signatures, team
+    /// templates.
     pub fn can_organize(self) -> bool {
         self >= Role::User
     }
@@ -555,6 +556,50 @@ pub struct MySignatureUpdate {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MailboxSignatureUpdate {
     pub body: String,
+}
+
+// ---------------------------------------------------------------------------
+// Templates: canned messages per mailbox, for the team or one person
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TemplateInfo {
+    pub id: String,
+    pub inbox_id: String,
+    pub name: String,
+    /// Only for the person who made it; otherwise the whole mailbox team.
+    pub personal: bool,
+    /// Used when the message has no subject yet; may be empty.
+    pub subject: String,
+    /// Rich text (sanitized HTML), without a signature.
+    pub body: String,
+    pub updated_at: i64,
+    pub updated_by: Option<Person>,
+    /// Whether this user may rename, change or delete it.
+    pub can_edit: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct TemplateInput {
+    pub name: String,
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub body: String,
+    /// Personal (only me) instead of a team template.
+    #[serde(default)]
+    pub personal: bool,
+}
+
+/// Changes the given fields; the others stay.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct TemplateUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

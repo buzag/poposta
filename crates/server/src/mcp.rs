@@ -11,13 +11,13 @@
 
 use crate::auth::CurrentUser;
 use crate::error::AppError;
-use crate::{actions, send, threads, AppState};
+use crate::{actions, send, templates, threads, AppState};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use poposta_api_types::*;
-use poposta_core::display;
+use poposta_core::{display, template};
 use serde_json::{json, Value};
 
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -67,7 +67,8 @@ async fn one(s: &AppState, user: &CurrentUser, msg: Value) -> Option<Value> {
             } else {
                 "PoPosta shared mailboxes. Start with list_mailboxes to see the mailboxes and your role in each \
                     (Viewer reads; Drafter also writes shared drafts; User also sends and organizes). Replies: create_draft with \
-                    reply_to_thread_id fills recipients and subject. Drafts are visible to the whole mailbox team."
+                    reply_to_thread_id fills recipients and subject. Drafts are visible to the whole mailbox team. \
+                    Templates (canned replies): list_templates, then apply_template starts a draft from one."
             };
             Ok(json!({
                 "protocolVersion": version,
@@ -130,6 +131,8 @@ pub(crate) fn message(e: AppError) -> String {
 fn tools() -> Value {
     let mailbox = json!({"type": "string", "description": "Mailbox slug (e.g. \"support\") or address"});
     let thread = json!({"type": "string", "description": "Conversation id from list_threads or search_threads"});
+    let template_ref = json!({"type": "string", "description": "Template id from list_templates, or its name (then mailbox is needed)"});
+    let mailbox_opt = json!({"type": "string", "description": "Mailbox slug or address; needed when the template is given by name"});
     json!([
         {
             "name": "list_mailboxes",
@@ -228,6 +231,73 @@ fn tools() -> Value {
             "annotations": {"destructiveHint": true, "openWorldHint": true},
         },
         {
+            "name": "list_templates",
+            "title": "List templates",
+            "description": "The mailbox's templates (canned messages): the team's, which everyone in the mailbox sees, and this bot's \
+                personal ones. Each with its id, name, subject and the start of its text.",
+            "inputSchema": {"type": "object", "properties": {"mailbox": mailbox}, "required": ["mailbox"]},
+            "annotations": {"readOnlyHint": true},
+        },
+        {
+            "name": "get_template",
+            "title": "Read a template",
+            "description": "One template with its whole text (plain text and HTML).",
+            "inputSchema": {"type": "object", "properties": {
+                "template": template_ref, "mailbox": mailbox_opt,
+            }, "required": ["template"]},
+            "annotations": {"readOnlyHint": true},
+        },
+        {
+            "name": "create_template",
+            "title": "Save a template",
+            "description": "Saves a new template in a mailbox. Team templates (the default) need the User role and the whole \
+                team sees them; personal ones only this bot. Templates carry no signature.",
+            "inputSchema": {"type": "object", "properties": {
+                "mailbox": mailbox,
+                "name": {"type": "string", "description": "Shown in the Templates menu; unique in the mailbox"},
+                "subject": {"type": "string", "description": "Used when a message has no subject yet (optional)"},
+                "body": {"type": "string", "description": "Plain text; blank lines separate paragraphs"},
+                "body_html": {"type": "string", "description": "Rich text instead of body (sanitized)"},
+                "personal": {"type": "boolean", "description": "Only for this bot (default false: the team's)"},
+            }, "required": ["mailbox", "name"]},
+        },
+        {
+            "name": "update_template",
+            "title": "Edit a template",
+            "description": "Renames a template or changes its subject or text; fields not given stay. Team templates need the User role.",
+            "inputSchema": {"type": "object", "properties": {
+                "template": template_ref, "mailbox": mailbox_opt,
+                "name": {"type": "string", "description": "New name"},
+                "subject": {"type": "string", "description": "New subject; empty string removes it"},
+                "body": {"type": "string"}, "body_html": {"type": "string"},
+            }, "required": ["template"]},
+        },
+        {
+            "name": "delete_template",
+            "title": "Delete a template",
+            "description": "Deletes a template for good. Team templates need the User role.",
+            "inputSchema": {"type": "object", "properties": {"template": template_ref, "mailbox": mailbox_opt}, "required": ["template"]},
+            "annotations": {"destructiveHint": true},
+        },
+        {
+            "name": "apply_template",
+            "title": "Write a draft from a template",
+            "description": "Creates a shared draft (Drafter role or higher) whose text is the template. The template's subject \
+                is used unless subject is given or it is a reply (replies keep \"Re: …\"). With reply_to_thread_id it answers \
+                that conversation: recipients and threading are filled in, as with create_draft. Edit the result with update_draft.",
+            "inputSchema": {"type": "object", "properties": {
+                "template": template_ref,
+                "mailbox": {"type": "string", "description": "Mailbox slug or address; default the template's mailbox"},
+                "to": {"type": "string", "description": "Comma-separated addresses"},
+                "cc": {"type": "string"}, "bcc": {"type": "string"},
+                "subject": {"type": "string", "description": "Instead of the template's subject"},
+                "from": {"type": "string", "description": "One of the mailbox's addresses; default the mailbox address"},
+                "reply_to_thread_id": thread,
+                "reply_to_message_id": {"type": "string", "description": "Message to answer; default the latest"},
+                "reply_all": {"type": "boolean", "description": "For replies: everyone (default) or only the sender"},
+            }, "required": ["template"]},
+        },
+        {
             "name": "update_thread",
             "title": "Organize a conversation",
             "description": "read/unread work with any role; everything else needs the User role.",
@@ -322,6 +392,73 @@ async fn detail(s: &AppState, user: &CurrentUser, mailbox: &str, thread: &str, r
     Ok(threads::detail(State(s.clone()), user.clone(), Path((mailbox.to_string(), thread.to_string())), query(json!({"read": read}))?).await?.0)
 }
 
+/// A new draft's fields from the tool arguments: for a reply, recipients,
+/// subject and threading from the conversation; then whatever was given.
+async fn draft_input(s: &AppState, user: &CurrentUser, mailbox: &str, args: &Value) -> Result<DraftInput, AppError> {
+    let inbox = crate::access::inbox(&s.db, mailbox).await?;
+    let mut input = DraftInput { inbox_id: inbox.id.to_string(), ..Default::default() };
+    if let Some(thread) = arg(args, "reply_to_thread_id") {
+        let d = detail(s, user, mailbox, thread, false).await?;
+        let target = match arg(args, "reply_to_message_id") {
+            Some(mid) => d.messages.iter().find(|m| m.id == mid).ok_or_else(|| AppError::NotFound("Message not found in this conversation".into()))?,
+            None => d.messages.iter().rev().find(|m| !m.is_draft).ok_or_else(|| AppError::NotFound("The conversation has no messages".into()))?,
+        };
+        let all = args.get("reply_all").and_then(Value::as_bool).unwrap_or(true);
+        let r = match all {
+            true if !target.reply_all.from_address.is_empty() => target.reply_all.clone(),
+            false if !target.reply_sender.from_address.is_empty() => target.reply_sender.clone(),
+            true => d.reply_all.clone(),
+            false => d.reply_sender.clone(),
+        };
+        input.thread_id = Some(d.thread_id.clone());
+        input.in_reply_to = r.in_reply_to.clone().or_else(|| Some(target.id.clone()));
+        input.from_address = r.from_address.clone();
+        input.to = r.to.join(", ");
+        input.cc = r.cc.join(", ");
+        input.subject = r.subject.clone();
+    }
+    if let Some(v) = arg(args, "from") { input.from_address = v.to_string(); }
+    if let Some(v) = arg(args, "to") { input.to = v.to_string(); }
+    if let Some(v) = arg(args, "cc") { input.cc = v.to_string(); }
+    if let Some(v) = arg(args, "bcc") { input.bcc = v.to_string(); }
+    if let Some(v) = arg(args, "subject") { input.subject = v.to_string(); }
+    Ok(input)
+}
+
+/// A template by id, or by name in the given mailbox.
+async fn find_template(s: &AppState, user: &CurrentUser, args: &Value) -> Result<TemplateInfo, AppError> {
+    let reference = need(args, "template")?;
+    if uuid::Uuid::parse_str(reference).is_ok() {
+        return templates::get_one(&s.db, user, reference).await;
+    }
+    let mailbox = arg(args, "mailbox").ok_or_else(|| AppError::BadRequest("Give the mailbox too, or the template_id".into()))?;
+    let mut list = templates::list_for(&s.db, user, mailbox).await?;
+    let keys: Vec<(String, String, bool)> = list.iter().map(|t| (t.id.clone(), t.name.clone(), t.personal)).collect();
+    let id = template::pick(&keys, reference).map_err(AppError::NotFound)?.0.clone();
+    let i = list.iter().position(|t| t.id == id).unwrap_or_default();
+    Ok(list.swap_remove(i))
+}
+
+fn template_json(t: &TemplateInfo, full: bool) -> Value {
+    let text = display::html_to_text(&t.body);
+    let mut v = json!({
+        "template_id": t.id, "name": t.name, "personal": t.personal, "subject": t.subject, "can_edit": t.can_edit,
+        "updated_at": iso(t.updated_at), "updated_by": t.updated_by.as_ref().map(|p| &p.email),
+    });
+    if full {
+        v["body"] = json!(text);
+        v["body_html"] = json!(t.body);
+    } else {
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut preview: String = flat.chars().take(160).collect();
+        if preview.len() < flat.len() {
+            preview.push('…');
+        }
+        v["preview"] = json!(preview);
+    }
+    v
+}
+
 async fn call(s: &AppState, user: &CurrentUser, name: &str, args: &Value) -> ToolResult {
     let st = || State(s.clone());
     match name {
@@ -378,34 +515,7 @@ async fn call(s: &AppState, user: &CurrentUser, name: &str, args: &Value) -> Too
             }))
         }
         "create_draft" => {
-            let mailbox = need(args, "mailbox")?;
-            let inbox = crate::access::inbox(&s.db, mailbox).await?;
-            let mut input = DraftInput { inbox_id: inbox.id.to_string(), ..Default::default() };
-            if let Some(thread) = arg(args, "reply_to_thread_id") {
-                let d = detail(s, user, mailbox, thread, false).await?;
-                let target = match arg(args, "reply_to_message_id") {
-                    Some(mid) => d.messages.iter().find(|m| m.id == mid).ok_or_else(|| AppError::NotFound("Message not found in this conversation".into()))?,
-                    None => d.messages.iter().rev().find(|m| !m.is_draft).ok_or_else(|| AppError::NotFound("The conversation has no messages".into()))?,
-                };
-                let all = args.get("reply_all").and_then(Value::as_bool).unwrap_or(true);
-                let r = match all {
-                    true if !target.reply_all.from_address.is_empty() => target.reply_all.clone(),
-                    false if !target.reply_sender.from_address.is_empty() => target.reply_sender.clone(),
-                    true => d.reply_all.clone(),
-                    false => d.reply_sender.clone(),
-                };
-                input.thread_id = Some(d.thread_id.clone());
-                input.in_reply_to = r.in_reply_to.clone().or_else(|| Some(target.id.clone()));
-                input.from_address = r.from_address.clone();
-                input.to = r.to.join(", ");
-                input.cc = r.cc.join(", ");
-                input.subject = r.subject.clone();
-            }
-            if let Some(v) = arg(args, "from") { input.from_address = v.to_string(); }
-            if let Some(v) = arg(args, "to") { input.to = v.to_string(); }
-            if let Some(v) = arg(args, "cc") { input.cc = v.to_string(); }
-            if let Some(v) = arg(args, "bcc") { input.bcc = v.to_string(); }
-            if let Some(v) = arg(args, "subject") { input.subject = v.to_string(); }
+            let mut input = draft_input(s, user, need(args, "mailbox")?, args).await?;
             input.body = body_of(args).unwrap_or_default();
             let d = send::create_draft(st(), user.clone(), Json(input)).await?.0;
             Ok(draft_json(&d))
@@ -438,6 +548,52 @@ async fn call(s: &AppState, user: &CurrentUser, name: &str, args: &Value) -> Too
             };
             let acc = send::send(st(), user.clone(), Json(req)).await?.0;
             Ok(json!({"message": "Sending", "pending_id": acc.pending_id, "send_at": iso(acc.send_at)}))
+        }
+        "list_templates" => {
+            let list = templates::list_for(&s.db, user, need(args, "mailbox")?).await?;
+            Ok(json!({"templates": list.iter().map(|t| template_json(t, false)).collect::<Vec<_>>()}))
+        }
+        "get_template" => Ok(template_json(&find_template(s, user, args).await?, true)),
+        "create_template" => {
+            let req = TemplateInput {
+                name: need(args, "name")?.to_string(),
+                subject: arg(args, "subject").unwrap_or_default().to_string(),
+                body: body_of(args).unwrap_or_default(),
+                personal: args.get("personal").and_then(Value::as_bool).unwrap_or(false),
+            };
+            Ok(template_json(&templates::create_in(&s.db, user, need(args, "mailbox")?, req).await?, true))
+        }
+        "update_template" => {
+            let t = find_template(s, user, args).await?;
+            let req = TemplateUpdate {
+                name: arg(args, "name").map(str::to_string),
+                subject: args.get("subject").and_then(Value::as_str).map(str::to_string),
+                body: body_of(args),
+            };
+            Ok(template_json(&templates::update_one(&s.db, user, &t.id, req).await?, true))
+        }
+        "delete_template" => {
+            let t = find_template(s, user, args).await?;
+            Ok(json!({"message": templates::delete_one(&s.db, user, &t.id).await?.message}))
+        }
+        "apply_template" => {
+            let t = find_template(s, user, args).await?;
+            let mailbox = match arg(args, "mailbox") {
+                Some(m) => {
+                    if crate::access::inbox(&s.db, m).await?.id.to_string() != t.inbox_id {
+                        return Err(AppError::BadRequest("That template belongs to another mailbox".into()));
+                    }
+                    m.to_string()
+                }
+                None => t.inbox_id.clone(),
+            };
+            let mut input = draft_input(s, user, &mailbox, args).await?;
+            if let Some(subject) = template::subject_to_fill(&input.subject, &t.subject) {
+                input.subject = subject;
+            }
+            input.body = t.body.clone();
+            let d = send::create_draft(st(), user.clone(), Json(input)).await?.0;
+            Ok(json!({"template": t.name, "draft": draft_json(&d)}))
         }
         "update_thread" => {
             let mailbox = need(args, "mailbox")?;

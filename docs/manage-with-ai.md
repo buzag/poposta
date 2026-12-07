@@ -36,6 +36,10 @@ can check.
 > [billing@example.com], with a key that expires in [90] days. Put the key
 > in [a file / my password manager's CLI], not in this conversation.
 
+> Save a team template called [Refund policy] in the [support@example.com]
+> mailbox with this text: [...]. Then use it to draft a reply to the latest
+> conversation from [anna@example.com], and leave the draft for me to check.
+
 ## Health and security
 
 > Check my PoPosta server's health with `poposta-server doctor` and explain

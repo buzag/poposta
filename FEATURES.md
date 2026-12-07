@@ -15,6 +15,7 @@ New here? Start with the [README](README.md) and the [install guide](INSTALL.md)
 | Trash and retention | Trash and Spam are emptied automatically 30 days after mail is put there (the list says when, per conversation). A retention rule keeps every message at least 180 days after it was sent or received, also in Trash: set by a PoPosta admin for all mailboxes (Admin → Mailboxes) or per mailbox, or "allow deleting at once". Only Managers can delete forever, and only once the rule allows it. Stalwart's own Trash expiry is switched off so it can't delete mail the rule keeps. |
 | Plus addresses | `inbox+label@` applies a label (or creates it, capped at 200, when a Manager allows it). |
 | Compose | Rich text with attachments, reply-all by default, From limited to the mailbox's addresses, per-mailbox and personal signatures with `{{name}}` / `{{email}}` / `{{inbox}}` (new mailboxes start with a default one; click a tag to insert it), Send and Send & archive, 6-second server-side undo. |
+| Templates | Canned messages, as in Gmail: a name, an optional subject and rich text, never a signature. The Templates button in every message you write inserts one (it becomes the text when nothing is written yet and fills an empty subject; otherwise it goes in at the cursor), saves the draft as a new template, overwrites one with the draft, or deletes one (after a confirmation). **Team** templates belong to a mailbox: everyone in it can use them, its Users and Managers change them. **Only me** templates are personal, per mailbox. Each mailbox has a Templates page to write, rename and delete them, and "Write with it". Bots list, read, create, change, delete and apply them over MCP. |
 | Waiting for reply | Received mail is classified by rules (no LLM): from a person, automatic (Auto-Submitted, List-Id, bulk headers, noreply senders) or a bounce. Conversations in the Inbox whose last message from a person has no answer are Waiting for reply, with a team-wide count. A short "thank you" closes a conversation. Every row in the list carries a badge (not a label) that says why: *Needs reply*, *No reply needed*, *Automatic*, *Bounce* or *Report*, with the reason in its tooltip; the conversation view explains it and offers "It's from a person" or "Mark the sender as automatic". Corrections per sender or @domain are remembered. |
 | Statistics | Per mailbox, last 7 or 30 days: waiting now, median response time in working hours and wall clock (team, you, and per person for PoPosta admins), mail sent, mail received per day (people vs automatic), top automatic senders. Working hours are set once for all mailboxes (Admin → Working hours, with a list of which mailboxes have their own) and a Manager can give a mailbox its own: hours per day of the week, time zone, national public holidays (Nager.Date), extra days off and extra working days with notes, all in one list of days while editing (work a public holiday, add or remove days), and a copy-paste check of the days with any AI chat. |
 | App and notifications | Installable web app (PWA) on iPhone, iPad (iOS 16.4+, Add to Home Screen) and Android, and desktop browsers. Web Push (VAPID, RFC 8291 encryption) when new mail arrives; each person chooses per mailbox: every message, new conversations, assigned to me, or nothing; only mail from people; only during working hours; with or without sender and subject on the lock screen; test notification and device list. |
@@ -32,7 +33,7 @@ New here? Start with the [README](README.md) and the [install guide](INSTALL.md)
 | Admin over MCP | A bot with admin permissions gets the admin tools that match them: domains and DNS records, mailboxes, aliases, members, bots, sign-in provider, server health and audit log. The first one, with full admin rights, is made on first start and left in `/data/poposta/first-admin-key.txt`. |
 | Safety | HTML cleaned with ammonia and shown in a sandboxed iframe with a no-script CSP; remote images blocked until asked, then fetched through a signed proxy. Bot keys stored as hashes. Append-only audit log, including every sign-in and sign-out, with its size on disk and growth per year. |
 | Admin | Mailboxes grouped by domain with storage use, size and a health dot per mailbox; aliases, icons, invites and roles, bots and API keys, sign-in settings, sessions, audit log. Admin pages use the full address (`/admin/mailboxes/info@example.com`), so info@ can exist on several domains. Deleting a mailbox can keep its mail on the mail server. A reconciler repairs Stalwart drift every 5 minutes. |
-| Look | Light and dark themes, side menu or top tabs (Address book, Statistics and Server health at the foot of the menu, or behind ⋮ at the end of the tabs), works on phones. |
+| Look | Light and dark themes, side menu or top tabs (Address book, Templates, Statistics and Server health at the foot of the menu, or behind ⋮ at the end of the tabs), works on phones. |
 
 ## Roles
 
@@ -40,7 +41,7 @@ New here? Start with the [README](README.md) and the [install guide](INSTALL.md)
 | --- | --- |
 | Viewer | Read and search the mailbox, with their own read/unread state. |
 | Drafter | Everything a Viewer can, plus write, edit and discard shared drafts. Can't send: a User reviews and sends. |
-| User | Everything a Drafter can, plus send, label, archive, star, trash, spam and assign. |
+| User | Everything a Drafter can, plus send, label, archive, star, trash, spam and assign, and change team templates. |
 | Manager | Everything a User can, plus manage the mailbox's people, bots and settings, and delete mail forever from Trash or Spam (once the retention rule allows it). |
 | Bot | Viewer, Drafter or User in every mailbox or in chosen ones, through its API key; never a Manager. Admin permissions are separate and chosen one by one. |
 | PoPosta admin | Creates mailboxes, domains and aliases, manages everyone, sees system settings and the audit log. Reads mail only where they are a member. |
@@ -63,7 +64,9 @@ only; the log says where).
 
 **Mailbox tools:** `list_mailboxes`, `list_threads`, `search_threads`,
 `find_contacts`, `get_thread`, `create_draft`, `update_draft`, `delete_draft`, `send_draft`,
-`update_thread`.
+`update_thread`, and for templates `list_templates`, `get_template`, `create_template`,
+`update_template`, `delete_template` and `apply_template` (a new draft or a reply from a
+template). Team templates need the User role to change; personal ones belong to the bot.
 
 **Admin tools:** `server_info` (what is set up and what is missing),
 `list_domains`, `add_domain`, `delete_domain`, `list_all_mailboxes`,

@@ -56,10 +56,14 @@ fn describe(action: &str, reason: Option<&str>) -> String {
         "alias.removed" => "Removed an alias",
         "bot.created" => "Added a bot",
         "bot.deleted" => "Removed a bot",
+        "template.created" => "Created a template",
+        "template.updated" => "Changed a template",
+        "template.deleted" => "Deleted a template",
         other => return humanize(other, r),
     };
     match (action, r) {
-        ("thread.labeled" | "thread.unlabeled" | "thread.assigned" | "label.created" | "alias.added" | "member.invited", Some(r)) => format!("{base}: {r}"),
+        ("thread.labeled" | "thread.unlabeled" | "thread.assigned" | "label.created" | "alias.added" | "member.invited"
+            | "template.created" | "template.updated" | "template.deleted", Some(r)) => format!("{base}: {r}"),
         _ => base.to_string(),
     }
 }

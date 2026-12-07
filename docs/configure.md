@@ -39,6 +39,11 @@ claude mcp add --transport http poposta-admin https://mail.example.com/mcp \
 | `sign_in_settings`, `set_sign_in_provider`, `browser_sign_in_link` | The OpenID Connect provider. |
 | `audit_log` | Who changed what. |
 
+A bot with a role in mailboxes also gets the mailbox tools there:
+conversations, search, contacts, shared drafts and templates (`list_templates`,
+`get_template`, `create_template`, `update_template`, `delete_template`,
+`apply_template` to start a draft or reply from one).
+
 The full API is documented on the server itself: `https://<server>/api/docs`.
 
 Roles in a mailbox: **Viewer** (read), **Drafter** (also drafts, can't send),

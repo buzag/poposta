@@ -31,6 +31,7 @@ mod send;
 mod sender_avatars;
 mod setup;
 mod signatures;
+mod templates;
 mod stats;
 mod threads;
 mod ops;
@@ -225,6 +226,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/inboxes/{inbox}/members", get(admin::inbox_members))
         .route("/inboxes/{inbox}/signature", get(signatures::get))
         .route("/inboxes/{inbox}/signature/mine", put(signatures::put_mine))
+        .route("/inboxes/{inbox}/templates", get(templates::list).post(templates::create))
+        .route("/templates/{id}", get(templates::get).put(templates::update).delete(templates::delete))
         .route("/me/preferences", put(threads::put_preferences))
         .route("/me/avatar", put(activity::set_avatar).delete(activity::remove_avatar))
         .route("/users/{id}/avatar", get(activity::avatar))
