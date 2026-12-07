@@ -214,9 +214,10 @@ async fn fetch_gravatar(hash: &str) -> Option<(String, Vec<u8>)> {
     (bytes.len() <= MAX_PHOTO).then(|| (mime, bytes.to_vec()))
 }
 
-fn resolver() -> Option<&'static hickory_resolver::TokioAsyncResolver> {
-    static R: OnceLock<Option<hickory_resolver::TokioAsyncResolver>> = OnceLock::new();
-    R.get_or_init(|| hickory_resolver::TokioAsyncResolver::tokio_from_system_conf().ok()).as_ref()
+fn resolver() -> Option<&'static crate::dns::Resolver> {
+    static R: OnceLock<Option<crate::dns::Resolver>> = OnceLock::new();
+    // Cached: logos change rarely.
+    R.get_or_init(|| crate::dns::system(false, std::time::Duration::from_secs(5))).as_ref()
 }
 
 /// The logo URL from the domain's BIMI record (the domain itself, then its
@@ -229,9 +230,8 @@ async fn bimi_location(domain: &str) -> Option<String> {
         tries.push(labels[labels.len() - 2..].join("."));
     }
     for d in tries {
-        let Ok(txt) = r.txt_lookup(format!("default._bimi.{d}.")).await else { continue };
-        for rec in txt.iter() {
-            let text: String = rec.txt_data().iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect();
+        let Ok(txt) = crate::dns::txt(r, &format!("default._bimi.{d}")).await else { continue };
+        for text in txt {
             if let Some(l) = bimi_logo(&text) {
                 return Some(l);
             }

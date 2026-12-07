@@ -14,9 +14,7 @@ use crate::AppState;
 use axum::extract::{Path, State};
 use axum::Json;
 use chrono::{DateTime, Utc};
-use hickory_resolver::config::{NameServerConfigGroup, ResolverConfig, ResolverOpts};
-use hickory_resolver::error::ResolveErrorKind;
-use hickory_resolver::TokioAsyncResolver;
+use crate::dns::{self, Resolver};
 use poposta_stalwart::Stalwart;
 use poposta_api_types::{ActionResult, BotScope, DiskUsage, HealthCheck, HealthNotice, HealthStatus, MailboxHealth, MailboxUsage, Role, StorageOverview};
 use serde_json::json;
@@ -176,6 +174,23 @@ impl Disk {
     }
 }
 
+/// Database folders left by the image's Postgres upgrade: `postgres-17`
+/// and the like (not `postgres` itself, nor an upgrade still in progress).
+fn old_postgres_dirs(data: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(data) else { return Vec::new() };
+    let mut out: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let major = name.strip_prefix("postgres-")?;
+            (!major.is_empty() && major.bytes().all(|b| b.is_ascii_digit())).then(|| e.path().display().to_string())
+        })
+        .collect();
+    out.sort();
+    out
+}
+
 pub(crate) fn disks() -> Vec<Disk> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -284,6 +299,17 @@ async fn server_core(db: &sqlx::PgPool, st: &Stalwart, stalwart_url: &str, recor
     }
     if record {
         let _ = sqlx::query("DELETE FROM disk_samples WHERE at < now() - interval '35 days'").execute(db).await;
+    }
+    // The Docker image keeps the old database after a Postgres major upgrade
+    // (/data/postgres-17) so the admin can go back; it doubles the space used.
+    for dir in old_postgres_dirs(std::path::Path::new("/data")) {
+        out.push(check(
+            format!("old-postgres:{dir}"),
+            None,
+            Note,
+            "Old database copy",
+            format!("{dir} is the database from before the Postgres upgrade, kept for going back to the previous PoPosta image. Once everything works, delete it: docker exec <container> rm -rf {dir}"),
+        ));
     }
 
     if stalwart.is_ok() {
@@ -422,16 +448,10 @@ fn queue_summary(msgs: &[QueuedMsg], now: DateTime<Utc>) -> Check {
 // DNS
 // ---------------------------------------------------------------------------
 
-pub(crate) fn resolver() -> Option<&'static TokioAsyncResolver> {
-    static R: OnceLock<Option<TokioAsyncResolver>> = OnceLock::new();
-    R.get_or_init(|| {
-        let (cfg, mut opts) = hickory_resolver::system_conf::read_system_conf().ok()?;
-        // Always ask afresh: a fixed record should show as fixed on the next run.
-        opts.cache_size = 0;
-        opts.timeout = Duration::from_secs(5);
-        Some(TokioAsyncResolver::tokio(cfg, opts))
-    })
-    .as_ref()
+pub(crate) fn resolver() -> Option<&'static Resolver> {
+    static R: OnceLock<Option<Resolver>> = OnceLock::new();
+    // Always ask afresh: a fixed record should show as fixed on the next run.
+    R.get_or_init(|| dns::system(true, Duration::from_secs(5))).as_ref()
 }
 
 /// The records in Stalwart's zone file: (name without the final dot, type, value).
@@ -484,11 +504,7 @@ fn quoted(s: &str) -> String {
 
 async fn txt(name: &str) -> Result<Vec<String>, String> {
     let r = resolver().ok_or("no DNS resolver")?;
-    match r.txt_lookup(format!("{name}.")).await {
-        Ok(l) => Ok(l.iter().map(|t| t.txt_data().iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect()).collect()),
-        Err(e) if matches!(e.kind(), ResolveErrorKind::NoRecordsFound { .. }) => Ok(vec![]),
-        Err(e) => Err(e.to_string()),
-    }
+    dns::txt(r, name).await
 }
 
 fn tag<'a>(record: &'a str, name: &str) -> Option<&'a str> {
@@ -525,11 +541,7 @@ async fn dns_checks(domains: &[poposta_stalwart::DomainDetails]) -> (Vec<Check>,
             .iter()
             .filter_map(|v| v.split_whitespace().last().map(|h| h.trim_end_matches('.').to_lowercase()))
             .collect();
-        let live_mx: Result<Vec<String>, String> = match r.mx_lookup(format!("{dom}.")).await {
-            Ok(l) => Ok(l.iter().map(|m| m.exchange().to_utf8().trim_end_matches('.').to_lowercase()).collect()),
-            Err(e) if matches!(e.kind(), ResolveErrorKind::NoRecordsFound { .. }) => Ok(vec![]),
-            Err(e) => Err(e.to_string()),
-        };
+        let live_mx = dns::mx(r, &dom).await;
         match live_mx {
             Err(e) => out.push(check(format!("mx:{dom}"), dm, Note, "MX record", format!("could not look up: {e}"))),
             Ok(live) => {
@@ -652,10 +664,7 @@ async fn dns_checks(domains: &[poposta_stalwart::DomainDetails]) -> (Vec<Check>,
             if !ips.contains(&ip) {
                 ips.push(ip);
             }
-            let names: Vec<String> = match r.reverse_lookup(ip).await {
-                Ok(l) => l.iter().map(|n| n.to_utf8().trim_end_matches('.').to_lowercase()).collect(),
-                Err(_) => vec![],
-            };
+            let names = dns::ptr(r, ip).await;
             let ok = names.iter().any(|n| n == host);
             out.push(
                 check(
@@ -679,15 +688,13 @@ async fn dns_checks(domains: &[poposta_stalwart::DomainDetails]) -> (Vec<Check>,
 /// those nameservers don't answer with addresses (a CNAME into another zone).
 pub(crate) async fn public_addresses(host: &str) -> Vec<IpAddr> {
     if let Some(r) = authoritative(host).await {
-        if let Ok(l) = r.lookup_ip(format!("{host}.")).await {
-            let ips: Vec<IpAddr> = l.iter().collect();
-            if !ips.is_empty() {
-                return ips;
-            }
+        let ips = dns::ips(&r, host).await;
+        if !ips.is_empty() {
+            return ips;
         }
     }
     match resolver() {
-        Some(r) => r.lookup_ip(format!("{host}.")).await.map(|l| l.iter().collect()).unwrap_or_default(),
+        Some(r) => dns::ips(r, host).await,
         None => vec![],
     }
 }
@@ -699,11 +706,11 @@ pub(crate) async fn public_addresses(host: &str) -> Vec<IpAddr> {
 /// A resolver that asks the nameservers of the zone `name` is in, walking
 /// up until a zone has NS records (some blocklists are served by their
 /// parent domain's: bl.spamcop.net by spamcop.net).
-async fn authoritative(name: &str) -> Option<TokioAsyncResolver> {
+async fn authoritative(name: &str) -> Option<Resolver> {
     let r = resolver()?;
     let mut name = name.to_string();
     let ns = loop {
-        if let Ok(ns) = r.ns_lookup(format!("{name}.")).await {
+        if let Some(ns) = dns::ns(r, &name).await.ok().filter(|ns| !ns.is_empty()) {
             break ns;
         }
         match name.split_once('.') {
@@ -713,33 +720,27 @@ async fn authoritative(name: &str) -> Option<TokioAsyncResolver> {
     };
     let mut ips: Vec<IpAddr> = Vec::new();
     for n in ns.iter().take(3) {
-        if let Ok(a) = r.ipv4_lookup(n.0.clone()).await {
-            ips.extend(a.iter().map(|x| IpAddr::V4(x.0)));
+        if let Ok(a) = dns::a(r, n).await {
+            ips.extend(a.into_iter().map(IpAddr::V4));
         }
     }
     if ips.is_empty() {
         return None;
     }
-    let mut opts = ResolverOpts::default();
-    opts.cache_size = 0;
-    opts.timeout = Duration::from_secs(3);
-    opts.attempts = 1;
-    opts.use_hosts_file = false;
-    Some(TokioAsyncResolver::tokio(ResolverConfig::from_parts(None, vec![], NameServerConfigGroup::from_ips_clear(&ips, 53, true)), opts))
+    dns::servers(&ips, Duration::from_secs(3))
 }
 
 /// Listed (Some(codes)), not listed (Some(empty)) or no answer (None).
 /// 127.255.255.x (Spamhaus) and 127.0.0.1 (URIBL) mean "query refused".
-async fn query_list(r: &TokioAsyncResolver, name: &str) -> Option<Vec<String>> {
-    match r.ipv4_lookup(format!("{name}.")).await {
+async fn query_list(r: &Resolver, name: &str) -> Option<Vec<String>> {
+    match dns::a(r, name).await {
         Ok(l) => {
-            let codes: Vec<String> = l.iter().map(|a| a.0.to_string()).collect();
+            let codes: Vec<String> = l.iter().map(|a| a.to_string()).collect();
             if codes.iter().any(|c| c.starts_with("127.255.") || c == "127.0.0.1") {
                 return None;
             }
             Some(codes.into_iter().filter(|c| c.starts_with("127.")).collect())
         }
-        Err(e) if matches!(e.kind(), ResolveErrorKind::NoRecordsFound { .. }) => Some(vec![]),
         Err(_) => None,
     }
 }
@@ -747,8 +748,8 @@ async fn query_list(r: &TokioAsyncResolver, name: &str) -> Option<Vec<String>> {
 /// The list's own nameservers if they answer its test entry, else the
 /// system resolver if that does (lists that refuse public resolvers answer
 /// it with a "refused" code, which `query_list` treats as no answer).
-async fn verified_resolver(zone: &str, test: &str) -> Option<TokioAsyncResolver> {
-    let works = |r: TokioAsyncResolver| async move {
+async fn verified_resolver(zone: &str, test: &str) -> Option<Resolver> {
+    let works = |r: Resolver| async move {
         let ok = query_list(&r, &format!("{test}.{zone}")).await.is_some_and(|c| !c.is_empty());
         ok.then_some(r)
     };
@@ -773,7 +774,7 @@ async fn blocklist_checks(ips: &[IpAddr], domains: &[String]) -> Vec<Check> {
         subjects.push((DOMAIN_LISTS, d.clone(), d.clone(), Some(d.clone())));
     }
     // Per list: a resolver that answered the list's test entry, or None.
-    let mut cache: HashMap<&str, Option<TokioAsyncResolver>> = HashMap::new();
+    let mut cache: HashMap<&str, Option<Resolver>> = HashMap::new();
     for (lists, query, shown, domain) in subjects {
         for (zone, test) in lists {
             if !cache.contains_key(zone) {
@@ -1001,6 +1002,18 @@ pub async fn run_now(State(s): State<AppState>, user: CurrentUser) -> ApiResult<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_postgres_folders() {
+        let d = std::env::temp_dir().join(format!("poposta-oldpg-{}", std::process::id()));
+        for name in ["postgres", "postgres-17", "postgres-18.upgrading", "postgres-upgrade-failed", "acme"] {
+            std::fs::create_dir_all(d.join(name)).unwrap();
+        }
+        std::fs::write(d.join("postgres-16"), "a file, not a folder").unwrap();
+        assert_eq!(old_postgres_dirs(&d), vec![d.join("postgres-17").display().to_string()]);
+        assert!(old_postgres_dirs(&d.join("missing")).is_empty());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
 
     #[test]
     fn zone_file() {

@@ -48,7 +48,7 @@ rand = "0.8"
 base64 = "0.22"
 url = "2"
 percent-encoding = "2"
-hickory-resolver = { version = "0.24", default-features = false, features = ["tokio-runtime", "system-config"] }
+hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio", "system-config"] }
 time = "0.3"
 libc = "0.2"
 chrono-tz = "0.10"

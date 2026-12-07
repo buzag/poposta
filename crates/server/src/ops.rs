@@ -217,19 +217,12 @@ async fn lookup(name: &str, v6: bool) -> Vec<IpAddr> {
 
 async fn reverse(ip: IpAddr) -> Vec<String> {
     let Some(r) = health::resolver() else { return vec![] };
-    match r.reverse_lookup(ip).await {
-        Ok(l) => l.iter().map(|n| n.to_utf8().trim_end_matches('.').to_lowercase()).collect(),
-        Err(_) => vec![],
-    }
+    crate::dns::ptr(r, ip).await
 }
 
 async fn mx(domain: &str) -> Result<Vec<String>, String> {
     let r = health::resolver().ok_or("no DNS resolver")?;
-    match r.mx_lookup(format!("{domain}.")).await {
-        Ok(l) => Ok(l.iter().map(|m| m.exchange().to_utf8().trim_end_matches('.').to_lowercase()).collect()),
-        Err(e) if matches!(e.kind(), hickory_resolver::error::ResolveErrorKind::NoRecordsFound { .. }) => Ok(vec![]),
-        Err(e) => Err(e.to_string()),
-    }
+    crate::dns::mx(r, domain).await
 }
 
 fn gb(bytes: i64) -> String {

@@ -348,12 +348,8 @@ async fn after_read(db: &sqlx::PgPool, domain: &str) -> String {
 async fn own_ips(domain: &str) -> HashSet<IpAddr> {
     let mut out = HashSet::new();
     let Some(r) = crate::health::resolver() else { return out };
-    if let Ok(mx) = r.mx_lookup(format!("{domain}.")).await {
-        for m in mx.iter() {
-            if let Ok(ips) = r.lookup_ip(m.exchange().to_utf8()).await {
-                out.extend(ips.iter());
-            }
-        }
+    for m in crate::dns::mx(r, domain).await.unwrap_or_default() {
+        out.extend(crate::dns::ips(r, &m).await);
     }
     out
 }

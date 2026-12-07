@@ -14,6 +14,7 @@ mod contacts;
 mod auth;
 mod bots;
 mod config;
+mod dns;
 mod error;
 mod firstadmin;
 mod health;
