@@ -390,10 +390,15 @@ impl Stalwart {
     pub async fn set_default_certificate(&self, names: &[String], chain_pem: &str, key_pem: &str) -> Result<bool> {
         let aid = self.admin_account_id().await?;
         let r = self
-            .admin(vec![json!(["x:SystemSettings/get", {"accountId": aid, "properties": ["defaultCertificateId", "defaultHostname"]}, "0"])])
+            .admin(vec![json!(["x:SystemSettings/get", {"accountId": aid, "ids": ["singleton"], "properties": ["defaultCertificateId", "defaultHostname"]}, "0"])])
             .await?;
         let settings = list(r.get("0")?).into_iter().next().unwrap_or_default();
         let hostname = s(&settings["defaultHostname"]).to_lowercase();
+        if hostname.is_empty() {
+            // Stalwart 1.2.4 returns nothing for a singleton get without
+            // ids: report it instead of silently skipping the certificate.
+            return Err(Error::Unexpected("Stalwart returned no system settings (default hostname unknown)".into()));
+        }
         if !names.iter().any(|n| n.eq_ignore_ascii_case(&hostname)) {
             return Ok(false);
         }
