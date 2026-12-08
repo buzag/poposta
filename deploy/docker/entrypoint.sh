@@ -107,21 +107,21 @@ upgrade_postgres() {
   rm -rf "$work" "$failed"
   # pg_upgrade needs a cleanly stopped old server; after a crash or a kill,
   # start and stop it once so it can recover.
-  if ! gosu postgres "$old_bin/pg_controldata" "$PGDATA" | grep -q '^Database cluster state: *shut down$'; then
+  if ! run-as postgres "$old_bin/pg_controldata" "$PGDATA" | grep -q '^Database cluster state: *shut down$'; then
     log "the old database wasn't shut down cleanly; letting Postgres $old recover it first"
-    gosu postgres "$old_bin/pg_ctl" -D "$PGDATA" -w -l "$tmp/recover.log" -o "-c listen_addresses= -c unix_socket_directories=$tmp" start >/dev/null \
-      && gosu postgres "$old_bin/pg_ctl" -D "$PGDATA" -w -m fast stop >/dev/null \
+    run-as postgres "$old_bin/pg_ctl" -D "$PGDATA" -w -l "$tmp/recover.log" -o "-c listen_addresses= -c unix_socket_directories=$tmp" start >/dev/null \
+      && run-as postgres "$old_bin/pg_ctl" -D "$PGDATA" -w -m fast stop >/dev/null \
       || { cat "$tmp/recover.log" >&2; die "Postgres $old could not open the old database to recover it; it is unchanged"; }
   fi
   # New clusters have data checksums by default; pg_upgrade needs the same setting as the old one.
   local checksums=--no-data-checksums
-  gosu postgres "$old_bin/pg_controldata" "$PGDATA" | grep -q '^Data page checksum version: *[1-9]' && checksums=--data-checksums
+  run-as postgres "$old_bin/pg_controldata" "$PGDATA" | grep -q '^Data page checksum version: *[1-9]' && checksums=--data-checksums
 
   local pwfile="$tmp/pw"
   printf '%s\n' "$PG_PASSWORD" > "$pwfile"; chown postgres "$pwfile"; chmod 600 "$pwfile"
   install -d -o postgres -g postgres -m 700 "$work"
-  if gosu postgres "$new_bin/initdb" -D "$work" -U poposta --pwfile="$pwfile" --auth=scram-sha-256 --encoding=UTF8 "$checksums" >/dev/null \
-     && (cd "$tmp" && gosu postgres env PGPASSWORD="$PG_PASSWORD" "$new_bin/pg_upgrade" --copy \
+  if run-as postgres "$new_bin/initdb" -D "$work" -U poposta --pwfile="$pwfile" --auth=scram-sha-256 --encoding=UTF8 "$checksums" >/dev/null \
+     && (cd "$tmp" && run-as postgres env PGPASSWORD="$PG_PASSWORD" "$new_bin/pg_upgrade" --copy \
            -b "$old_bin" -B "$new_bin" -d "$PGDATA" -D "$work" -U poposta -s "$tmp" >"$tmp/pg_upgrade.log" 2>&1); then
     # Old folder out first: if this stops halfway, the next start finishes it (below).
     mv "$PGDATA" "$keep"
@@ -156,10 +156,10 @@ if [[ -z ${DATABASE_URL:-} ]]; then
     log "initialising Postgres"
     install -d -o postgres -g postgres -m 700 "$PGDATA"
     pwfile=$(mktemp); chown postgres "$pwfile"; printf '%s\n' "$PG_PASSWORD" > "$pwfile"
-    gosu postgres initdb -D "$PGDATA" -U poposta --pwfile="$pwfile" --auth=scram-sha-256 --encoding=UTF8 >/dev/null
+    run-as postgres initdb -D "$PGDATA" -U poposta --pwfile="$pwfile" --auth=scram-sha-256 --encoding=UTF8 >/dev/null
     rm -f "$pwfile"
   fi
-  gosu postgres postgres -D "$PGDATA" -c listen_addresses=127.0.0.1 -c shared_buffers=128MB &
+  run-as postgres postgres -D "$PGDATA" -c listen_addresses=127.0.0.1 -c shared_buffers=128MB &
   PG_PID=$!
   PIDS+=("$PG_PID")
   export PGPASSWORD=$PG_PASSWORD
@@ -192,7 +192,7 @@ if [[ -z ${STALWART_URL:-} ]]; then
     [[ -f $STALWART_CONF ]] && die "$STALWART_CONF exists but $STALWART_ADMIN_FILE is missing; restore it from a backup"
     log "setting up Stalwart (first start)"
     STALWART_RECOVERY_ADMIN="admin:$STALWART_RECOVERY_PASSWORD" \
-      gosu stalwart stalwart --config "$STALWART_CONF" &
+      run-as stalwart stalwart --config "$STALWART_CONF" &
     boot_pid=$!
     # Postgres when STALWART_DATABASE_URL is set (the bundled one, above),
     # else RocksDB in /data/stalwart/db.
@@ -202,7 +202,7 @@ if [[ -z ${STALWART_URL:-} ]]; then
       || { kill "$boot_pid" 2>/dev/null; die "Stalwart setup failed"; }
     kill -TERM "$boot_pid"; wait "$boot_pid" || true
   fi
-  gosu stalwart stalwart --config "$STALWART_CONF" &
+  run-as stalwart stalwart --config "$STALWART_CONF" &
   STALWART_PID=$!
   PIDS+=("$STALWART_PID")
 fi
@@ -217,7 +217,7 @@ if [[ $(poposta-server stalwart-free-https-port) == restart && -n ${STALWART_PID
   log "restarting Stalwart to free port 443"
   kill -TERM "$STALWART_PID"; wait "$STALWART_PID" || true
   keep=(); for pid in "${PIDS[@]}"; do [[ $pid == "$STALWART_PID" ]] || keep+=("$pid"); done; PIDS=("${keep[@]}")
-  gosu stalwart stalwart --config "$STALWART_CONF" &
+  run-as stalwart stalwart --config "$STALWART_CONF" &
   STALWART_PID=$!
   PIDS+=("$STALWART_PID")
 fi
@@ -226,7 +226,7 @@ fi
 unset STALWART_RECOVERY_PASSWORD PG_PASSWORD STALWART_DATABASE_URL
 
 # --- PoPosta -------------------------------------------------------------------
-gosu poposta poposta-server &
+run-as poposta poposta-server &
 PIDS+=("$!")
 
 shutdown() {

@@ -62,6 +62,25 @@ If a tag build fails, fix it on `main`, delete the tag
 (`git push origin :v0.4.2 && git tag -d v0.4.2`) and tag again. Once a
 release is published, don't move its tag: make a new patch release.
 
+## Rebuilds
+
+Every Monday `.github/workflows/image-scan.yml` scans the latest release
+image with Trivy. When Debian has fixes for high or critical findings in its
+packages, it starts the Release workflow on that release's tag with
+`rebuild=true`: the same code is built again with that day's Debian updates
+and pushed under the same tags (`0.5.2`, `0.5`, `latest`), and a line under
+"Image rebuilds" in the release notes says when and which packages. No new
+version, no new tarballs. A rebuild runs the workflow and Dockerfile as they
+are at the tag, so this works for releases from 0.5.2 on.
+
+Findings a rebuild can't fix (in a program the image ships) show as warnings
+in the scan's run: those need a new patch release. To rebuild by hand: Actions
+→ Image scan → Run workflow with "Rebuild even if nothing fixable is found",
+or Actions → Release → Run workflow on the tag with `rebuild` ticked.
+
+Every build installs the Debian updates of its day (`APT_REFRESH` in the
+Dockerfile), so a new release is never behind either.
+
 ## Stalwart
 
 The image pins Stalwart with `ARG STALWART_VERSION` in the `Dockerfile`; the

@@ -1,0 +1,72 @@
+# Weekly check of the latest release image. See RELEASING.md ("Rebuilds").
+#
+# Trivy scans it for high and critical findings that have a fix. Fixes in
+# Debian packages only need a rebuild: this starts release.yml on the release
+# tag with rebuild=true (same version and tags, today's Debian updates, a line
+# in the release notes). Findings a rebuild can't fix (in a program we ship)
+# show as warnings here: they need a new PoPosta release.
+name: Image scan
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"   # Mondays 05:17 UTC
+  workflow_dispatch:
+    inputs:
+      rebuild:
+        description: "Rebuild even if nothing fixable is found"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write   # to start release.yml
+
+env:
+  TRIVY: aquasec/trivy:0.77.0
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Scan the latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE: ${{ inputs.rebuild }}
+        run: |
+          tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          image="ghcr.io/${GITHUB_REPOSITORY}:${tag#v}"
+          echo "Scanning $image"
+          docker run --rm "$TRIVY" image --quiet --scanners vuln --ignore-unfixed \
+            --severity HIGH,CRITICAL --format json "$image" > scan.json
+          # class, package, installed, fixed, severity, id, file
+          jq -r '.Results[]? | .Class as $c | .Target as $t | .Vulnerabilities[]?
+                 | [$c, .PkgName, .InstalledVersion, .FixedVersion, .Severity, .VulnerabilityID, $t] | @tsv' \
+            scan.json | sort -u > found.tsv
+
+          {
+            echo "### $image"
+            echo
+            if [ -s found.tsv ]; then
+              echo "| Where | Package | Installed | Fixed in | Severity | Finding | File |"
+              echo "| --- | --- | --- | --- | --- | --- | --- |"
+              sed 's/\t/ | /g; s/^/| /; s/$/ |/' found.tsv
+            else
+              echo "No high or critical findings with a fix."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          awk -F'\t' '$1 != "os-pkgs" { print "::warning::" $7 ": " $2 " " $3 " (" $6 ", " $5 "): fixed in " $4 "; needs a new PoPosta release" }' found.tsv
+
+          # Debian packages with a fix: a rebuild picks them up.
+          reason=$(awk -F'\t' '$1 == "os-pkgs" { print $2 " " $4 }' found.tsv | sort -u | paste -sd, - | sed 's/,/, /g')
+          if [ -z "$reason" ] && [ "$FORCE" != true ]; then
+            echo "Nothing a rebuild would fix."
+            exit 0
+          fi
+          if [ -n "$reason" ]; then reason="Debian updates: $reason"; else reason="rebuilt by hand"; fi
+          echo "Rebuilding $tag: $reason"
+          # Runs release.yml as it is at that tag: releases from 0.5.2 on have
+          # the rebuild input.
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag" \
+            -f rebuild=true -f reason="$reason"
+          echo "Started a rebuild of $tag (Actions → Release)." >> "$GITHUB_STEP_SUMMARY"

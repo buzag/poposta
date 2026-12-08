@@ -44,12 +44,21 @@ FROM postgres:18-trixie
 LABEL org.opencontainers.image.title="PoPosta" \
       org.opencontainers.image.source="https://github.com/buzag/poposta" \
       org.opencontainers.image.licenses="FSL-1.1-ALv2"
+# Changes with every build date (set by the release workflow), so a rebuild
+# of the same version installs the Debian security updates of that day
+# instead of reusing the cached layer.
+ARG APT_REFRESH=unset
 # Postgres 17 as well, only for pg_upgrade: the entrypoint converts the data
 # of installs from PoPosta 0.4 and older (Postgres 17) on their first start.
-RUN sed -i 's/ main 18$/ main 18 17/' /etc/apt/sources.list.d/pgdg.list \
+# Debian updates since the base image was built go in too; gosu (replaced by
+# run-as) and gnupg (unused here) only add findings to image scans.
+RUN echo "packages as of $APT_REFRESH" \
+ && sed -i 's/ main 18$/ main 18 17/' /etc/apt/sources.list.d/pgdg.list \
  && apt-get update \
+ && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends tini ca-certificates curl libcap2-bin postgresql-17 \
- && rm -rf /var/lib/apt/lists/* \
+ && apt-get purge -y --auto-remove gnupg dirmngr gpg-agent gpgsm gpg gpgconf gnupg-l10n \
+ && rm -rf /var/lib/apt/lists/* /usr/local/bin/gosu \
  && useradd --system --home-dir /data --shell /usr/sbin/nologin stalwart \
  && useradd --system --home-dir /data --shell /usr/sbin/nologin poposta
 COPY --from=stalwart /usr/local/bin/stalwart /usr/local/bin/stalwart
@@ -63,7 +72,8 @@ RUN setcap cap_net_bind_service=+ep /usr/local/lib/poposta/poposta-server
 COPY deploy/docker/poposta-server.sh /usr/local/bin/poposta-server
 COPY --from=build /out/site /opt/poposta/site
 COPY deploy/docker/entrypoint.sh /usr/local/bin/poposta-entrypoint
-RUN chmod 755 /usr/local/bin/poposta-entrypoint /usr/local/bin/poposta-server
+COPY deploy/docker/run-as.sh /usr/local/bin/run-as
+RUN chmod 755 /usr/local/bin/poposta-entrypoint /usr/local/bin/poposta-server /usr/local/bin/run-as
 
 ENV LEPTOS_SITE_ROOT=/opt/poposta/site \
     LEPTOS_SITE_PKG_DIR=pkg \

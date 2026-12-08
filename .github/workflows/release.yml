@@ -6,6 +6,9 @@
 # - Tag vX.Y.Z:   images :X.Y.Z, :X.Y, :X (from 1.0 on) and :latest, plus a
 #                 GitHub Release with a tarball per architecture and SHA256SUMS.
 #                 A tag with a hyphen (v0.3.0-rc.1) is a pre-release: no :latest.
+# - Rebuild (run on a release tag with rebuild=true, normally by
+#   image-scan.yml): the same images again with today's Debian updates, a
+#   line in the release notes; no new release or tarballs.
 #
 # Both architectures build natively (ubuntu-24.04 and ubuntu-24.04-arm), then
 # one multi-arch manifest gets the tags.
@@ -18,6 +21,15 @@ on:
     # Docs and repo config on main need no new image (tags always build).
     paths-ignore: ["docs/**", "**.md", "tools/**", ".github/workflows/check.yml", ".github/workflows/docs.yml"]
   workflow_dispatch:
+    inputs:
+      rebuild:
+        description: "Rebuild a published release with today's Debian updates (choose its tag above)"
+        type: boolean
+        default: false
+      reason:
+        description: "For the release notes, e.g. the updated packages"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -43,6 +55,13 @@ jobs:
           git clone --quiet --depth 1 --branch "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           echo "BUILD=${GITHUB_SHA::12}" >> "$GITHUB_ENV"
+      - name: A rebuild needs a release tag
+        if: inputs.rebuild
+        run: |
+          case "$GITHUB_REF" in refs/tags/v*) ;; *) echo "::error::choose the release tag to rebuild, not $GITHUB_REF"; exit 1 ;; esac
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: The tag matches the version in Cargo.toml
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
@@ -75,6 +94,7 @@ jobs:
           git clone --quiet --depth 1 --branch "$GITHUB_REF_NAME" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           echo "BUILD=${GITHUB_SHA::12}" >> "$GITHUB_ENV"
+          echo "APT_REFRESH=$(date -u +%F)" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -90,7 +110,9 @@ jobs:
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
-          build-args: POPOSTA_BUILD=${{ env.BUILD }}
+          build-args: |
+            POPOSTA_BUILD=${{ env.BUILD }}
+            APT_REFRESH=${{ env.APT_REFRESH }}
           labels: ${{ steps.meta.outputs.labels }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.arch }}
@@ -109,17 +131,19 @@ jobs:
 
       # Release tarball: the same build stage, now cached, exported as files.
       - name: Export the binary and site
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && !inputs.rebuild
         uses: docker/build-push-action@v6
         with:
           context: .
           target: dist
           platforms: linux/${{ matrix.arch }}
-          build-args: POPOSTA_BUILD=${{ env.BUILD }}
+          build-args: |
+            POPOSTA_BUILD=${{ env.BUILD }}
+            APT_REFRESH=${{ env.APT_REFRESH }}
           outputs: type=local,dest=dist
           cache-from: type=gha,scope=${{ matrix.arch }}
       - name: Pack the tarball
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && !inputs.rebuild
         run: |
           name="poposta-${GITHUB_REF_NAME}-linux-${{ matrix.triple }}"
           mkdir "$name"
@@ -130,7 +154,7 @@ jobs:
           "$name/poposta-server" --version
           tar -czf "$name.tar.gz" "$name"
       - uses: actions/upload-artifact@v4
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && !inputs.rebuild
         with:
           name: tarball-${{ matrix.arch }}
           path: poposta-*.tar.gz
@@ -185,7 +209,7 @@ jobs:
       - run: docker buildx imagetools inspect "${{ env.IMAGE }}:${{ steps.meta.outputs.version }}"
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && !inputs.rebuild
     needs: image
     runs-on: ubuntu-24.04
     permissions:
@@ -242,3 +266,23 @@ jobs:
             | curl -fsS -o /dev/null -X PATCH -H "Authorization: JWT $jwt" -H 'Content-Type: application/json' \
                 --data @- "https://hub.docker.com/v2/repositories/$repo/"
           echo "Docker Hub description updated"
+
+  # A rebuild changes the images behind the release's tags: say so in its notes.
+  rebuilt:
+    if: inputs.rebuild
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Note the rebuild in the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REASON: ${{ inputs.reason }}
+        run: |
+          body=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
+          if ! grep -q '^## Image rebuilds' <<< "$body"; then
+            body+=$'\n\n## Image rebuilds\n\nThe same PoPosta code, rebuilt with Debian security updates. Pull the image again to get them.\n'
+          fi
+          body+=$'\n'"- $(date -u +%F): ${REASON:-Debian updates}"
+          gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --notes "$body"

@@ -195,11 +195,11 @@ gunzip -c poposta-2026-12-06-030000.sql.gz | docker run --rm -i --entrypoint bas
   set -e; export PGDATA=/data/postgres PGPASSWORD=$(sed -n "s/^PG_PASSWORD=//p" /data/secrets.env)
   if [ ! -s $PGDATA/PG_VERSION ]; then
     install -d -o postgres -g postgres -m 700 $PGDATA; echo "$PGPASSWORD" > /tmp/pw; chown postgres /tmp/pw
-    gosu postgres initdb -D $PGDATA -U poposta --pwfile=/tmp/pw --auth=scram-sha-256 --encoding=UTF8 >/dev/null
+    setpriv --reuid=postgres --regid=postgres --init-groups initdb -D $PGDATA -U poposta --pwfile=/tmp/pw --auth=scram-sha-256 --encoding=UTF8 >/dev/null
   fi
-  gosu postgres pg_ctl -D $PGDATA -o "-c listen_addresses=127.0.0.1" -w start >/dev/null
+  setpriv --reuid=postgres --regid=postgres --init-groups pg_ctl -D $PGDATA -o "-c listen_addresses=127.0.0.1" -w start >/dev/null
   psql -q -h 127.0.0.1 -U poposta -d postgres >/dev/null
-  gosu postgres pg_ctl -D $PGDATA -m fast -w stop >/dev/null'
+  setpriv --reuid=postgres --regid=postgres --init-groups pg_ctl -D $PGDATA -m fast -w stop >/dev/null'
 ```
 
 **3. Incremental backups only: put the mail files back** (same idea: Postgres
@@ -208,9 +208,9 @@ alone, then `restore-mail-files`):
 ```bash
 docker run --rm --entrypoint bash -v poposta:/data ghcr.io/buzag/poposta:0.4.2 -c '
   set -e
-  gosu postgres pg_ctl -D /data/postgres -o "-c listen_addresses=127.0.0.1" -w start >/dev/null
+  setpriv --reuid=postgres --regid=postgres --init-groups pg_ctl -D /data/postgres -o "-c listen_addresses=127.0.0.1" -w start >/dev/null
   poposta-server restore-mail-files 2026-12-06-030000
-  gosu postgres pg_ctl -D /data/postgres -m fast -w stop >/dev/null'
+  setpriv --reuid=postgres --regid=postgres --init-groups pg_ctl -D /data/postgres -m fast -w stop >/dev/null'
 ```
 
 **4. Start the container** with the same `docker run` command as before
