@@ -8,8 +8,9 @@ For AI agents and admins. Index: [llms.txt](https://poposta.com/llms.txt).
   with release notes. Images: `ghcr.io/buzag/poposta:X.Y.Z`, `:X.Y` (follows
   patch releases of that line) and `:latest`. Also on Docker Hub as
   `poposta/poposta`.
-- When Debian publishes security fixes for packages in the image, the latest
-  release is rebuilt with them under the same tags (checked weekly; the
+- When Debian publishes security fixes for packages in the image, or Postgres
+  a bug-fix release, the latest release is rebuilt with them under the same
+  tags (checked weekly; the
   release notes list each rebuild under *Image rebuilds*). Same PoPosta code:
   `docker pull` and start the container again to get them.
 - Before 1.0, a new minor version (0.3 → 0.4) can change behaviour: read its

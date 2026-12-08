@@ -66,10 +66,11 @@ release is published, don't move its tag: make a new patch release.
 
 Every Monday `.github/workflows/image-scan.yml` scans the latest release
 image with Trivy. When Debian has fixes for high or critical findings in its
-packages, it starts the Release workflow on that release's tag with
+packages, or the base image (`postgres:18-trixie`: Postgres bug-fix releases,
+Debian updates) is newer than the release image, it starts the Release workflow on that release's tag with
 `rebuild=true`: the same code is built again with that day's Debian updates
 and pushed under the same tags (`0.5.2`, `0.5`, `latest`), and a line under
-"Image rebuilds" in the release notes says when and which packages. No new
+"Image rebuilds" in the release notes says when and why. No new
 version, no new tarballs. A rebuild runs the workflow and Dockerfile as they
 are at the tag, so this works for releases from 0.5.2 on.
 
