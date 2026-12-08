@@ -1,4 +1,4 @@
-//! The live action log of the mailbox you are in: mail coming in, replies
+//! The live action log of the mailbox you are in: mail coming in, mail
 //! going out (with how long the customer waited), and what colleagues and
 //! bots did to conversations. Sign-ins and personal read state are left out.
 
@@ -24,8 +24,8 @@ pub fn ActivityPanel(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> im
         let timer = StoredValue::new_local(Some(timer));
         on_cleanup(move || timer.update_value(|t| drop(t.take())));
     }
-    // Replies to people by default; "Everything" adds incoming mail and the
-    // team's other actions. Remembered in this browser.
+    // Sent mail (replies and new messages) by default; "Everything" adds
+    // incoming mail and the team's other actions. Remembered in this browser.
     let replies_only = RwSignal::new(true);
     Effect::new(move |_| {
         if util::get_pref("activity_filter").as_deref() == Some("all") {
@@ -34,7 +34,7 @@ pub fn ActivityPanel(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> im
     });
     let set_filter = move |replies: bool| {
         replies_only.set(replies);
-        util::set_pref("activity_filter", if replies { "replies" } else { "all" });
+        util::set_pref("activity_filter", if replies { "sent" } else { "all" });
     };
     let seq = StoredValue::new(0u64);
     Effect::new(move |_| {
@@ -49,7 +49,7 @@ pub fn ActivityPanel(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> im
         seq.update_value(|n| *n += 1);
         let mine = seq.get_value();
         spawn_local(async move {
-            let filter = if replies { "&replies=true" } else { "" };
+            let filter = if replies { "&sent=true" } else { "" };
             let res = api::get::<Vec<ActivityItem>>(&format!("/inboxes/{}/activity?limit=50{filter}", api::enc(&s))).await;
             if seq.get_value() != mine {
                 return;
@@ -79,9 +79,9 @@ pub fn ActivityPanel(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> im
             </header>
             <div class="activity-filter" role="group" aria-label="Show">
                 <button type="button" class:active=move || replies_only.get() aria-pressed=move || replies_only.get().to_string()
-                    title="The team's replies to mail from people" on:click=move |_| set_filter(true)>"Replies"</button>
+                    title="Mail the team sent: replies and new messages" on:click=move |_| set_filter(true)>"Sent"</button>
                 <button type="button" class:active=move || !replies_only.get() aria-pressed=move || (!replies_only.get()).to_string()
-                    title="Incoming mail, replies and everything the team did" on:click=move |_| set_filter(false)>"Everything"</button>
+                    title="Incoming mail, sent mail and everything the team did" on:click=move |_| set_filter(false)>"Everything"</button>
             </div>
             <div class="activity-list">
                 {move || {
@@ -91,7 +91,7 @@ pub fn ActivityPanel(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> im
                     match items.get() {
                         None if failed.get() => view! { <p class="activity-empty">"Could not load the activity."</p> }.into_any(),
                         None => view! { <p class="activity-empty">"Loading…"</p> }.into_any(),
-                        Some(v) if v.is_empty() && replies_only.get() => view! { <p class="activity-empty">"No replies to people yet."</p> }.into_any(),
+                        Some(v) if v.is_empty() && replies_only.get() => view! { <p class="activity-empty">"Nothing sent from this mailbox yet."</p> }.into_any(),
                         Some(v) if v.is_empty() => view! { <p class="activity-empty">"Nothing has happened here yet."</p> }.into_any(),
                         Some(v) => {
                             let s = slug.get_untracked();

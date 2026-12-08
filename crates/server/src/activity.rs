@@ -24,6 +24,9 @@ pub struct ActivityQuery {
     /// automatic mail, no other actions).
     #[serde(default)]
     replies: bool,
+    /// Only mail the team sent: replies and new messages.
+    #[serde(default)]
+    sent: bool,
 }
 
 /// What an audit action says in the feed.
@@ -115,7 +118,7 @@ type AuditRow = (
 pub async fn feed(State(s): State<AppState>, user: CurrentUser, Path(inbox): Path<String>, Query(q): Query<ActivityQuery>) -> ApiResult<Json<Vec<ActivityItem>>> {
     let (inbox, _) = access::require(&s.db, &user, &inbox, Role::Viewer).await?;
     let limit = q.limit.unwrap_or(40).clamp(1, 200);
-    let received: Vec<(DateTime<Utc>, Option<String>, String, String, String, String)> = if q.replies {
+    let received: Vec<(DateTime<Utc>, Option<String>, String, String, String, String)> = if q.replies || q.sent {
         Vec::new()
     } else {
         sqlx::query_as(
@@ -133,6 +136,8 @@ pub async fn feed(State(s): State<AppState>, user: CurrentUser, Path(inbox): Pat
         " AND a.action = 'message.sent' AND EXISTS (SELECT 1 FROM mail_index h
             WHERE h.inbox_id = a.inbox_id AND h.thread_id = a.thread_id AND NOT h.is_sent AND NOT h.is_draft
               AND h.kind = 'human' AND h.received_at < a.at)"
+    } else if q.sent {
+        " AND a.action = 'message.sent'"
     } else {
         ""
     };
