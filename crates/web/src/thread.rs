@@ -35,6 +35,7 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
     let thread_id = Memo::new(move |_| thread_id.get());
 
     let detail = RwSignal::new(None::<ThreadDetail>);
+    let thread_messages = Memo::new(move |_| detail.with(|d| d.as_ref().map(|d| (d.inbox_slug.clone(), d.messages.clone()))));
     let error = RwSignal::new(None::<String>);
     let resize = window_event_listener(leptos::ev::resize, |_| fit_frames(None));
     on_cleanup(move || resize.remove());
@@ -450,18 +451,20 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
             {move || error.get().map(|e| view! { <div class="empty">{e}</div> })}
             {move || detail.with(|d| d.is_none() && error.with(|e| e.is_none())).then(|| view! { <div class="loading-state"><span class="spinner"></span>"Loading conversation…"</div> })}
 
-            {move || detail.get().map(|d| {
-                let labels = labels_of(&d);
-                let removable = role() >= Role::User;
-                let count = d.messages.len();
-                let has_remote = d.messages.iter().any(|m| m.has_remote_images);
-                let me_id = ctx.me.with(|m| m.as_ref().map(|m| m.user.id.clone()).unwrap_or_default());
-                let others_drafts: Vec<DraftInfo> = d.drafts.iter().filter(|x| x.editor.id != me_id).cloned().collect();
-                let seen_by = d.seen_by.clone();
-                let assignee = d.assignee.clone();
-                let inbox_id = d.inbox_id.clone();
+            {move || thread_messages.get().map(|(msg_slug, messages)| {
+                let count = messages.len();
+                let has_remote = messages.iter().any(|m| m.has_remote_images);
                 view! {
                     <div class="thread-content">
+                        // Heading and drafts follow every refresh; the messages
+                        // are rebuilt only when they change, so a draft autosave
+                        // doesn't reload their frames (images blinked).
+                        {move || detail.get().map(|d| {
+                        let labels = labels_of(&d);
+                        let removable = role() >= Role::User;
+                        let seen_by = d.seen_by.clone();
+                        let assignee = d.assignee.clone();
+                        view! {
                         <div class="thread-heading">
                             <Show when=move || { role() >= Role::User }>
                                 <button class="icon star heading-star" class:on=move || detail.with(|d| d.as_ref().map(|d| d.starred).unwrap_or(false))
@@ -503,19 +506,21 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
                             })}
                         </div>
                         {why_line(&d, role() >= Role::User, load)}
+                        }
+                        })}
                         {(has_remote && !show_images.get_untracked()).then(|| view! {
                             <div class="notice">"Remote images are hidden to protect your privacy. "
                                 <button class="link" on:click=move |_| show_images.set(true)>"Show images"</button>
                             </div>
                         })}
-                        {d.messages.into_iter().enumerate().map(|(i, m)| {
+                        {messages.into_iter().enumerate().map(|(i, m)| {
                             let open = i + 1 == count || m.unread;
                             let doc = frame_doc(&m.html);
                             let to_line: Vec<String> = m.to.iter().map(|a| a.email.clone()).collect();
                             let cc_line: Vec<String> = m.cc.iter().map(|a| a.email.clone()).collect();
                             let initials = poposta_core::display::initials(&m.from.display());
                             let color = poposta_core::display::avatar_color(&m.from.email);
-                            let original = format!("/api/v1/messages/{}/{}/original", api::enc(&d.inbox_slug), api::enc(&m.id));
+                            let original = format!("/api/v1/messages/{}/{}/original", api::enc(&msg_slug), api::enc(&m.id));
                             let menu_open = RwSignal::new(false);
                             view! {
                                 <details class="thread-item" open=open on:toggle=move |ev| fit_frames_in(&ev)>
@@ -591,7 +596,10 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
                             }
                         }).collect_view()}
 
-                        {others_drafts.into_iter().map(|dr| {
+                        {move || detail.get().map(|d| {
+                        let me_id = ctx.me.with(|m| m.as_ref().map(|m| m.user.id.clone()).unwrap_or_default());
+                        let inbox_id = d.inbox_id.clone();
+                        d.drafts.into_iter().filter(|x| x.editor.id != me_id).map(|dr| {
                             let id = dr.id.clone();
                             let can_take = role() >= Role::Drafter;
                             let iid = inbox_id.clone();
@@ -626,7 +634,8 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
                                     })}
                                 </div>
                             }
-                        }).collect_view()}
+                        }).collect_view()
+                        })}
                     </div>
                 }
             })}
