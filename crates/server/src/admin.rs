@@ -873,11 +873,16 @@ pub async fn delete_user(State(s): State<AppState>, user: CurrentUser, Path(id):
     if id == user.id {
         return Err(AppError::Conflict("You can't delete your own account. Ask another PoPosta admin.".into()));
     }
-    let (email, is_admin): (String, bool) = sqlx::query_as("SELECT email, is_admin FROM users WHERE id = $1")
+    let (email, is_admin, kind): (String, bool, String) = sqlx::query_as("SELECT email, is_admin, kind FROM users WHERE id = $1")
         .bind(id)
         .fetch_optional(&s.db)
         .await?
         .ok_or_else(|| AppError::NotFound("User not found".into()))?;
+    // Bots and their keys are an admin's to manage (Admin → Bots and API
+    // keys): the people permission must not reach an admin key through here.
+    if kind != "person" {
+        require_admin(&user)?;
+    }
     if is_admin {
         let (others,): (i64,) = sqlx::query_as(&format!("SELECT count(*) FROM users WHERE {} AND id <> $1", crate::firstadmin::REAL_ADMIN)).bind(id).fetch_one(&s.db).await?;
         if others == 0 {
