@@ -27,6 +27,7 @@ mod mcp_admin;
 mod readstate;
 mod reports;
 mod retention;
+mod security;
 mod seed;
 mod send;
 mod sender_avatars;
@@ -293,6 +294,7 @@ async fn main() -> anyhow::Result<()> {
         );
 
     let public_url = state.cfg.public_url.clone();
+    let limits = Arc::new(security::Limits { access: web_access.clone(), limiter: Default::default() });
     let app = Router::new()
         .nest("/api/v1", api)
         .route("/auth/login", get(auth::login))
@@ -319,6 +321,8 @@ async fn main() -> anyhow::Result<()> {
             axum::http::HeaderValue::from_static("no-cache"),
         ))
         .with_state(state)
+        .layer(axum::middleware::from_fn_with_state(public_url.starts_with("https://"), security::headers))
+        .layer(axum::middleware::from_fn_with_state(limits, security::limit))
         // Private web mode: outermost, so nothing else runs for a refused visitor.
         .layer(axum::middleware::from_fn_with_state(web_access, webaccess::guard));
 

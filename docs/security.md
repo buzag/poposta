@@ -40,6 +40,29 @@ addresses, reverse proxies): [configure.md](https://poposta.com/configure.md#pri
   https public URL; only its hash is stored. When the provider ends a session, PoPosta notices on the next
   token refresh.
 
+## Limits and browser protection
+
+PoPosta has its own fail2ban, per visitor address (behind a reverse proxy,
+set `POPOSTA_TRUSTED_PROXIES` so it sees the real address; without it,
+proxied requests are not limited):
+
+- **Wrong keys and links:** 10 wrong API keys, sign-in links or setup links
+  within 15 minutes block the address for 15 minutes (HTTP 429). The log
+  says `blocked an address` with the address. A restart clears the blocks.
+- **Request budget:** 600 requests at once, then 20 a second; the sign-in
+  pages 20 at once, then one every 10 seconds. People don't reach these,
+  floods do. Requests from the server itself are not limited.
+
+Every page carries a Content-Security-Policy (scripts only from PoPosta
+itself), `X-Frame-Options` and `frame-ancestors` (no framing by other
+sites), `nosniff`, `Referrer-Policy: no-referrer` (links in mail don't
+reveal PoPosta URLs) and, with an https public URL, HSTS for a year. Mail
+HTML is shown in a sandboxed frame without scripts, with its own stricter
+policy.
+
+The mail ports are guarded by Stalwart's own automatic ban
+(`security.scan-ban`, `security.ip-blocked` in its log).
+
 ## Secrets
 
 | Secret | Where | Notes |
