@@ -834,9 +834,9 @@ impl ClientMeta {
         let peer = parts.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
         // X-Forwarded-For counts only from a proxy in POPOSTA_TRUSTED_PROXIES,
         // the same rule private web mode uses; anyone else could write anything.
-        let xff = parts.headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
+        let xff = crate::webaccess::forwarded_for(&parts.headers);
         let ip = match (peer, crate::webaccess::global()) {
-            (Some(p), Some(w)) => Some(w.client(p, xff).to_string()),
+            (Some(p), Some(w)) => Some(w.client(p, xff.as_deref()).to_string()),
             (Some(p), None) => Some(p.to_canonical().to_string()),
             (None, _) => None,
         };

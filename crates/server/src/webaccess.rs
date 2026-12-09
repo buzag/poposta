@@ -161,6 +161,26 @@ impl WebAccess {
         let gw = default_gateway()?;
         self.allow.iter().find(|n| n.contains(gw)).map(|n| (gw, *n))
     }
+
+    /// The container's gateway, when it is listed as a trusted proxy. That is
+    /// right for a reverse proxy on the Docker host, but only while the port
+    /// is published for that host alone (`-p 127.0.0.1:3000:3000`): Docker's
+    /// port proxy hands every forwarded connection over from the gateway, so
+    /// with the port open to others, anyone's X-Forwarded-For is believed.
+    pub fn gateway_trusted(&self) -> Option<IpAddr> {
+        if self.trusted_proxies.is_empty() || !std::path::Path::new("/.dockerenv").exists() {
+            return None;
+        }
+        default_gateway().filter(|gw| self.trusted(*gw))
+    }
+}
+
+/// The X-Forwarded-For chain of a request: every header line, in order,
+/// as one list. A proxy may add its own line instead of extending the
+/// client's; reading only the first line would then believe the client.
+pub fn forwarded_for(headers: &axum::http::HeaderMap) -> Option<String> {
+    let lines: Vec<&str> = headers.get_all("x-forwarded-for").iter().filter_map(|v| v.to_str().ok()).collect();
+    (!lines.is_empty()).then(|| lines.join(", "))
 }
 
 /// Paths the internet may always reach.
@@ -173,8 +193,8 @@ pub async fn guard(State(access): State<Arc<WebAccess>>, req: Request, next: Nex
         return next.run(req).await;
     }
     let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
-    let xff = req.headers().get("x-forwarded-for").and_then(|v| v.to_str().ok());
-    let allowed = peer.map(|p| access.allows(access.client(p, xff))).unwrap_or(false);
+    let xff = forwarded_for(req.headers());
+    let allowed = peer.map(|p| access.allows(access.client(p, xff.as_deref()))).unwrap_or(false);
     if allowed {
         return next.run(req).await;
     }
@@ -216,6 +236,22 @@ mod tests {
         assert!(WebAccess::default().allows(ip("87.229.101.103")));
         assert!(parse_list("10.0.0.0/33").is_err());
         assert!(parse_list("intranet").is_err());
+    }
+
+    #[test]
+    fn every_forwarded_for_line_counts() {
+        use axum::http::{HeaderMap, HeaderValue};
+        let mut h = HeaderMap::new();
+        assert_eq!(forwarded_for(&h), None);
+        // The client's own line first, the proxy's line after it.
+        h.append("x-forwarded-for", HeaderValue::from_static("10.0.0.5"));
+        h.append("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        let xff = forwarded_for(&h);
+        assert_eq!(xff.as_deref(), Some("10.0.0.5, 203.0.113.9"));
+        // So the visitor is the address the proxy saw, not the one the client claimed.
+        let a = WebAccess { allow: parse_list("lan").unwrap(), trusted_proxies: parse_list("127.0.0.1").unwrap() };
+        assert_eq!(a.client(ip("127.0.0.1"), xff.as_deref()), ip("203.0.113.9"));
+        assert!(!a.allows(a.client(ip("127.0.0.1"), xff.as_deref())));
     }
 
     #[test]

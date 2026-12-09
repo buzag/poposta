@@ -88,7 +88,6 @@ impl Entry {
 enum Verdict {
     Ok,
     TooMany,
-    Blocked(Duration),
 }
 
 #[derive(Default)]
@@ -97,6 +96,7 @@ pub struct Limiter {
 }
 
 impl Limiter {
+    /// Takes one request from the address's budget.
     fn check(&self, ip: IpAddr, sign_in: bool, now: Instant) -> Verdict {
         let mut map = self.entries.lock().unwrap();
         if map.len() > MAX_TRACKED {
@@ -106,23 +106,36 @@ impl Limiter {
         }
         let e = map.entry(ip).or_insert_with(|| Entry::new(now));
         e.last_seen = now;
-        if let Some(until) = e.blocked_until {
-            if until > now {
-                return Verdict::Blocked(until - now);
-            }
-            e.blocked_until = None;
-            e.failures = 0;
-        }
         if !e.all.take(ALL, now) || (sign_in && !e.sign_in.take(SIGN_IN, now)) {
             return Verdict::TooMany;
         }
         Verdict::Ok
     }
 
+    /// How much longer the address is refused for presenting wrong keys or
+    /// links, if it is.
+    fn blocked(&self, ip: IpAddr, now: Instant) -> Option<Duration> {
+        let mut map = self.entries.lock().unwrap();
+        let e = map.get_mut(&ip)?;
+        match e.blocked_until {
+            Some(until) if until > now => Some(until - now),
+            Some(_) => {
+                e.blocked_until = None;
+                e.failures = 0;
+                None
+            }
+            None => None,
+        }
+    }
+
     /// Counts a wrong key or link; true when this one blocks the address.
     fn failed(&self, ip: IpAddr, now: Instant) -> bool {
         let mut map = self.entries.lock().unwrap();
         let e = map.entry(ip).or_insert_with(|| Entry::new(now));
+        if e.blocked_until.is_some_and(|until| until <= now) {
+            e.blocked_until = None;
+            e.failures = 0;
+        }
         if now.saturating_duration_since(e.failures_since) > FAILURE_WINDOW {
             e.failures = 0;
             e.failures_since = now;
@@ -139,6 +152,8 @@ impl Limiter {
 pub struct Limits {
     pub access: Arc<WebAccess>,
     pub limiter: Limiter,
+    /// The "proxy isn't listed" hint went to the log already.
+    pub warned: std::sync::atomic::AtomicBool,
 }
 
 fn is_sign_in(path: &str) -> bool {
@@ -150,18 +165,21 @@ fn is_link(path: &str) -> bool {
     path.starts_with("/auth/link/") || path.starts_with("/setup/")
 }
 
+/// Local tools and the health check on the server itself.
 fn exempt(ip: IpAddr) -> bool {
     ip.is_loopback()
 }
 
-/// Behind a reverse proxy that isn't in POPOSTA_TRUSTED_PROXIES every visitor
-/// seems to come from the proxy; limiting it would lock everyone out.
-fn untrusted_proxy(access: &WebAccess, peer: IpAddr, forwarded: bool, client: IpAddr) -> bool {
-    let private = match peer.to_canonical() {
+/// A request that came through a reverse proxy (it carries X-Forwarded-For
+/// and connects from a local or private address) which isn't in
+/// POPOSTA_TRUSTED_PROXIES, so the header was not believed and every visitor
+/// seems to come from the proxy.
+fn unlisted_proxy(access: &WebAccess, peer: IpAddr, forwarded: bool, client: IpAddr) -> bool {
+    let local = match peer.to_canonical() {
         IpAddr::V4(v4) => v4.is_private() || v4.is_loopback(),
         IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
     };
-    forwarded && private && client == access.client(peer, None)
+    forwarded && local && client == access.client(peer, None)
 }
 
 pub async fn limit(State(l): State<Arc<Limits>>, req: Request, next: Next) -> Response {
@@ -169,21 +187,33 @@ pub async fn limit(State(l): State<Arc<Limits>>, req: Request, next: Next) -> Re
     let Some(peer) = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip()) else {
         return next.run(req).await;
     };
-    let xff = req.headers().get("x-forwarded-for").and_then(|v| v.to_str().ok());
-    let ip = l.access.client(peer, xff);
-    if path == "/healthz" || exempt(ip) || untrusted_proxy(&l.access, peer, xff.is_some(), ip) {
+    let xff = crate::webaccess::forwarded_for(req.headers());
+    let ip = l.access.client(peer, xff.as_deref());
+    // Say it once instead of guessing: the header is whatever the client
+    // wrote, so it can never switch the limits off. Until the proxy is
+    // listed, all its visitors share one address here.
+    if unlisted_proxy(&l.access, peer, xff.is_some(), ip) && !l.warned.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing::warn!(
+            proxy = %peer.to_canonical(),
+            "requests arrive with X-Forwarded-For from an address that is not in POPOSTA_TRUSTED_PROXIES: PoPosta can't tell the visitors apart, so its limits count them as one. Add the reverse proxy's address to POPOSTA_TRUSTED_PROXIES."
+        );
+    }
+    if path == "/healthz" || exempt(ip) {
         return next.run(req).await;
     }
-    match l.limiter.check(ip, is_sign_in(&path), Instant::now()) {
-        Verdict::Ok => {}
-        Verdict::TooMany => {
-            return refuse(Duration::from_secs(10), "Too many requests from your address. Wait a little and try again.\n");
-        }
-        Verdict::Blocked(left) => {
+    let now = Instant::now();
+    // Wrong keys and links are what gets guessed, so a blocked address is
+    // refused only when it presents one. People already signed in at the
+    // same address (an office, a proxy) and the sign-in page carry on.
+    let bearer = req.headers().contains_key(header::AUTHORIZATION);
+    if bearer || is_link(&path) {
+        if let Some(left) = l.limiter.blocked(ip, now) {
             return refuse(left, "Too many failed sign-in attempts from your address. Try again later.\n");
         }
     }
-    let bearer = req.headers().contains_key(header::AUTHORIZATION);
+    if l.limiter.check(ip, is_sign_in(&path), now) == Verdict::TooMany {
+        return refuse(Duration::from_secs(10), "Too many requests from your address. Wait a little and try again.\n");
+    }
     let res = next.run(req).await;
     let failed = (bearer && res.status() == StatusCode::UNAUTHORIZED)
         || (is_link(&path) && res.headers().get(header::LOCATION).is_some_and(|v| v == "/login"));
@@ -310,11 +340,30 @@ mod tests {
             assert!(!l.failed(a, t), "blocked after {i}");
         }
         assert!(l.failed(a, t));
-        assert!(matches!(l.check(a, false, t + Duration::from_secs(60)), Verdict::Blocked(_)));
-        assert_eq!(l.check(ip("192.0.2.8"), false, t), Verdict::Ok);
+        assert!(l.blocked(a, t + Duration::from_secs(60)).is_some());
+        assert!(l.blocked(ip("192.0.2.8"), t).is_none());
+        // Only keys and links are refused: the budget of the address is untouched.
+        assert_eq!(l.check(a, false, t + Duration::from_secs(60)), Verdict::Ok);
         // The block ends and the count starts over.
-        assert_eq!(l.check(a, false, t + BLOCK + Duration::from_secs(1)), Verdict::Ok);
+        assert!(l.blocked(a, t + BLOCK + Duration::from_secs(1)).is_none());
         assert!(!l.failed(a, t + BLOCK + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn a_forwarded_header_from_an_unlisted_proxy_changes_nothing() {
+        // No trusted proxies: the header is not believed, the visitor is the
+        // peer, and that is what the limits count (never an exemption).
+        let none = WebAccess::default();
+        let gateway = ip("172.17.0.1");
+        assert_eq!(none.client(gateway, Some("198.51.100.7")), gateway);
+        assert!(unlisted_proxy(&none, gateway, true, gateway));
+        assert!(!unlisted_proxy(&none, gateway, false, gateway));
+        assert!(!unlisted_proxy(&none, ip("203.0.113.5"), true, ip("203.0.113.5")));
+        // Listed: the visitor is who the proxy says, and nothing to warn about.
+        let listed = WebAccess { allow: vec![], trusted_proxies: crate::webaccess::parse_list("172.17.0.1").unwrap() };
+        let visitor = listed.client(gateway, Some("198.51.100.7"));
+        assert_eq!(visitor, ip("198.51.100.7"));
+        assert!(!unlisted_proxy(&listed, gateway, true, visitor));
     }
 
     #[test]
@@ -337,14 +386,4 @@ mod tests {
         assert!(!origin_matches("https://mail.example.com.evil.com", "mail.example.com"));
     }
 
-    #[test]
-    fn proxy_without_trust() {
-        let access = WebAccess::default();
-        let p = ip("172.17.0.1");
-        assert!(untrusted_proxy(&access, p, true, access.client(p, Some("203.0.113.5"))));
-        assert!(!untrusted_proxy(&access, p, false, p));
-        // Someone on the internet can't use the header to skip the limits.
-        let x = ip("203.0.113.5");
-        assert!(!untrusted_proxy(&access, x, true, access.client(x, Some("10.0.0.1"))));
-    }
 }

@@ -267,7 +267,7 @@ what to do about each problem. More in
 | --- | --- | --- |
 | `POPOSTA_PUBLIC_URL` | `http://localhost:3000` | The address people open. With `https://`, PoPosta serves HTTPS on 443 with a Let's Encrypt certificate and cookies are secure-only. |
 | `POPOSTA_WEB_ALLOW` | empty: public | Private web app: only these networks may use the web app, API and MCP, e.g. `vpn,192.168.1.0/24`. See [Private web app](#private-web-app). |
-| `POPOSTA_TRUSTED_PROXIES` | | Reverse proxies whose `X-Forwarded-For` PoPosta believes (for private mode behind a proxy). |
+| `POPOSTA_TRUSTED_PROXIES` | | Reverse proxies whose `X-Forwarded-For` PoPosta believes (behind a proxy: for private mode and per-visitor request limits). |
 | `POPOSTA_STATE_DIR` | `/data/poposta` | Where the setup link and the first admin key are written. |
 | `POPOSTA_TLS` | `auto` | `off` when a reverse proxy handles HTTPS in front of port 3000. |
 | `POPOSTA_ACME_EMAIL` | | Contact address for Let's Encrypt (certificate expiry warnings). |

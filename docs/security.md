@@ -47,13 +47,16 @@ addresses, reverse proxies): [configure.md](https://poposta.com/configure.md#pri
 
 ## Limits and browser protection
 
-PoPosta has its own fail2ban, per visitor address (behind a reverse proxy,
-set `POPOSTA_TRUSTED_PROXIES` so it sees the real address; without it,
-proxied requests are not limited):
+PoPosta has its own fail2ban, per visitor address. Behind a reverse proxy,
+set `POPOSTA_TRUSTED_PROXIES` so it sees the real address; without it every
+visitor seems to come from the proxy and they share one budget (the log
+says so once). An `X-Forwarded-For` header from anyone else is ignored.
 
 - **Wrong keys and links:** 10 wrong API keys, sign-in links or setup links
-  within 15 minutes block the address for 15 minutes (HTTP 429). The log
-  says `blocked an address` with the address. A restart clears the blocks.
+  within 15 minutes block the address for 15 minutes (HTTP 429): requests
+  that present a key or a link are refused, people already signed in from
+  that address keep working. The log says `blocked an address` with the
+  address. A restart clears the blocks.
 - **Request budget:** 600 requests at once, then 20 a second; the sign-in
   pages 20 at once, then one every 10 seconds. People don't reach these,
   floods do. Requests from the server itself are not limited.

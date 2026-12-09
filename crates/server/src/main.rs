@@ -173,6 +173,12 @@ async fn main() -> anyhow::Result<()> {
         );
     }
 
+    if let Some(gw) = web_access.gateway_trusted() {
+        tracing::warn!(
+            "POPOSTA_TRUSTED_PROXIES includes this container's gateway {gw}: every connection Docker's port proxy forwards looks like that proxy, and its X-Forwarded-For is believed. Publish the web port for the proxy's host only (-p 127.0.0.1:3000:3000)."
+        );
+    }
+
     let conf = get_configuration(None)?;
     let leptos_options = conf.leptos_options;
     let addr = leptos_options.site_addr;
@@ -293,7 +299,7 @@ async fn main() -> anyhow::Result<()> {
         );
 
     let public_url = state.cfg.public_url.clone();
-    let limits = Arc::new(security::Limits { access: web_access.clone(), limiter: Default::default() });
+    let limits = Arc::new(security::Limits { access: web_access.clone(), limiter: Default::default(), warned: Default::default() });
     let app = Router::new()
         .nest("/api/v1", api)
         .route("/auth/login", get(auth::login))

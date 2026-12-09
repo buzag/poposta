@@ -78,7 +78,7 @@ the same `docker run` command with the change. The data stays in the volume.
 | --- | --- | --- |
 | `POPOSTA_PUBLIC_URL` | `http://localhost:3000` | The address people open. With `https://`, PoPosta serves HTTPS on 443 with a Let's Encrypt certificate. |
 | `POPOSTA_WEB_ALLOW` | empty: public | Private web mode: the networks that may use the web app, API and MCP. See below. |
-| `POPOSTA_TRUSTED_PROXIES` | empty | Reverse proxies whose `X-Forwarded-For` header PoPosta believes. Needed for private mode behind a proxy. |
+| `POPOSTA_TRUSTED_PROXIES` | empty | Reverse proxies whose `X-Forwarded-For` header PoPosta believes. Needed behind a proxy: for private mode, and so the request limits count each visitor on their own. |
 | `POPOSTA_TLS` | `auto` | `off` when a reverse proxy handles HTTPS in front of port 3000. |
 | `POPOSTA_ACME_EMAIL` | | Contact address for Let's Encrypt. |
 | `POPOSTA_ACME_STAGING` | `false` | `true` for Let's Encrypt test certificates. |

@@ -479,6 +479,12 @@ fn web_access_items(items: &mut Vec<Item>) {
                         .fix("Give POPOSTA_WEB_ALLOW your LAN's exact range instead (for example 192.168.1.0/24), one that doesn't contain the gateway"),
                 );
             }
+            if let Some(gw) = wa.gateway_trusted() {
+                items.push(
+                    item("access", "trusted-proxy-gateway", Warn, "Trusted proxies", format!("POPOSTA_TRUSTED_PROXIES includes the container's gateway {gw}: every connection Docker's port proxy forwards looks like that proxy, and its X-Forwarded-For is believed"))
+                        .fix("Publish the web port for the proxy's host only (-p 127.0.0.1:3000:3000), or run the proxy in the same Docker network and list its own address"),
+                );
+            }
         }
         Err(e) => items.push(item("access", "web-access", Fail, "Web app", e.to_string())),
     }
