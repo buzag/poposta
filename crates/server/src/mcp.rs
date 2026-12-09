@@ -601,7 +601,9 @@ async fn call(s: &AppState, user: &CurrentUser, name: &str, args: &Value) -> Too
         }
         "update_thread" => {
             let mailbox = need(args, "mailbox")?;
-            let inbox = crate::access::inbox(&s.db, mailbox).await?;
+            // Membership first: the label and assignee lookups below would
+            // otherwise tell anyone what exists in a mailbox they can't see.
+            let (inbox, _) = crate::access::require(&s.db, &user, mailbox, poposta_api_types::Role::Viewer).await?;
             let label_id = |name: &str| {
                 let db = s.db.clone();
                 let name = name.to_string();
