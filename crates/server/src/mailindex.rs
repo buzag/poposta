@@ -226,7 +226,7 @@ pub async fn sync_inbox(state: &AppState, inbox: &InboxRow) -> ApiResult<()> {
                                 created.push(e.clone());
                             }
                             changed_threads.insert(tid);
-                            upsert(state, inbox.id, &account, &boxes, e).await?;
+                            upsert_or_skip(state, inbox.id, &account, &boxes, e).await;
                         }
                     }
                 }
@@ -268,7 +268,30 @@ async fn get_emails(state: &AppState, account: &str, ids: &[String]) -> ApiResul
         .st
         .jmap(vec![json!(["Email/get", {"accountId": account, "ids": ids, "properties": EMAIL_PROPS}, "0"])])
         .await?;
-    Ok(list(r.get("0")?))
+    let mut emails = list(r.get("0")?);
+    emails.iter_mut().for_each(strip_nul);
+    Ok(emails)
+}
+
+/// Removes NUL characters from every string of a message. A sender can put
+/// one in a subject or a name (an encoded word decodes to it); Postgres
+/// accepts it in neither text nor jsonb, and one such mail must not stop the
+/// mailbox from syncing.
+fn strip_nul(v: &mut Value) {
+    match v {
+        Value::String(t) if t.contains('\0') => t.retain(|c| c != '\0'),
+        Value::Array(a) => a.iter_mut().for_each(strip_nul),
+        Value::Object(o) => o.values_mut().for_each(strip_nul),
+        _ => {}
+    }
+}
+
+/// Indexes one message. A message that can't be stored is logged and left
+/// out: the rest of the mailbox still syncs.
+async fn upsert_or_skip(state: &AppState, inbox: Uuid, account: &str, boxes: &Boxes, e: &Value) {
+    if let Err(err) = upsert(state, inbox, account, boxes, e).await {
+        tracing::warn!(%inbox, email = %s(&e["id"]), error = ?err, "sync: could not index a message, skipping it");
+    }
 }
 
 async fn full_sync(
@@ -301,7 +324,7 @@ async fn full_sync(
     for chunk in all_ids.chunks(200) {
         for e in get_emails(state, account, chunk).await? {
             changed.insert(s(&e["threadId"]));
-            upsert(state, inbox.id, account, boxes, &e).await?;
+            upsert_or_skip(state, inbox.id, account, boxes, &e).await;
         }
     }
     let stale: Vec<(String,)> = sqlx::query_as(
@@ -570,4 +593,17 @@ async fn auto_label(state: &AppState, inbox: &InboxRow, account: &str, boxes: &B
         r.set_ok("0")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_nul;
+    use serde_json::json;
+
+    #[test]
+    fn nul_characters_are_removed_from_every_string() {
+        let mut e = json!({"subject": "Hi\u{0}Hi", "from": [{"name": "A\u{0}B", "email": "a@x.test"}], "preview": "ok", "size": 3});
+        strip_nul(&mut e);
+        assert_eq!(e, json!({"subject": "HiHi", "from": [{"name": "AB", "email": "a@x.test"}], "preview": "ok", "size": 3}));
+    }
 }
