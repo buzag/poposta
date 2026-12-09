@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, RwLock};
 pub const CORE: &str = "urn:ietf:params:jmap:core";
 pub const MAIL: &str = "urn:ietf:params:jmap:mail";
 pub const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
+pub const BLOB: &str = "urn:ietf:params:jmap:blob";
 pub const STALWART: &str = "urn:stalwart:jmap";
 
 #[derive(Debug, thiserror::Error)]
@@ -594,6 +595,28 @@ impl Stalwart {
             .json()
             .await?;
         Ok((s(&v["blobId"]), v["size"].as_i64().unwrap_or(0)))
+    }
+
+    /// True when every blob in `blob_ids` belongs to `account_id`: uploaded
+    /// there, or part of one of its messages (Blob/lookup, RFC 9404).
+    ///
+    /// The service account can read every mailbox, and Stalwart serves a
+    /// blob to whoever may read it, whatever account the request names. So
+    /// before a blob id from a client is downloaded or attached for one
+    /// mailbox, ask whether it is that mailbox's.
+    pub async fn owns_blobs(&self, account_id: &str, blob_ids: &[&str]) -> Result<bool> {
+        if blob_ids.is_empty() {
+            return Ok(true);
+        }
+        let r = self
+            .request(
+                &self.cfg.service,
+                &[CORE, MAIL, BLOB],
+                vec![json!(["Blob/lookup", {"accountId": account_id, "typeNames": ["Email"], "ids": blob_ids}, "0"])],
+            )
+            .await?;
+        let found: Vec<&str> = r.get("0")?["list"].as_array().map(|l| l.iter().filter_map(|b| b["id"].as_str()).collect()).unwrap_or_default();
+        Ok(blob_ids.iter().all(|id| found.contains(id)))
     }
 
     pub async fn download(&self, account_id: &str, blob_id: &str, name: &str, mime: &str) -> Result<reqwest::Response> {

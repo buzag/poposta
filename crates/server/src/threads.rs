@@ -916,6 +916,12 @@ pub async fn attachment(
     if !signed {
         let user = user.ok_or(AppError::Unauthorized)?;
         access::require(&s.db, &user, &inbox.id.to_string(), Role::Viewer).await?;
+        // A signed link was made by us for a blob of this mailbox. Without
+        // one the blob id is whatever the caller wrote: it must be this
+        // mailbox's, or a member of one mailbox could read another's files.
+        if !s.st.owns_blobs(inbox.account()?, &[blob.as_str()]).await? {
+            return Err(AppError::NotFound("Attachment not found".into()));
+        }
     }
     let mime = q.mime.unwrap_or_else(|| "application/octet-stream".into());
     let resp = s.st.download(inbox.account()?, &blob, &name, &mime).await?;

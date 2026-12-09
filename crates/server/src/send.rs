@@ -77,9 +77,35 @@ async fn check_from(db: &PgPool, inbox: &InboxRow, from: &str) -> ApiResult<Stri
         .ok_or_else(|| AppError::BadRequest("You can only send from this inbox's addresses".into()))
 }
 
+/// Attachments and pasted images are named by blob id, and the id comes
+/// from the client: each must be a file of this mailbox (uploaded to it, or
+/// part of its mail). Otherwise a member of one mailbox could attach, and
+/// so read, another mailbox's files.
+async fn check_blobs(s: &AppState, inbox: &InboxRow, blobs: &[String]) -> ApiResult<()> {
+    if blobs.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<&str> = blobs.iter().map(String::as_str).collect();
+    if ids.iter().all(|b| crate::threads::valid_blob(b)) && s.st.owns_blobs(inbox.account()?, &ids).await? {
+        return Ok(());
+    }
+    Err(AppError::BadRequest("An attachment is not a file of this mailbox. Attach it again.".into()))
+}
+
+/// The blob ids a draft refers to: its attachments and the images in its body.
+fn draft_blobs(d: &DraftInput, inbox: &InboxRow) -> Vec<String> {
+    let (_, inline) = inline_images(&crate::html::clean_compose(&d.body), inbox);
+    d.attachments
+        .iter()
+        .map(|a| a.blob_id.clone())
+        .chain(inline.iter().filter_map(|p| p["blobId"].as_str().map(str::to_string)))
+        .collect()
+}
+
 pub async fn create_draft(State(s): State<AppState>, user: CurrentUser, Json(d): Json<DraftInput>) -> ApiResult<Json<DraftInfo>> {
     let (inbox, _) = access::require(&s.db, &user, &d.inbox_id, Role::Drafter).await?;
     let from = check_from(&s.db, &inbox, &d.from_address).await?;
+    check_blobs(&s, &inbox, &draft_blobs(&d, &inbox)).await?;
     let id = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO drafts (id, inbox_id, thread_id, in_reply_to, editor_id, created_by, from_address, to_field, cc_field, bcc_field, subject, body, attachments)
@@ -118,6 +144,7 @@ pub async fn save_draft(State(s): State<AppState>, user: CurrentUser, Path(id): 
         return Err(AppError::Conflict(format!("{} is editing this draft", current.editor.name)));
     }
     let from = check_from(&s.db, &inbox, &d.from_address).await?;
+    check_blobs(&s, &inbox, &draft_blobs(&d, &inbox)).await?;
     sqlx::query(
         "UPDATE drafts SET from_address = $2, to_field = $3, cc_field = $4, bcc_field = $5, subject = $6, body = $7,
          attachments = $8, stalwart_synced = false, updated_at = now() WHERE id = $1",
@@ -232,6 +259,15 @@ async fn build_email(s: &AppState, user: &CurrentUser, inbox: &InboxRow, d: &Dra
         "htmlBody": [{"partId": "h", "type": "text/html"}],
     });
     if !d.attachments.is_empty() || !inline.is_empty() {
+        // Checked here as well as when a draft is saved: this is the one
+        // place every outgoing message and mirrored draft passes through.
+        let blobs: Vec<String> = d
+            .attachments
+            .iter()
+            .map(|a| a.blob_id.clone())
+            .chain(inline.iter().filter_map(|p| p["blobId"].as_str().map(str::to_string)))
+            .collect();
+        check_blobs(s, inbox, &blobs).await?;
         email["attachments"] = Value::Array(
             inline
                 .into_iter()
