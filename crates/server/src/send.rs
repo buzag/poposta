@@ -44,7 +44,9 @@ fn to_info(r: DraftRow) -> DraftInfo {
         cc: r.7,
         bcc: r.8,
         subject: r.9,
-        body: r.10,
+        // Cleaned again on the way out: every reader puts this into the page,
+        // and rows written by an older version (undo send) may hold raw HTML.
+        body: crate::html::clean_compose(&r.10),
         updated_at: r.11.timestamp_millis(),
         attachments: r.14 .0,
     }
@@ -496,8 +498,10 @@ pub async fn undo_send(State(s): State<AppState>, user: CurrentUser, Path(id): P
         .st
         .jmap(vec![json!(["Email/set", {"accountId": inbox.account()?, "destroy": [email_id]}, "0"])])
         .await;
-    // Reopen as a shared draft for the sender.
+    // Reopen as a shared draft for the sender. The payload is what the client
+    // sent: clean it like any other draft before colleagues see it.
     let d = payload.0;
+    let from = check_from(&s.db, &inbox, &d.from_address).await.unwrap_or_else(|_| inbox.address.clone());
     let did = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO drafts (id, inbox_id, thread_id, in_reply_to, editor_id, created_by, from_address, to_field, cc_field, bcc_field, subject, body, attachments)
@@ -508,12 +512,12 @@ pub async fn undo_send(State(s): State<AppState>, user: CurrentUser, Path(id): P
     .bind(&d.thread_id)
     .bind(&d.in_reply_to)
     .bind(user.id)
-    .bind(&d.from_address)
+    .bind(&from)
     .bind(&d.to)
     .bind(&d.cc)
     .bind(&d.bcc)
     .bind(&d.subject)
-    .bind(&d.body)
+    .bind(crate::html::clean_compose(&d.body))
     .bind(sqlx::types::Json(&d.attachments))
     .execute(&s.db)
     .await?;
