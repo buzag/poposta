@@ -190,8 +190,11 @@ pub async fn delete_draft(State(s): State<AppState>, user: CurrentUser, Path(id)
 }
 
 async fn remove_draft(s: &AppState, inbox: &InboxRow, id: Uuid) -> ApiResult<()> {
-    let mirror: Option<(Option<String>,)> = sqlx::query_as("DELETE FROM drafts WHERE id = $1 RETURNING stalwart_email_id")
+    // Only a draft of this mailbox: the id comes from the client, and the
+    // caller's role was checked for `inbox` alone.
+    let mirror: Option<(Option<String>,)> = sqlx::query_as("DELETE FROM drafts WHERE id = $1 AND inbox_id = $2 RETURNING stalwart_email_id")
         .bind(id)
+        .bind(inbox.id)
         .fetch_optional(&s.db)
         .await?;
     if let Some((Some(eid),)) = mirror {
