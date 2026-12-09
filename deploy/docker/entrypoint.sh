@@ -88,6 +88,8 @@ PG_UPGRADED=
 # back to the previous image until the admin deletes it.
 upgrade_postgres() {
   local old=$1 new=$PG_MAJOR
+  # Used in arithmetic and in paths below, as root: a number and nothing else.
+  [[ $old =~ ^[0-9]+$ ]] || die "the database in $PGDATA has no valid PG_VERSION file"
   local old_bin=/usr/lib/postgresql/$old/bin new_bin=/usr/lib/postgresql/$new/bin
   local keep=$DATA/postgres-$old work=$DATA/postgres-$new.upgrading failed=$DATA/postgres-upgrade-failed
   (( old > new )) && die "the database in $PGDATA is from Postgres $old, newer than this image's Postgres $new: use the newer PoPosta image again"
@@ -149,8 +151,15 @@ if [[ -z ${DATABASE_URL:-} ]]; then
       rm -rf "$work"   # a failed attempt
     fi
   done
-  if [[ -s $PGDATA/PG_VERSION && $(cat "$PGDATA/PG_VERSION") != "$PG_MAJOR" ]]; then
-    upgrade_postgres "$(cat "$PGDATA/PG_VERSION")"
+  # PG_VERSION belongs to the database user, and this script runs as root:
+  # read it as data, and accept a version number only.
+  pg_version=
+  if [[ -s $PGDATA/PG_VERSION ]]; then
+    pg_version=$(head -c 16 "$PGDATA/PG_VERSION" | tr -d '[:space:]')
+    [[ $pg_version =~ ^[0-9]+$ ]] || die "$PGDATA/PG_VERSION does not hold a Postgres version number (it should say $PG_MAJOR, or the version this data was made with). Put the right number back and start again"
+  fi
+  if [[ -n $pg_version && $pg_version != "$PG_MAJOR" ]]; then
+    upgrade_postgres "$pg_version"
   fi
   if [[ ! -s $PGDATA/PG_VERSION ]]; then
     log "initialising Postgres"
