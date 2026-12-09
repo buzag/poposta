@@ -116,6 +116,11 @@ impl WebAccess {
         !self.allow.is_empty()
     }
 
+    /// A reverse proxy listed in POPOSTA_TRUSTED_PROXIES.
+    pub fn is_trusted_proxy(&self, ip: IpAddr) -> bool {
+        self.trusted(ip)
+    }
+
     fn trusted(&self, ip: IpAddr) -> bool {
         self.trusted_proxies.iter().any(|n| n.contains(ip))
     }

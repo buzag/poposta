@@ -305,7 +305,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/auth/login", get(auth::login))
         .route("/auth/callback", get(auth::callback))
         .route("/auth/test", get(auth::test_login))
-        .route("/auth/logout", post(auth::logout).get(auth::logout))
+        .route("/auth/logout", post(auth::logout).get(auth::logout_page))
         .route("/setup/{token}", get(auth::setup_login))
         .route("/auth/link/{token}", get(auth::link_login))
         .route("/healthz", get(|| async { "ok" }))

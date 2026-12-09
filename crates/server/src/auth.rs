@@ -632,7 +632,7 @@ fn refused_page(msg: &str) -> String {
     format!(
         "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>Sign-in refused</title>\
          <body style=\"font:16px/1.5 system-ui,sans-serif;max-width:32em;margin:15vh auto;padding:0 1em\">\
-         <h1 style=\"font-size:1.3em\">Sign-in refused</h1><p>{}</p><p><a href=\"/auth/logout\">Sign in with another account</a></p>",
+         <h1 style=\"font-size:1.3em\">Sign-in refused</h1><p>{}</p><form method=post action=\"/auth/logout\"><button>Sign in with another account</button></form>",
         poposta_core::display::escape_html(msg)
     )
 }
@@ -805,6 +805,16 @@ pub async fn logout(State(s): State<AppState>, meta: ClientMeta, jar: CookieJar)
     }
     let jar = jar.remove(Cookie::build(SESSION_COOKIE).path("/").build());
     Ok((jar, Redirect::to("/login")).into_response())
+}
+
+/// GET /auth/logout: a link elsewhere must not sign anyone out, so this only
+/// asks; the button posts to the real sign-out.
+pub async fn logout_page() -> Response {
+    let html = "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>Sign out</title>\
+         <body style=\"font:16px/1.5 system-ui,sans-serif;max-width:32em;margin:15vh auto;padding:0 1em\">\
+         <h1 style=\"font-size:1.3em\">Sign out of PoPosta?</h1>\
+         <form method=post action=\"/auth/logout\"><button>Sign out</button> <a href=\"/\">Cancel</a></form>";
+    ([(axum::http::header::CACHE_CONTROL, "no-store")], axum::response::Html(html)).into_response()
 }
 
 /// The signed-in user, resolved from the session cookie.

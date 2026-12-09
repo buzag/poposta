@@ -157,7 +157,8 @@ pub struct Limits {
 }
 
 fn is_sign_in(path: &str) -> bool {
-    path.starts_with("/auth/") || path.starts_with("/setup/")
+    // Signing out guesses nothing: it must work even after many sign-ins.
+    (path.starts_with("/auth/") && path != "/auth/logout") || path.starts_with("/setup/")
 }
 
 /// Pages that take a secret in the path and send wrong ones to /login.
@@ -242,9 +243,16 @@ pub async fn same_origin(State(public_url): State<Arc<String>>, req: Request, ne
     let websocket = req.headers().get(header::UPGRADE).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
     if changes || websocket {
         if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-            // The public URL, or the host the browser asked for (a reverse
-            // proxy may rewrite Host and put the original in X-Forwarded-Host).
-            let hosts = [header::HOST.as_str(), "x-forwarded-host"].map(|h| req.headers().get(h).and_then(|v| v.to_str().ok()).unwrap_or(""));
+            // The public URL, or the host the browser asked for. A reverse
+            // proxy may rewrite Host and put the original in X-Forwarded-Host;
+            // that header counts only from a proxy in POPOSTA_TRUSTED_PROXIES.
+            let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
+            let proxied = peer.is_some_and(|p| crate::webaccess::global().is_some_and(|w| w.is_trusted_proxy(p)));
+            let header_host = |h: &str| req.headers().get(h).and_then(|v| v.to_str().ok()).unwrap_or("");
+            let mut hosts = vec![header_host(header::HOST.as_str())];
+            if proxied {
+                hosts.push(header_host("x-forwarded-host"));
+            }
             let ok = origin.eq_ignore_ascii_case(public_url.trim_end_matches('/')) || hosts.iter().any(|h| origin_matches(origin, h));
             if !ok {
                 return (StatusCode::FORBIDDEN, [(header::CACHE_CONTROL, "no-store")], "Requests from other sites are not accepted.\n").into_response();
@@ -364,6 +372,14 @@ mod tests {
         let visitor = listed.client(gateway, Some("198.51.100.7"));
         assert_eq!(visitor, ip("198.51.100.7"));
         assert!(!unlisted_proxy(&listed, gateway, true, visitor));
+    }
+
+    #[test]
+    fn signing_out_is_not_a_sign_in() {
+        assert!(is_sign_in("/auth/login"));
+        assert!(is_sign_in("/setup/abc"));
+        assert!(!is_sign_in("/auth/logout"));
+        assert!(!is_sign_in("/api/v1/me"));
     }
 
     #[test]

@@ -912,7 +912,10 @@ fn AccountMenu(slug: Memo<String>, menu_open: RwSignal<bool>) -> impl IntoView {
                     <button class="menu-item" on:click=move |_| { open.set(false); ctx.dialog.set(Some(Dialog::Shortcuts)); }>
                         <i inner_html=icon("keyboard")></i>"Keyboard shortcuts"<kbd>"?"</kbd>
                     </button>
-                    <a class="menu-item" href="/auth/logout" rel="external"><i inner_html=icon("logout")></i>"Sign out"</a>
+                    // A form, not a link: sign-out is a POST so other sites can't trigger it.
+                    <form method="post" action="/auth/logout">
+                        <button type="submit" class="menu-item"><i inner_html=icon("logout")></i>"Sign out"</button>
+                    </form>
                 </div>
             </Show>
         </div>
