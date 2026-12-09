@@ -128,7 +128,7 @@ async fn main() -> anyhow::Result<()> {
     let st = Arc::new(Stalwart::new(cfg.stalwart.clone()));
     let mta_st = st.clone();
 
-    if std::env::args().any(|a| a == "seed") {
+    if args.get(1).map(String::as_str) == Some("seed") {
         seed::run(&db, &st, &cfg).await?;
         return Ok(());
     }
