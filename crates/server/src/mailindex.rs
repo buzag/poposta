@@ -497,11 +497,16 @@ async fn forget_bounced(state: &AppState, inbox: Uuid, account: &str, email_id: 
     let r = state
         .st
         .jmap(vec![json!(["Email/get", {
-            "accountId": account, "ids": [email_id], "properties": ["textBody", "bodyValues"],
+            "accountId": account, "ids": [email_id], "properties": ["textBody", "bodyValues", "bodyStructure"],
             "fetchTextBodyValues": true, "maxBodyValueBytes": 100_000
         }, "0"])])
         .await?;
     let e = list(r.get("0")?).into_iter().next().unwrap_or_default();
+    // Only a real delivery report (RFC 3464) counts: anyone can write
+    // "Undelivered" in a subject and list addresses in the text.
+    if !e["bodyStructure"]["type"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("multipart/report")) {
+        return Ok(());
+    }
     let mut text = String::new();
     for part in e["textBody"].as_array().into_iter().flatten() {
         if let Some(v) = part["partId"].as_str().and_then(|id| e["bodyValues"][id]["value"].as_str()) {

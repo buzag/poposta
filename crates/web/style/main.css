@@ -362,7 +362,7 @@ kbd { border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 5px; 
 .attachment img { width: 56px; height: 42px; object-fit: cover; border-radius: 4px; }
 .attachment span { min-width: 0; }
 .attachment b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .85rem; }
-.draft-preview { margin: 14px 0 0 46px; padding: 12px; border: 1px dashed var(--accent-line); border-radius: 10px; background: var(--row-unread); max-width: 780px; }
+.draft-preview { contain: layout paint; isolation: isolate; position: relative; overflow: auto; margin: 14px 0 0 46px; padding: 12px; border: 1px dashed var(--accent-line); border-radius: 10px; background: var(--row-unread); max-width: 780px; }
 .draft-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .draft-head small { color: var(--muted); }
 .draft-head .icon-text { margin-left: auto; }
@@ -388,7 +388,7 @@ kbd { border: 1px solid var(--line-strong); border-radius: 4px; padding: 0 5px; 
 .tool { width: 32px; height: 30px; justify-content: center; border-radius: 6px; color: var(--muted); }
 .tool:hover { background: var(--hover); color: var(--ink); }
 .tool svg { width: 17px; height: 17px; }
-.rte { min-height: 200px; max-height: 52vh; overflow: auto; padding: 12px 14px; border: 1px solid var(--line); border-radius: 0 0 8px 8px; background: var(--surface); color: var(--ink); line-height: 1.55; outline: none; overflow-wrap: anywhere; }
+.rte { contain: layout paint; isolation: isolate; position: relative; min-height: 200px; max-height: 52vh; overflow: auto; padding: 12px 14px; border: 1px solid var(--line); border-radius: 0 0 8px 8px; background: var(--surface); color: var(--ink); line-height: 1.55; outline: none; overflow-wrap: anywhere; }
 .rte[contenteditable="false"] { border-radius: 8px; background: var(--row-unread); }
 .rte:focus { border-color: var(--accent-line); box-shadow: 0 0 0 2px var(--accent-soft); }
 .rte p { margin: 0 0 .6em; }

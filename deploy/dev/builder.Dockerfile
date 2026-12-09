@@ -9,8 +9,7 @@ RUN install -d /usr/share/postgresql-common/pgdg \
  && apt-get install -y --no-install-recommends postgresql-client-18 \
  && rm -rf /var/lib/apt/lists/*
 RUN rustup target add wasm32-unknown-unknown \
- && curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash \
- && cargo binstall -y cargo-leptos \
+ && cargo install cargo-leptos --version 0.3.13 --locked \
  && rm -rf /usr/local/cargo/registry
 ENV CARGO_TARGET_DIR=/work/target
 WORKDIR /work

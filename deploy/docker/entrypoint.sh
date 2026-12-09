@@ -213,7 +213,8 @@ export STALWART_ADMIN_USER STALWART_ADMIN_SECRET STALWART_SERVICE_USER STALWART_
 poposta-server stalwart-service-account || die "could not create the Stalwart service account"
 # Built-in HTTPS (https:// public URL) needs port 443, which Stalwart's
 # default HTTPS listener holds: move that one to 8443 and restart Stalwart.
-if [[ $(poposta-server stalwart-free-https-port) == restart && -n ${STALWART_PID:-} ]]; then
+free_port=$(poposta-server stalwart-free-https-port) || log "WARNING: could not move Stalwart's HTTPS listener off port 443; see the lines above"
+if [[ ${free_port:-} == restart && -n ${STALWART_PID:-} ]]; then
   log "restarting Stalwart to free port 443"
   kill -TERM "$STALWART_PID"; wait "$STALWART_PID" || true
   keep=(); for pid in "${PIDS[@]}"; do [[ $pid == "$STALWART_PID" ]] || keep+=("$pid"); done; PIDS=("${keep[@]}")

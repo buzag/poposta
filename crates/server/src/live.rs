@@ -325,6 +325,14 @@ pub async fn sync(State(s): State<AppState>, user: CurrentUser, Query(q): Query<
     }))
 }
 
+async fn session_alive(db: &PgPool, session_id: &str) -> bool {
+    sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM sessions WHERE id = $1 AND expires_at > now())")
+        .bind(session_id)
+        .fetch_one(db)
+        .await
+        .unwrap_or(true)
+}
+
 pub async fn ws(State(s): State<AppState>, user: CurrentUser, upgrade: WebSocketUpgrade) -> Response {
     upgrade.on_upgrade(move |socket| connection(s, user, socket))
 }
@@ -364,6 +372,7 @@ async fn connection(s: AppState, user: CurrentUser, socket: WebSocket) {
     }
     let mut ping = tokio::time::interval(Duration::from_secs(25));
     let mut my_inboxes_beats: HashSet<Uuid> = HashSet::new();
+    let mut last_beat = std::time::Instant::now() - Duration::from_secs(1);
 
     loop {
         tokio::select! {
@@ -373,6 +382,9 @@ async fn connection(s: AppState, user: CurrentUser, socket: WebSocket) {
                 let Ok(ClientMsg::Presence { inbox_id, thread_id, activity }) = serde_json::from_str::<ClientMsg>(&text) else { continue };
                 let Ok(inbox) = Uuid::parse_str(&inbox_id) else { continue };
                 if !inboxes.contains(&inbox) { continue; }
+                // Presence is a few updates a minute; more is not a person.
+                if last_beat.elapsed() < Duration::from_millis(250) { continue; }
+                last_beat = std::time::Instant::now();
                 my_inboxes_beats.insert(inbox);
                 s.hub.notify(&Envelope::Beat { inbox_id: inbox, thread_id, conn, person: me.clone(), activity }).await;
             }
@@ -397,6 +409,8 @@ async fn connection(s: AppState, user: CurrentUser, socket: WebSocket) {
                 if sink.send(WsMessage::Text(text.into())).await.is_err() { break; }
             }
             _ = ping.tick() => {
+                // Signed out, or the session was ended by an admin: stop.
+                if !user.is_bot && !session_alive(&s.db, &user.session_id).await { break; }
                 if sink.send(WsMessage::Ping(Vec::new().into())).await.is_err() { break; }
                 s.hub.notify(&online_beat(&inboxes, true)).await;
             }

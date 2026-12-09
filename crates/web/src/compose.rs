@@ -399,7 +399,7 @@ pub fn Composer(
                     match upload(&inbox_id, f).await {
                         Ok(a) => {
                             let src = format!(
-                                "/api/v1/attachments/{}/{}/{}?mime={}",
+                                "/api/v1/attachments/{}/{}/{}?type={}",
                                 api::enc(&inbox_id), api::enc(&a.blob_id), api::enc(&a.name), api::enc(&a.mime_type)
                             );
                             let html = format!(

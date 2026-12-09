@@ -12,16 +12,14 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 pub fn proxy_url(remote: &str) -> String {
     format!(
         "/api/v1/image-proxy?url={}&{}",
         poposta_stalwart::urlencode(remote),
-        access::signed_query(remote)
+        access::signed_query(&format!("img|{remote}"))
     )
 }
 
@@ -31,7 +29,7 @@ pub fn clean(html: &str, cids: HashMap<String, String>, show_images: bool) -> (S
     let flag = remote.clone();
     let mut b = ammonia::Builder::default();
     b.add_tags(["font", "center", "span", "div", "table", "thead", "tbody", "tfoot", "tr", "td", "th", "img", "hr"])
-        .add_generic_attributes(["style", "align", "valign", "bgcolor", "width", "height", "border", "cellpadding", "cellspacing", "color", "dir", "class"])
+        .add_generic_attributes(["style", "align", "valign", "bgcolor", "width", "height", "border", "cellpadding", "cellspacing", "color", "dir"])
         .add_tag_attributes("img", ["src", "alt", "width", "height"])
         .add_tag_attributes("font", ["face", "size", "color"])
         .url_schemes(HashSet::from(["http", "https", "mailto", "tel", "cid"]))
@@ -48,13 +46,44 @@ pub fn clean(html: &str, cids: HashMap<String, String>, show_images: bool) -> (S
                     }
                     None
                 }
-                // CSS can fetch remote resources (tracking); keep only url-free styles.
-                (_, "style") if value.to_lowercase().contains("url(") || value.to_lowercase().contains("expression(") => None,
+                (_, "style") => safe_style(value).map(Cow::Owned),
                 _ => Some(Cow::Borrowed(value)),
             }
         });
     let out = b.clean(html).to_string();
     (out, remote.load(Ordering::Relaxed))
+}
+
+/// CSS properties mail may use: text, colour, spacing, borders, table sizes.
+/// Not position, z-index, transforms or backgrounds with images: forwarded
+/// mail and drafts are shown in the app's own page, where those could cover
+/// it with a fake screen, and anything that loads a URL could track readers.
+const STYLE_PROPS: &[&str] = &[
+    "color", "background-color", "font", "font-family", "font-size", "font-weight", "font-style", "font-variant",
+    "text-align", "text-decoration", "text-indent", "text-transform", "line-height", "letter-spacing", "word-spacing",
+    "white-space", "word-break", "overflow-wrap", "word-wrap", "vertical-align", "direction", "list-style-type",
+    "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
+    "padding", "padding-top", "padding-right", "padding-bottom", "padding-left",
+    "border", "border-top", "border-right", "border-bottom", "border-left", "border-color", "border-style", "border-width",
+    "border-radius", "border-collapse", "border-spacing",
+    "width", "max-width", "min-width", "height", "max-height", "min-height", "display", "table-layout",
+];
+
+/// Keeps the allowed declarations of a style attribute, without anything
+/// that could load a URL (`url(`, `image-set(`, CSS escapes that spell them).
+pub fn safe_style(style: &str) -> Option<String> {
+    let mut out = Vec::new();
+    for decl in style.split(';') {
+        let Some((prop, value)) = decl.split_once(':') else { continue };
+        let prop = prop.trim().to_ascii_lowercase();
+        let value = value.trim();
+        let low = value.to_ascii_lowercase();
+        let risky = ["url", "image", "expression", "var(", "attr(", "@", "\\", "/*", "<", "position", "fixed"].iter().any(|w| low.contains(w));
+        if STYLE_PROPS.contains(&prop.as_str()) && !risky && !value.is_empty() {
+            out.push(format!("{prop}: {value}"));
+        }
+    }
+    (!out.is_empty()).then(|| out.join("; "))
 }
 
 /// Sanitises HTML written in the PoPosta composer (rich text from the
@@ -67,13 +96,7 @@ pub fn clean_compose(html: &str) -> String {
         .add_tag_attributes("font", ["color", "face", "size"])
         .url_schemes(HashSet::from(["http", "https", "mailto", "tel"]))
         .set_tag_attribute_value("a", "target", "_blank")
-        .attribute_filter(|_, attribute, value| {
-            if attribute == "style" && (value.to_lowercase().contains("url(") || value.to_lowercase().contains("expression(")) {
-                None
-            } else {
-                Some(Cow::Borrowed(value))
-            }
-        });
+        .attribute_filter(|_, attribute, value| if attribute == "style" { safe_style(value).map(Cow::Owned) } else { Some(Cow::Borrowed(value)) });
     b.clean(html).to_string()
 }
 
@@ -84,67 +107,45 @@ pub struct ProxyQuery {
     sig: String,
 }
 
-pub fn forbidden_host(host: &str) -> bool {
-    let h = host.trim_matches(['[', ']']).to_lowercase();
-    if h == "localhost" || h.ends_with(".local") || h.ends_with(".internal") {
-        return true;
-    }
-    match h.parse::<IpAddr>() {
-        Ok(IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || ip.octets()[0] == 100,
-        Ok(IpAddr::V6(ip)) => ip.is_loopback() || ip.is_unspecified() || (ip.segments()[0] & 0xfe00) == 0xfc00,
-        Err(_) => false,
-    }
-}
-
 /// Fetches a remote image on the user's behalf so senders never see the
 /// reader's IP. Only signed URLs from our own cleaned HTML are accepted.
 pub async fn image_proxy(State(_s): State<AppState>, _user: Option<CurrentUser>, Query(q): Query<ProxyQuery>) -> ApiResult<Response> {
-    if !access::verify(&q.url, q.exp, &q.sig) {
+    if !access::verify(&format!("img|{}", q.url), q.exp, &q.sig) {
         return Err(AppError::Forbidden("Invalid image link".into()));
     }
     let url = url::Url::parse(&q.url).map_err(|_| AppError::BadRequest("Bad URL".into()))?;
-    if !matches!(url.scheme(), "http" | "https") || url.host_str().map(forbidden_host).unwrap_or(true) {
-        return Err(AppError::Forbidden("Blocked image host".into()));
-    }
-    // Resolve and refuse private targets (basic SSRF guard).
-    let host = url.host_str().unwrap_or("").to_string();
-    let port = url.port_or_known_default().unwrap_or(443);
-    if let Ok(addrs) = tokio::net::lookup_host((host.as_str(), port)).await {
-        for a in addrs {
-            if forbidden_host(&a.ip().to_string()) {
-                return Err(AppError::Forbidden("Blocked image host".into()));
-            }
-        }
-    }
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::limited(3))
-        .user_agent("PoPosta image proxy")
-        .build()
-        .map_err(anyhow::Error::from)?;
-    let resp = client.get(url).send().await.map_err(|e| AppError::NotFound(format!("Image unavailable: {e}")))?;
-    let ctype = resp
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
+    // Every hop must be a public address: never the server's own network.
+    let got = crate::outbound::get(url, false, 3, MAX_IMAGE, "PoPosta image proxy")
+        .await
+        .map_err(|e| AppError::NotFound(format!("Image unavailable: {e}")))?;
+    let ctype = got.content_type;
     if !ctype.starts_with("image/") || ctype.contains("svg") {
         return Err(AppError::Forbidden("Not an image".into()));
     }
-    let bytes = resp.bytes().await.map_err(anyhow::Error::from)?;
-    if bytes.len() > 10 * 1024 * 1024 {
-        return Err(AppError::Forbidden("Image too large".into()));
-    }
-    let mut out = bytes.into_response();
-    out.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_str(&ctype).unwrap_or(HeaderValue::from_static("image/png")));
-    out.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
+    let mut out = got.bytes.into_response();
+    let h = out.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_str(&ctype).unwrap_or(HeaderValue::from_static("image/png")));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=86400"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; sandbox"));
     Ok(out)
 }
+
+const MAX_IMAGE: usize = 10 * 1024 * 1024;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn styles() {
+        assert_eq!(safe_style("color: red; font-weight:bold").as_deref(), Some("color: red; font-weight: bold"));
+        assert_eq!(safe_style("position:fixed; z-index:9; top:0; color:red").as_deref(), Some("color: red"));
+        assert_eq!(safe_style("background-color: u\\72l(https://t.example/x)"), None);
+        assert_eq!(safe_style("background-image: image-set('https://t.example/x' 1x)"), None);
+        assert_eq!(safe_style("background: url(https://t.example/x)"), None);
+        assert_eq!(safe_style("display:none").as_deref(), Some("display: none"));
+    }
 
     #[test]
     fn strips_scripts_and_blocks_remote_images() {
@@ -169,11 +170,4 @@ mod tests {
         assert!(!out.contains("script") && !out.contains("onclick"));
     }
 
-    #[test]
-    fn private_hosts_blocked() {
-        assert!(forbidden_host("127.0.0.1"));
-        assert!(forbidden_host("10.1.2.3"));
-        assert!(forbidden_host("localhost"));
-        assert!(!forbidden_host("example.com"));
-    }
 }

@@ -97,7 +97,10 @@ pub async fn first_start(db: &PgPool, cfg: &crate::config::Config) -> ApiResult<
         // Into a file the admin reads, not the log (logs get collected and shared).
         match crate::ops::write_secret(crate::ops::FIRST_KEY_FILE, &format!("{key}\n")) {
             Some(path) => println!("{}", announce_file(&cfg.public_url, &path)),
-            None => println!("{}", announce(&cfg.public_url, SETUP_OWNER, &key, None)),
+            // Never into the log: the admin makes a new key from the shell.
+            None => println!(
+                "PoPosta made a first admin key, but could not write it to POPOSTA_STATE_DIR. Make a new one with: poposta-server admin-key"
+            ),
         }
     }
     Ok(())
@@ -168,13 +171,13 @@ pub async fn login_link(s: &AppState, user: Uuid, return_to: &str) -> ApiResult<
 }
 
 async fn make_link(db: &PgPool, base: &str, user: Uuid, return_to: &str) -> ApiResult<String> {
-    let return_to = if return_to.starts_with('/') && !return_to.starts_with("//") { return_to } else { "/" };
+    let return_to = crate::auth::local_path(return_to).unwrap_or_else(|| "/".into());
     let token = random_token();
     sqlx::query("DELETE FROM login_links WHERE expires_at < now()").execute(db).await?;
     sqlx::query("INSERT INTO login_links (token_hash, user_id, return_to, expires_at) VALUES ($1, $2, $3, now() + make_interval(mins => $4))")
         .bind(hash_token(&token))
         .bind(user)
-        .bind(return_to)
+        .bind(&return_to)
         .bind(LINK_MINUTES as i32)
         .execute(db)
         .await?;

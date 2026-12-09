@@ -584,7 +584,7 @@ impl Stalwart {
     pub async fn upload(&self, account_id: &str, mime: &str, bytes: Vec<u8>) -> Result<(String, i64)> {
         let v: Value = self
             .http
-            .post(format!("{}/jmap/upload/{}/", self.cfg.base_url, account_id))
+            .post(format!("{}/jmap/upload/{}/", self.cfg.base_url, urlencode(account_id)))
             .basic_auth(&self.cfg.service.user, Some(&self.cfg.service.secret))
             .header("content-type", mime)
             .body(bytes)
@@ -600,8 +600,8 @@ impl Stalwart {
         let url = format!(
             "{}/jmap/download/{}/{}/{}?accept={}",
             self.cfg.base_url,
-            account_id,
-            blob_id,
+            urlencode(account_id),
+            urlencode(blob_id),
             urlencode(name),
             urlencode(mime)
         );

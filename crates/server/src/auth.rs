@@ -20,6 +20,8 @@ use std::time::Duration;
 use uuid::Uuid;
 
 pub const SESSION_COOKIE: &str = "poposta_session";
+/// A session not used for this long ends, even before it expires.
+const IDLE_DAYS: i64 = 14;
 const SESSION_DAYS: i64 = 30;
 
 type OidcClient = CoreClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointMaybeSet, EndpointMaybeSet>;
@@ -245,9 +247,9 @@ pub fn announce_setup(cfg: &crate::config::Config, token: &str) {
         );
         return;
     }
-    // Plain stdout so it stands out in `docker logs`.
+    // Never the link itself into the log (logs get collected and shared).
     println!(
-        "\n{line}\n PoPosta isn't set up yet: it has no sign-in provider.\n\n 1. Open this setup link. It signs you in as the setup admin:\n\n      {url}\n\n 2. Set everything up. In Admin → System settings → Sign-in provider,\n    enter your OpenID Connect provider and click \"Test sign-in\".\n\n 3. Sign in there with your own account. The first person who signs in\n    becomes the PoPosta admin, and the provider is switched on.\n\n Keep the link private: it works for anyone until step 3. After that it\n stops working; a restart before then makes a new one.\n{line}\n"
+        "\n{line}\n PoPosta isn't set up yet: it has no sign-in provider, and the setup link\n could not be written to POPOSTA_STATE_DIR. Make a sign-in link on the\n server instead:\n\n      poposta-server sign-in-link\n{line}\n"
     );
 }
 
@@ -288,7 +290,7 @@ pub async fn link_login(
     let detail = client_line(&meta);
     crate::admin::audit(&s.db, Some(user_id), None, "auth.login_link", None, Some(&detail), "web").await?;
     let jar = start_session(&s, jar, user_id, None, &meta, SETUP_SESSION_DAYS).await?;
-    Ok((jar, Redirect::to(&return_to)).into_response())
+    Ok((jar, Redirect::to(&local_path(&return_to).unwrap_or_else(|| "/".into()))).into_response())
 }
 
 /// Constant-time comparison for the setup token hash.
@@ -328,16 +330,45 @@ pub fn hash_token(t: &str) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// A path on this site to go to after signing in, or None. Browsers read
+/// `/\evil.com` like `//evil.com`, so a prefix check is not enough: the
+/// path must stay on the same origin once resolved.
+pub fn local_path(r: &str) -> Option<String> {
+    if !r.starts_with('/') || r.contains('\\') || r.chars().any(char::is_control) {
+        return None;
+    }
+    let base = url::Url::parse("https://poposta.invalid/").ok()?;
+    let u = base.join(r).ok()?;
+    (u.origin() == base.origin()).then(|| format!("{}{}", u.path(), u.query().map(|q| format!("?{q}")).unwrap_or_default()))
+}
+
+/// Ties a sign-in to the browser that started it: the provider's answer is
+/// accepted only together with this cookie, so nobody can hand a victim the
+/// end of their own sign-in (and log them into the wrong account).
+const LOGIN_COOKIE: &str = "poposta_login";
+
+fn login_cookie(s: &AppState, jar: CookieJar, state: &str) -> CookieJar {
+    jar.add(
+        Cookie::build((LOGIN_COOKIE, state.to_string()))
+            .path("/auth/")
+            .http_only(true)
+            .same_site(SameSite::Lax)
+            .secure(s.cfg.secure_cookies)
+            .max_age(time::Duration::minutes(15))
+            .build(),
+    )
+}
+
 #[derive(Deserialize)]
 pub struct LoginQuery {
     return_to: Option<String>,
 }
 
-pub async fn login(State(s): State<AppState>, Query(q): Query<LoginQuery>) -> ApiResult<Response> {
+pub async fn login(State(s): State<AppState>, jar: CookieJar, Query(q): Query<LoginQuery>) -> ApiResult<Response> {
     let Some(oidc) = s.oidc.get() else { return Ok(setup_mode_page()) };
     let (url, csrf, nonce, verifier) = oidc.authorize();
-    store_login_state(&s, &csrf, &nonce, &verifier, q.return_to.filter(|r| r.starts_with('/') && !r.starts_with("//")), "login").await?;
-    Ok(Redirect::to(url.as_str()).into_response())
+    store_login_state(&s, &csrf, &nonce, &verifier, q.return_to.as_deref().and_then(local_path), "login").await?;
+    Ok((login_cookie(&s, jar, csrf.secret()), Redirect::to(url.as_str())).into_response())
 }
 
 async fn store_login_state(s: &AppState, csrf: &CsrfToken, nonce: &Nonce, verifier: &PkceCodeVerifier, return_to: Option<String>, purpose: &str) -> ApiResult<()> {
@@ -422,7 +453,7 @@ async fn test_failed(s: &AppState, by: Option<Uuid>, v: &OidcSettings, message: 
 /// Admin: test sign-in. With pending settings it tries those (and activates
 /// them if it works); otherwise it re-checks the live provider, e.g. after a
 /// change on the provider side.
-pub async fn test_login(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Response> {
+pub async fn test_login(State(s): State<AppState>, jar: CookieJar, user: CurrentUser) -> ApiResult<Response> {
     if !user.is_admin {
         return Err(AppError::Forbidden("PoPosta admin rights required".into()));
     }
@@ -438,7 +469,7 @@ pub async fn test_login(State(s): State<AppState>, user: CurrentUser) -> ApiResu
     };
     let (url, csrf, nonce, verifier) = oidc.authorize();
     store_login_state(&s, &csrf, &nonce, &verifier, None, purpose).await?;
-    Ok(Redirect::to(url.as_str()).into_response())
+    Ok((login_cookie(&s, jar, csrf.secret()), Redirect::to(url.as_str())).into_response())
 }
 
 /// Finishes a re-check of the live provider; changes nothing but the record.
@@ -495,7 +526,7 @@ async fn finish_test(s: &AppState, jar: CookieJar, meta: &ClientMeta, code: Stri
         // (sessions stay valid until they expire).
         sqlx::query("UPDATE sessions SET idp_refresh_token = NULL").execute(&s.db).await?;
     }
-    let id = upsert_user(s, &pending.issuer, &who.subject, &who.email, who.verified, &who.name).await?;
+    let id = upsert_user(s, &pending.issuer, &who.subject, &who.email, who.verified, &who.name, true).await?;
     save_settings(&s.db, "", &pending, id).await?;
     delete_settings(&s.db, PENDING).await?;
     s.oidc.set(oidc, "database");
@@ -541,6 +572,11 @@ pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJa
     let (Some(code), Some(state)) = (q.code, q.state) else {
         return Err(AppError::BadRequest("Missing code".into()));
     };
+    let same_browser = jar.get(LOGIN_COOKIE).is_some_and(|c| ct_eq(c.value().as_bytes(), state.as_bytes()));
+    let jar = jar.remove(Cookie::build(LOGIN_COOKIE).path("/auth/").build());
+    if !same_browser {
+        return Err(AppError::BadRequest("This sign-in was started in another browser or has expired. Please sign in again.".into()));
+    }
     let row: Option<(String, String, Option<String>, String)> =
         sqlx::query_as("DELETE FROM login_states WHERE state = $1 RETURNING pkce_verifier, nonce, return_to, purpose")
             .bind(&state)
@@ -566,11 +602,39 @@ pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJa
     };
     let (subject, email, verified, name, refresh) = (who.subject, who.email, who.verified, who.name, who.refresh);
 
-    let user_id = upsert_user(&s, &oidc.settings.issuer, &subject, &email, verified, &name).await?;
+    if !verified {
+        crate::admin::audit(&s.db, None, None, "auth.login_refused", None, Some(&format!("{email}: email not verified · {}", client_line(&meta))), "web").await?;
+    }
+    let user_id = match upsert_user(&s, &oidc.settings.issuer, &subject, &email, verified, &name, first_admin_named(&email)).await {
+        Ok(id) => id,
+        Err(AppError::Forbidden(msg)) => {
+            if verified {
+                crate::admin::audit(&s.db, None, None, "auth.login_refused", None, Some(&format!("{email}: not invited · {}", client_line(&meta))), "web").await?;
+            }
+            return Ok((axum::http::StatusCode::FORBIDDEN, axum::response::Html(refused_page(&msg))).into_response());
+        }
+        Err(e) => return Err(e),
+    };
     let jar = start_session(&s, jar, user_id, refresh, &meta, SESSION_DAYS).await?;
     let detail = format!("{email} · {}", client_line(&meta));
     crate::admin::audit(&s.db, Some(user_id), None, "auth.login", None, Some(&detail), "web").await?;
-    Ok((jar, Redirect::to(return_to.as_deref().unwrap_or("/"))).into_response())
+    Ok((jar, Redirect::to(&return_to.as_deref().and_then(local_path).unwrap_or_else(|| "/".into()))).into_response())
+}
+
+/// With the sign-in provider set from the environment there is no setup
+/// link: POPOSTA_FIRST_ADMIN names who becomes the admin on first sign-in.
+/// Without it nobody does; `poposta-server sign-in-link --email` makes one.
+fn first_admin_named(email: &str) -> bool {
+    std::env::var("POPOSTA_FIRST_ADMIN").is_ok_and(|v| !v.trim().is_empty() && v.trim().eq_ignore_ascii_case(email.trim()))
+}
+
+fn refused_page(msg: &str) -> String {
+    format!(
+        "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>Sign-in refused</title>\
+         <body style=\"font:16px/1.5 system-ui,sans-serif;max-width:32em;margin:15vh auto;padding:0 1em\">\
+         <h1 style=\"font-size:1.3em\">Sign-in refused</h1><p>{}</p><p><a href=\"/auth/logout\">Sign in with another account</a></p>",
+        poposta_core::display::escape_html(msg)
+    )
 }
 
 /// "Firefox on macOS · 100.111.0.7" for the audit log.
@@ -619,10 +683,17 @@ fn time_days(d: i64) -> time::Duration {
 /// Finds or creates the user who just signed in with the provider at `issuer`.
 /// The first person to sign in while no admin exists becomes the admin and
 /// takes over the setup admin (see `firstadmin`).
-async fn upsert_user(s: &AppState, issuer: &str, subject: &str, email: &str, verified: bool, name: &str) -> ApiResult<Uuid> {
+/// `may_be_first_admin`: this sign-in may make the person the first admin
+/// when there is none (the admin's test sign-in, or POPOSTA_FIRST_ADMIN).
+/// Someone new gets an account only with a valid invitation (or as the first
+/// admin): being able to sign in at the provider is not enough.
+async fn upsert_user(s: &AppState, issuer: &str, subject: &str, email: &str, verified: bool, name: &str, may_be_first_admin: bool) -> ApiResult<Uuid> {
+    if !verified {
+        return Err(AppError::Forbidden(format!("{email} is not a verified email address at the sign-in provider.")));
+    }
     let mut tx = s.db.begin().await?;
     crate::firstadmin::lock(&mut tx).await?;
-    let first = !crate::firstadmin::admin_exists(&mut tx).await?;
+    let first = may_be_first_admin && !crate::firstadmin::admin_exists(&mut tx).await?;
     let setup = crate::firstadmin::setup_id(&mut tx).await?;
     let existing: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM users WHERE oidc_issuer = $1 AND oidc_subject = $2")
         .bind(issuer)
@@ -634,6 +705,21 @@ async fn upsert_user(s: &AppState, issuer: &str, subject: &str, email: &str, ver
         (None, true) => sqlx::query_as("SELECT id FROM users WHERE lower(email) = $1").bind(email).fetch_optional(&mut *tx).await?,
         _ => None,
     };
+    if let (None, Some((id,))) = (existing, by_email) {
+        // A different identity takes over this row: whoever was signed in
+        // with the old one is signed out.
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM login_links WHERE user_id = $1").bind(id).execute(&mut *tx).await?;
+    }
+    let invited: (bool,) = sqlx::query_as("SELECT EXISTS (SELECT 1 FROM invites WHERE lower(email) = $1 AND expires_at > now())")
+        .bind(email)
+        .fetch_one(&mut *tx)
+        .await?;
+    if existing.or(by_email).is_none() && !first && !invited.0 {
+        return Err(AppError::Forbidden(format!(
+            "{email} has no PoPosta account here yet. Ask a PoPosta admin or mailbox manager to invite this address."
+        )));
+    }
     let id = if let Some((id,)) = existing.or(by_email) {
         sqlx::query(
             "UPDATE users SET oidc_issuer = $2, oidc_subject = $3, email = $4, name = $5, last_login = now(), is_admin = is_admin OR $6 WHERE id = $1",
@@ -648,7 +734,10 @@ async fn upsert_user(s: &AppState, issuer: &str, subject: &str, email: &str, ver
         .await?;
         id
     } else if let (true, Some(setup)) = (first, setup) {
-        // The first admin becomes the setup admin's row: its session, keys and history.
+        // The first admin becomes the setup admin's row: its keys and history.
+        // Not its sessions: whoever saw the setup link is signed out.
+        sqlx::query("DELETE FROM sessions WHERE user_id = $1").bind(setup).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM login_links WHERE user_id = $1").bind(setup).execute(&mut *tx).await?;
         sqlx::query("UPDATE users SET oidc_issuer = $2, oidc_subject = $3, email = $4, name = $5, last_login = now(), is_admin = true WHERE id = $1")
             .bind(setup)
             .bind(issuer)
@@ -743,20 +832,14 @@ impl ClientMeta {
             .and_then(|v| v.to_str().ok())
             .map(|v| v.chars().take(400).collect());
         let peer = parts.extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
-        // Trust X-Forwarded-For only from a local or private peer (a reverse
-        // proxy); anyone else could put anything there.
-        let behind_proxy = match peer {
-            Some(std::net::IpAddr::V4(v4)) => v4.is_loopback() || v4.is_private(),
-            Some(std::net::IpAddr::V6(v6)) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
-            None => false,
+        // X-Forwarded-For counts only from a proxy in POPOSTA_TRUSTED_PROXIES,
+        // the same rule private web mode uses; anyone else could write anything.
+        let xff = parts.headers.get("x-forwarded-for").and_then(|v| v.to_str().ok());
+        let ip = match (peer, crate::webaccess::global()) {
+            (Some(p), Some(w)) => Some(w.client(p, xff).to_string()),
+            (Some(p), None) => Some(p.to_canonical().to_string()),
+            (None, _) => None,
         };
-        let forwarded = behind_proxy
-            .then(|| parts.headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()))
-            .flatten()
-            .and_then(|v| v.split(',').next())
-            .map(|v| v.trim().to_string())
-            .filter(|v| v.parse::<std::net::IpAddr>().is_ok());
-        let ip = forwarded.or_else(|| peer.map(|p| p.to_canonical().to_string()));
         ClientMeta { user_agent, ip }
     }
 }
@@ -788,9 +871,10 @@ impl FromRequestParts<AppState> for CurrentUser {
         let row: Option<(Uuid, String, String, bool, bool)> = sqlx::query_as(
             "SELECT u.id, u.email, u.name, u.is_admin, s.last_seen_at < now() - interval '1 minute'
              FROM sessions s JOIN users u ON u.id = s.user_id
-             WHERE s.id = $1 AND s.expires_at > now()",
+             WHERE s.id = $1 AND s.expires_at > now() AND s.last_seen_at > now() - make_interval(days => $2)",
         )
         .bind(&session_id)
+        .bind(IDLE_DAYS as i32)
         .fetch_optional(&s.db)
         .await?;
         let (id, email, name, is_admin, stale) = row.ok_or(AppError::Unauthorized)?;
@@ -891,4 +975,20 @@ async fn refresh_due(s: &AppState) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_path;
+
+    #[test]
+    fn return_paths_stay_here() {
+        assert_eq!(local_path("/inbox/sales?x=1").as_deref(), Some("/inbox/sales?x=1"));
+        assert_eq!(local_path("/").as_deref(), Some("/"));
+        for bad in ["//evil.com", "/\\evil.com", "/\\/evil.com", "https://evil.com", "evil.com", "/\tevil", "/%0d%0aSet-Cookie:x"] {
+            assert!(local_path(bad).is_none_or(|p| p.starts_with('/') && !p.starts_with("//")), "{bad}");
+        }
+        assert!(local_path("//evil.com").is_none());
+        assert!(local_path("/\\evil.com").is_none());
+    }
 }

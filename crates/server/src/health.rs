@@ -873,6 +873,7 @@ pub async fn notices(State(s): State<AppState>, user: CurrentUser) -> ApiResult<
     Ok(Json(
         rows.into_iter()
             .map(to_check)
+            .map(|c| hide_server_detail(c, user.may(BotScope::Health)))
             .map(|c| HealthNotice {
                 details: format!(
                     "PoPosta health check {} — {}: {} (checked {} UTC, server {})",
@@ -888,6 +889,15 @@ pub async fn notices(State(s): State<AppState>, user: CurrentUser) -> ApiResult<
             })
             .collect(),
     ))
+}
+
+/// Server-wide checks (no domain) can name other mailboxes' mail, such as
+/// the recipients of queued messages: their details are for admins only.
+fn hide_server_detail(mut c: HealthCheck, full: bool) -> HealthCheck {
+    if !full && c.domain.is_none() {
+        c.detail = c.user_message.clone().unwrap_or_else(|| "Details are visible to PoPosta admins.".into());
+    }
+    c
 }
 
 /// Notes are fine for mailbox users: only warnings and problems count.
@@ -937,7 +947,8 @@ pub async fn mailbox(State(s): State<AppState>, user: CurrentUser, Path(inbox): 
         access::require(&s.db, &user, &inbox, Role::Viewer).await?.0
     };
     let checks = all_checks(&s.db).await?;
-    let mine: Vec<HealthCheck> = concerning(&checks, &inbox.domain).cloned().collect();
+    let full = user.may(BotScope::Health);
+    let mine: Vec<HealthCheck> = concerning(&checks, &inbox.domain).cloned().map(|c| hide_server_detail(c, full)).collect();
     ensure_sizes(&s).await;
     let mailbox_bytes = sizes().lock().unwrap().0.get(&inbox.stalwart_principal_id).copied();
     Ok(Json(MailboxHealth {

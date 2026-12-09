@@ -92,6 +92,18 @@ pub struct WebAccess {
     pub trusted_proxies: Vec<Net>,
 }
 
+static GLOBAL: std::sync::OnceLock<Arc<WebAccess>> = std::sync::OnceLock::new();
+
+/// The settings the server started with, for code that only has a request
+/// (the visitor's address in the audit log).
+pub fn global() -> Option<&'static Arc<WebAccess>> {
+    GLOBAL.get()
+}
+
+pub fn set_global(w: Arc<WebAccess>) {
+    let _ = GLOBAL.set(w);
+}
+
 impl WebAccess {
     pub fn from_env() -> anyhow::Result<WebAccess> {
         let get = |k: &str| std::env::var(k).unwrap_or_default();

@@ -117,8 +117,10 @@ Keep the setup link private until step 4: anyone who has it can sign in.
 Restarting the container before then writes a new one.
 
 Started with `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET`? Then
-there is no setup link and the first person who signs in becomes the admin,
-so sign in yourself right after the first start.
+there is no setup link: set `POPOSTA_FIRST_ADMIN` to your email address and
+you become the admin when you first sign in. Without it nobody does; run
+`docker exec poposta poposta-server sign-in-link --email you@example.com`
+to make yourself the admin.
 
 You can also do the setting up with your AI assistant, before or after step 4:
 
@@ -273,7 +275,8 @@ what to do about each problem. More in
 | `POPOSTA_HTTPS_ADDR` | `0.0.0.0:443` | Where built-in HTTPS listens. |
 | `POPOSTA_MAIL_HOSTNAME` | host of the public URL | Mail server name (SMTP greeting, TLS). First start only. |
 | `POPOSTA_MAIL_DOMAIN` | the hostname without its first label | First mail domain (`mail.example.com` → `example.com`). First start only; add more domains in Admin. |
-| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | | Start with this sign-in provider instead of the setup link. The first person who signs in becomes the admin. |
+| `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | | Start with this sign-in provider instead of the setup link. |
+| `POPOSTA_FIRST_ADMIN` | | With `OIDC_*`: the email address that becomes the admin on its first sign-in. |
 | `POPOSTA_AUTH_FROM_ENV` | `false` | `true` uses `OIDC_*` even when the provider was set in the admin UI: the way back if those settings break. |
 | `STALWART_ACME` | `false` | `true` lets Stalwart get its own certificate over port 443. Only with `POPOSTA_TLS=off`: with built-in HTTPS, PoPosta holds 443, moves Stalwart's HTTPS listener to 8443 and gives Stalwart its certificate. |
 | `DATABASE_URL` | bundled Postgres | Use your own Postgres instead. |
@@ -302,7 +305,8 @@ mail included. Images set up before 0.1.0 keep the mail in RocksDB
 
 ### Behind a reverse proxy
 
-Set `-e POPOSTA_TLS=off`, publish `-p 3000:3000` instead of 443, and let
+Set `-e POPOSTA_TLS=off`, publish `-p 127.0.0.1:3000:3000` instead of 443
+(only the proxy may reach port 3000: it trusts the proxy's headers), and let
 Caddy, Traefik or nginx handle HTTPS. The proxy must pass WebSockets
 (`/api/v1/live`). SMTP (25) still goes straight to the container. Stalwart
 then needs a certificate of its own for STARTTLS (`STALWART_ACME`, or one you

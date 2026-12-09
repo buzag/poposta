@@ -680,9 +680,6 @@ pub async fn audit(db: &PgPool, args: &[String]) -> anyhow::Result<()> {
     if links > 0 {
         items.push(item("secrets", "sign-in-links", Note, "Sign-in links", format!("{links} not used yet; each expires within 15 minutes")));
     }
-    if std::env::var("POPOSTA_FIRST_ADMIN").is_ok_and(|v| !v.trim().is_empty()) {
-        items.push(item("secrets", "first-admin-env", Note, "POPOSTA_FIRST_ADMIN", "set, but no longer used").fix("Remove it from the container's settings."));
-    }
     let failed: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE action = 'auth.login_failed' AND at > now() - interval '7 days'")
         .fetch_one(db)
         .await

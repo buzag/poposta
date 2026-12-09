@@ -273,7 +273,7 @@ fn inline_images(html: &str, inbox: &InboxRow) -> (String, Vec<Value>) {
         let url = &after[..end];
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
         let segs: Vec<&str> = path.splitn(3, '/').collect();
-        if segs.len() == 3 && (segs[0] == inbox.id.to_string() || segs[0] == inbox.slug) {
+        if segs.len() == 3 && (segs[0] == inbox.id.to_string() || segs[0] == inbox.slug) && crate::threads::valid_blob(&pct_decode(segs[1])) {
             let blob = pct_decode(segs[1]);
             let name = pct_decode(segs[2]);
             let mime = query
@@ -340,7 +340,8 @@ fn pct_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            // Bytes, not a str slice: "%1é" would cut a character in half.
+            if let Some(v) = std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -525,20 +526,28 @@ pub async fn undo_send(State(s): State<AppState>, user: CurrentUser, Path(id): P
 
 /// Hands due messages to Stalwart and mirrors drafts.
 pub fn spawn_sender(state: AppState) {
+    // Each pass runs as its own task: a panic on one bad item ends that
+    // pass, not the loop.
     let s = state.clone();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
-            if let Err(e) = send_due(&s).await {
-                tracing::warn!(error = %e, "send pass failed");
+            let s = s.clone();
+            match tokio::spawn(async move { send_due(&s).await }).await {
+                Ok(Err(e)) => tracing::warn!(error = %e, "send pass failed"),
+                Err(e) => tracing::error!(error = %e, "send pass crashed"),
+                Ok(Ok(())) => {}
             }
         }
     });
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
-            if let Err(e) = mirror_drafts(&state).await {
-                tracing::warn!(error = %e, "draft mirror failed");
+            let s = state.clone();
+            match tokio::spawn(async move { mirror_drafts(&s).await }).await {
+                Ok(Err(e)) => tracing::warn!(error = %e, "draft mirror failed"),
+                Err(e) => tracing::error!(error = %e, "draft mirror crashed"),
+                Ok(Ok(())) => {}
             }
         }
     });

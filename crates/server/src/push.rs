@@ -122,7 +122,27 @@ enum Outcome {
     Failed(String),
 }
 
+/// Browsers' own push services. A subscription can point nowhere else, so
+/// the server never posts to an address a user typed in (SSRF).
+pub fn push_service(endpoint: &str) -> bool {
+    let Ok(u) = url::Url::parse(endpoint) else { return false };
+    let Some(url::Host::Domain(h)) = u.host() else { return false };
+    let h = h.to_ascii_lowercase();
+    u.scheme() == "https"
+        && u.port().is_none()
+        && (h == "fcm.googleapis.com"
+            || h == "android.googleapis.com"
+            || h == "updates.push.services.mozilla.com"
+            || h.ends_with(".push.services.mozilla.com")
+            || h.ends_with(".notify.windows.com")
+            || h == "web.push.apple.com"
+            || h.ends_with(".push.apple.com"))
+}
+
 async fn send_one(http: &reqwest::Client, key: &p256::SecretKey, subject: &str, sub: &Sub, payload: &serde_json::Value) -> Outcome {
+    if !push_service(&sub.endpoint) {
+        return Outcome::Failed("not a known browser push service".into());
+    }
     let body = match encrypt(payload.to_string().as_bytes(), &sub.p256dh, &sub.auth) {
         Ok(b) => b,
         Err(e) => return Outcome::Failed(e),
@@ -145,11 +165,8 @@ async fn send_one(http: &reqwest::Client, key: &p256::SecretKey, subject: &str, 
     match r {
         Ok(resp) if resp.status().is_success() => Outcome::Sent,
         Ok(resp) if matches!(resp.status().as_u16(), 404 | 410) => Outcome::Gone,
-        Ok(resp) => {
-            let status = resp.status();
-            let text: String = resp.text().await.unwrap_or_default().chars().take(200).collect();
-            Outcome::Failed(format!("HTTP {status} {text}").trim().to_string())
-        }
+        // Only the status: the body is the push service's, not for users.
+        Ok(resp) => Outcome::Failed(format!("the push service answered HTTP {}", resp.status())),
         Err(e) => Outcome::Failed(e.to_string()),
     }
 }
@@ -165,7 +182,7 @@ async fn send_to_user(s: &AppState, user: Uuid, payload: &serde_json::Value) -> 
     }
     let key = vapid_key(&s.db).await?;
     let subject = subject(s);
-    let http = reqwest::Client::new();
+    let http = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).build().map_err(anyhow::Error::from)?;
     let mut sent = 0;
     for sub in &subs {
         match send_one(&http, &key, &subject, sub, payload).await {
@@ -417,9 +434,8 @@ pub async fn subscribe(State(s): State<AppState>, user: CurrentUser, Json(req): 
     if user.is_bot {
         return Err(AppError::Forbidden("Bots don't get notifications".into()));
     }
-    let u = url::Url::parse(&req.endpoint).map_err(|_| AppError::BadRequest("Not a push address".into()))?;
-    if u.scheme() != "https" || u.host_str().is_none() {
-        return Err(AppError::BadRequest("Not a push address".into()));
+    if !push_service(&req.endpoint) {
+        return Err(AppError::BadRequest("Not a push address of a known browser push service".into()));
     }
     let ok_key = B64.decode(req.p256dh.trim_end_matches('=')).ok().is_some_and(|k| p256::PublicKey::from_sec1_bytes(&k).is_ok());
     if !ok_key || B64.decode(req.auth.trim_end_matches('=')).map(|a| a.len()).unwrap_or(0) < 16 {
@@ -479,6 +495,19 @@ pub async fn test(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Jso
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_browser_push_services() {
+        assert!(push_service("https://fcm.googleapis.com/fcm/send/abc"));
+        assert!(push_service("https://updates.push.services.mozilla.com/wpush/v2/x"));
+        assert!(push_service("https://web.push.apple.com/QK"));
+        assert!(push_service("https://wns2-db5p.notify.windows.com/w/?token=x"));
+        assert!(!push_service("https://127.0.0.1/x"));
+        assert!(!push_service("https://evil.com/fcm.googleapis.com"));
+        assert!(!push_service("https://fcm.googleapis.com.evil.com/x"));
+        assert!(!push_service("https://fcm.googleapis.com:8080/x"));
+        assert!(!push_service("http://fcm.googleapis.com/x"));
+    }
 
     /// RFC 8291 Appendix A.
     #[test]

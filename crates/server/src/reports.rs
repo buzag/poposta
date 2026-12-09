@@ -26,9 +26,13 @@ use std::io::Read;
 use std::net::IpAddr;
 use uuid::Uuid;
 
-/// Largest attachment read, and largest unpacked report.
+/// Largest attachment read, and largest unpacked report: real reports are
+/// kilobytes, rarely a few MB. A bigger one is refused, not cut, so a small
+/// "zip bomb" can't use up the memory.
 const MAX_ATTACHMENT: usize = 20 << 20;
-const MAX_REPORT: u64 = 100 << 20;
+const MAX_REPORT: u64 = 10 << 20;
+/// Rows kept per report.
+const MAX_ROWS: usize = 5_000;
 /// Days the summaries cover.
 const DAYS: i64 = 30;
 
@@ -62,7 +66,7 @@ fn unpack(bytes: &[u8]) -> Result<Vec<u8>, String> {
         let data = bytes.get(30 + name_len + extra_len..).ok_or("zip file too short")?;
         match method {
             8 => {
-                flate2::read::DeflateDecoder::new(data).take(MAX_REPORT).read_to_end(&mut out).map_err(|e| format!("zip: {e}"))?;
+                flate2::read::DeflateDecoder::new(data).take(MAX_REPORT + 1).read_to_end(&mut out).map_err(|e| format!("zip: {e}"))?;
             }
             0 => {
                 let size = bytes.get(18..22).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize).unwrap_or(0);
@@ -71,9 +75,12 @@ fn unpack(bytes: &[u8]) -> Result<Vec<u8>, String> {
             m => return Err(format!("zip: compression method {m} not supported")),
         }
     } else if bytes.starts_with(&[0x1f, 0x8b]) {
-        flate2::read::MultiGzDecoder::new(bytes).take(MAX_REPORT).read_to_end(&mut out).map_err(|e| format!("gzip: {e}"))?;
+        flate2::read::MultiGzDecoder::new(bytes).take(MAX_REPORT + 1).read_to_end(&mut out).map_err(|e| format!("gzip: {e}"))?;
     } else {
         out.extend_from_slice(bytes);
+    }
+    if out.len() as u64 > MAX_REPORT {
+        return Err(format!("report larger than {} MB unpacked", MAX_REPORT >> 20));
     }
     Ok(out)
 }
@@ -93,7 +100,8 @@ pub fn parse(bytes: &[u8]) -> Result<Parsed, String> {
 }
 
 fn parse_dmarc(xml: &str) -> Result<Parsed, String> {
-    let doc = roxmltree::Document::parse(xml).map_err(|e| format!("XML: {e}"))?;
+    let opt = roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: 500_000 };
+    let doc = roxmltree::Document::parse_with_options(xml, opt).map_err(|e| format!("XML: {e}"))?;
     let root = doc.root_element();
     if root.tag_name().name() != "feedback" {
         return Err(format!("XML <{}> is not a DMARC report", root.tag_name().name()));
@@ -119,6 +127,9 @@ fn parse_dmarc(xml: &str) -> Result<Parsed, String> {
         total += count;
         if dkim != "pass" && spf != "pass" {
             failed += count;
+        }
+        if rows.len() >= MAX_ROWS {
+            continue;
         }
         rows.push(json!({
             "ip": text(rec, &["row", "source_ip"]),
@@ -162,7 +173,7 @@ fn parse_tlsrpt(text: &str) -> Result<Parsed, String> {
         ok += s;
         failed += f;
         summary.push(json!({"type": p["policy"]["policy-type"], "domain": p["policy"]["policy-domain"], "successful": s, "failed": f}));
-        for d in p["failure-details"].as_array().into_iter().flatten() {
+        for d in p["failure-details"].as_array().into_iter().flatten().take(MAX_ROWS) {
             failures.push(json!({
                 "result": d["result-type"].as_str().unwrap_or(""),
                 "mx": d["receiving-mx-hostname"].as_str().unwrap_or(""),
@@ -212,6 +223,13 @@ async fn sweep(state: &AppState) -> ApiResult<()> {
     .await?;
     for (inbox, email_id, account) in todo {
         let Some(account) = account else { continue };
+        // Marked before reading: if reading it crashes the server, it is not
+        // tried again on every start.
+        sqlx::query("INSERT INTO report_mails (inbox_id, email_id, error) VALUES ($1, $2, 'stopped while reading it') ON CONFLICT DO NOTHING")
+            .bind(inbox)
+            .bind(&email_id)
+            .execute(&state.db)
+            .await?;
         let result = read_mail(state, inbox, &account, &email_id).await;
         let error = match &result {
             Ok(Some(p)) => {
@@ -282,6 +300,16 @@ async fn read_mail(state: &AppState, inbox: Uuid, account: &str, email_id: &str)
             None => Ok(None),
         };
     };
+    // Reports about someone else's domain are not ours to show: anyone can
+    // mail a made-up report.
+    let ours: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM inboxes WHERE lower(domain) = lower($1) OR lower($1) LIKE '%.' || lower(domain))")
+        .bind(&p.domain)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| e.to_string())?;
+    if !ours {
+        return Err(format!("the report is about {}, not one of this server's domains", p.domain));
+    }
     sqlx::query(
         "INSERT INTO mail_reports (kind, domain, org, report_id, begins, ends, total, failed, details, inbox_id, email_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT (kind, org, report_id) DO NOTHING",

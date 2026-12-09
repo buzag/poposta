@@ -33,6 +33,10 @@ pub async fn handle(State(s): State<AppState>, user: CurrentUser, Json(body): Js
             .into_response();
     }
     match body {
+        // A batch is a handful of calls; a huge one is not a client.
+        Value::Array(batch) if batch.len() > 50 => {
+            AppError::BadRequest("At most 50 calls per batch".into()).into_response()
+        }
         Value::Array(batch) => {
             let mut out = Vec::new();
             for msg in batch {

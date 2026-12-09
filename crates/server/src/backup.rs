@@ -542,6 +542,11 @@ async fn backup(s: &AppState, set: &Settings, run_id: i64) -> Result<Done, Strin
     let stem = Utc::now().format("%Y-%m-%d-%H%M%S").to_string();
     let dir = std::env::temp_dir().join(format!("poposta-backup-{run_id}"));
     tokio::fs::create_dir_all(&dir).await.map_err(|e| e.to_string())?;
+    // The dump holds all mail and secrets: only PoPosta's own user may read it.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        tokio::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).await.map_err(|e| e.to_string())?;
+    }
     let path = dir.join("backup.sql.gz");
     let result = async {
         let s3 = S3::new(set.clone());

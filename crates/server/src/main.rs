@@ -24,6 +24,7 @@ mod live;
 mod mailindex;
 mod mcp;
 mod mcp_admin;
+mod outbound;
 mod readstate;
 mod reports;
 mod retention;
@@ -144,9 +145,6 @@ async fn main() -> anyhow::Result<()> {
         return adminkeys::sign_in_link_cli(&db, &cfg, &args[2..]).await;
     }
     tracing::info!(version = %version(), "starting PoPosta");
-    if std::env::var("POPOSTA_FIRST_ADMIN").is_ok_and(|v| !v.trim().is_empty()) {
-        tracing::warn!("POPOSTA_FIRST_ADMIN is no longer used and can be removed: the first person who signs in with the sign-in provider becomes the admin");
-    }
     adminkeys::first_start(&db, &cfg).await.map_err(|e| anyhow::anyhow!("first admin key: {e}"))?;
 
     let hub = live::Hub::new(db.clone());
@@ -168,6 +166,7 @@ async fn main() -> anyhow::Result<()> {
 
     let web_access = Arc::new(webaccess::WebAccess::from_env()?);
     tracing::info!("web access: {}", web_access.describe());
+    webaccess::set_global(web_access.clone());
     if let Some((gw, net)) = web_access.risky_gateway() {
         tracing::warn!(
             "POPOSTA_WEB_ALLOW includes {net}, which contains this container's gateway {gw}: connections forwarded by Docker's port proxy come from there, so the internet may get in. Allow your LAN's exact range instead (for example 192.168.1.0/24)"
@@ -321,6 +320,7 @@ async fn main() -> anyhow::Result<()> {
             axum::http::HeaderValue::from_static("no-cache"),
         ))
         .with_state(state)
+        .layer(axum::middleware::from_fn_with_state(Arc::new(public_url.clone()), security::same_origin))
         .layer(axum::middleware::from_fn_with_state(public_url.starts_with("https://"), security::headers))
         .layer(axum::middleware::from_fn_with_state(limits, security::limit))
         // Private web mode: outermost, so nothing else runs for a refused visitor.

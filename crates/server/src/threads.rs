@@ -760,14 +760,48 @@ fn body_of(e: &Value, key: &str) -> Option<(String, String)> {
     (!out.is_empty()).then_some((out, kind))
 }
 
+/// The signature covers everything the response depends on: mailbox,
+/// blob, file name and type.
+fn attachment_sig_data(inbox_slug: &str, blob: &str, name: &str, mime: &str) -> String {
+    format!("att|{inbox_slug}|{blob}|{name}|{mime}")
+}
+
 pub fn attachment_url(inbox_slug: &str, blob: &str, name: &str, mime: &str) -> String {
-    let data = format!("{inbox_slug}/{blob}");
+    let name = if name.is_empty() { "file" } else { name };
     format!(
         "/api/v1/attachments/{inbox_slug}/{blob}/{}?type={}&{}",
-        poposta_stalwart::urlencode(if name.is_empty() { "file" } else { name }),
+        poposta_stalwart::urlencode(name),
         poposta_stalwart::urlencode(mime),
-        access::signed_query(&data)
+        access::signed_query(&attachment_sig_data(inbox_slug, blob, name, mime))
     )
+}
+
+/// Stalwart blob ids are short and alphanumeric. Anything else (slashes,
+/// dots, "?") would change the download URL we build from it.
+pub fn valid_blob(b: &str) -> bool {
+    !b.is_empty() && b.len() <= 256 && b.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+/// What may open in the browser, and the exact Content-Type it is sent
+/// with. The type in the request is never echoed back: everything else is
+/// a download. Never HTML or SVG (they could run script on this origin).
+fn inline_type(mime: &str) -> Option<&'static str> {
+    Some(match mime.trim().to_ascii_lowercase().as_str() {
+        "application/pdf" => "application/pdf",
+        "text/plain" => "text/plain; charset=utf-8",
+        "image/png" => "image/png",
+        "image/jpeg" | "image/jpg" => "image/jpeg",
+        "image/gif" => "image/gif",
+        "image/webp" => "image/webp",
+        "image/avif" => "image/avif",
+        "image/bmp" => "image/bmp",
+        "audio/mpeg" => "audio/mpeg",
+        "audio/ogg" => "audio/ogg",
+        "audio/wav" | "audio/x-wav" => "audio/wav",
+        "video/mp4" => "video/mp4",
+        "video/webm" => "video/webm",
+        _ => return None,
+    })
 }
 
 fn build_message(inbox: &InboxRow, _account: &str, e: &Value, unread: bool, is_sent: bool, show_images: bool, sent_by: Option<Person>) -> Message {
@@ -871,9 +905,12 @@ pub async fn attachment(
     Path((inbox_ref, blob, name)): Path<(String, String, String)>,
     Query(q): Query<AttachmentQuery>,
 ) -> ApiResult<Response> {
+    if !valid_blob(&blob) {
+        return Err(AppError::NotFound("Attachment not found".into()));
+    }
     let inbox = access::inbox(&s.db, &inbox_ref).await?;
-    let signed = match (q.exp, &q.sig) {
-        (Some(exp), Some(sig)) => access::verify(&format!("{}/{blob}", inbox.slug), exp, sig),
+    let signed = match (q.exp, &q.sig, &q.mime) {
+        (Some(exp), Some(sig), Some(mime)) => access::verify(&attachment_sig_data(&inbox.slug, &blob, &name, mime), exp, sig),
         _ => false,
     };
     if !signed {
@@ -883,13 +920,10 @@ pub async fn attachment(
     let mime = q.mime.unwrap_or_else(|| "application/octet-stream".into());
     let resp = s.st.download(inbox.account()?, &blob, &name, &mime).await?;
     let length = resp.content_length();
-    // What a browser shows by itself opens inline; never HTML or SVG (they
-    // could run script on this origin).
-    let m = mime.to_ascii_lowercase();
-    let viewable = matches!(m.as_str(), "application/pdf" | "text/plain" | "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif" | "image/bmp")
-        || m.starts_with("audio/")
-        || m.starts_with("video/");
-    let inline = !q.download.unwrap_or(false) && viewable;
+    let (ctype, inline) = match inline_type(&mime) {
+        Some(t) if !q.download.unwrap_or(false) => (t, true),
+        _ => ("application/octet-stream", false),
+    };
     let disposition = format!(
         "{}; filename=\"{}\"",
         if inline { "inline" } else { "attachment" },
@@ -897,7 +931,12 @@ pub async fn attachment(
     );
     let mut out = Body::from_stream(resp.bytes_stream()).into_response();
     let h = out.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_str(&mime).unwrap_or(HeaderValue::from_static("application/octet-stream")));
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(ctype));
+    // Even if a browser misread a file, nothing in it may run. PDFs are
+    // left out: the browser's built-in viewer doesn't work in a sandbox.
+    if ctype != "application/pdf" {
+        h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; sandbox"));
+    }
     if let Ok(v) = HeaderValue::from_str(&disposition) {
         h.insert(header::CONTENT_DISPOSITION, v);
     }

@@ -85,6 +85,7 @@ the same `docker run` command with the change. The data stays in the volume.
 | `POPOSTA_HTTPS_ADDR` | `0.0.0.0:443` | Where built-in HTTPS listens. |
 | `POPOSTA_MAIL_HOSTNAME`, `POPOSTA_MAIL_DOMAIN` | from the public URL | Mail server name and first mail domain. First start only. |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | | Start with this sign-in provider instead of setup mode. |
+| `POPOSTA_FIRST_ADMIN` | | With `OIDC_*`: the email address that becomes the admin on its first sign-in (there is no setup link then). |
 | `POPOSTA_AUTH_FROM_ENV` | `false` | `true` uses `OIDC_*` even when the provider was set in the admin UI: the way back if those settings break. |
 | `POPOSTA_STATE_DIR` | `/data/poposta` in the image | Where the setup link and first admin key are written (root only). |
 | `DATABASE_URL`, `STALWART_URL` | bundled | Use your own Postgres or Stalwart. |
@@ -149,6 +150,13 @@ the proxy (not the users) as trusted and the users' networks as allowed:
 ```bash
 -e POPOSTA_TRUSTED_PROXIES=172.17.0.1 -e POPOSTA_WEB_ALLOW=vpn
 ```
+
+Trusting Docker's gateway (`172.17.0.1`) is safe only while port 3000 is
+published on `127.0.0.1` and nothing else is published: Docker hands every
+other forwarded connection (IPv6 included) over from that same address, and
+whoever reaches it can then claim any address in `X-Forwarded-For`. Better:
+put the proxy and PoPosta on their own Docker network and trust the proxy
+container's address.
 
 PoPosta then takes the visitor's address from `X-Forwarded-For` (the last
 address that isn't a trusted proxy). Without `POPOSTA_TRUSTED_PROXIES` the

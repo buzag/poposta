@@ -25,12 +25,17 @@ addresses, reverse proxies): [configure.md](https://poposta.com/configure.md#pri
 ## Sign-in
 
 - **People** sign in with your OpenID Connect provider (Zitadel, Keycloak,
-  Authentik, Google…). PoPosta stores no passwords. Only verified email
-  addresses count; access comes from invitations to mailboxes, with a role.
+  Authentik, Google…). PoPosta stores no passwords. The provider must mark
+  the email as verified, or the sign-in is refused. Being able to sign in at
+  the provider is not enough: a new person needs an invitation (a mailbox
+  invite or an admin's), otherwise the sign-in is refused and logged
+  (`auth.login_refused`). Each sign-in is tied to the browser that started it.
 - **The first admin.** A fresh install is in *setup mode*: the setup link
   signs in a temporary setup admin. The first person who signs in with the
   provider becomes the admin and takes over; the setup link then stops
-  working. Until then, anyone with the link is admin: keep it private.
+  working, and every session made with it ends. Until then, anyone with the
+  link is admin: keep it private. With the provider set by `OIDC_*` there
+  is no setup link; only the address in `POPOSTA_FIRST_ADMIN` becomes admin.
 - **Bots** (assistants, scripts) use API keys (`ppb_…`) with a role per
   mailbox, or admin scopes. Keys are stored hashed; a key is shown once.
 - **Recovery** needs the server: `poposta-server sign-in-link` makes a

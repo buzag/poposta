@@ -114,7 +114,7 @@ pub fn parse_list(field: &str) -> Vec<Address> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .filter_map(|s| {
-            if let (Some(lt), Some(gt)) = (s.rfind('<'), s.rfind('>')) {
+            if let Some((lt, gt)) = s.rfind('<').zip(s.rfind('>')).filter(|(lt, gt)| lt < gt) {
                 let email = s[lt + 1..gt].trim();
                 let name = s[..lt].trim().trim_matches('"').trim();
                 valid(email).then(|| Address {

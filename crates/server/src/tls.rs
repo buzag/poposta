@@ -217,9 +217,12 @@ pub async fn serve(cfg: TlsConfig, app: axum::Router, st: Arc<Stalwart>) -> anyh
 /// On the plain HTTP listener: the health check and local tools stay, the
 /// rest goes to the HTTPS address.
 pub async fn redirect_to_https(public_url: axum::extract::State<String>, req: Request, next: Next) -> Response {
-    let host = req.headers().get(axum::http::header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
-    let host = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host);
-    let local = matches!(host, "localhost" | "127.0.0.1" | "[::1]" | "");
+    // Local means the connection comes from this machine; the Host header
+    // is whatever the client wrote.
+    let local = req
+        .extensions()
+        .get::<axum::extract::ConnectInfo<SocketAddr>>()
+        .is_some_and(|c| c.0.ip().to_canonical().is_loopback());
     if local || req.uri().path() == "/healthz" {
         return next.run(req).await;
     }

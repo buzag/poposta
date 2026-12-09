@@ -203,6 +203,33 @@ fn refuse(retry: Duration, text: &'static str) -> Response {
         .into_response()
 }
 
+/// Browsers say where a request comes from. A change (POST, PUT, DELETE…)
+/// or a live connection started by another site's page is refused, so the
+/// session cookie can't be used from there. Requests without an Origin
+/// header (bots, scripts, MCP clients) carry no browser cookie risk and pass.
+pub async fn same_origin(State(public_url): State<Arc<String>>, req: Request, next: Next) -> Response {
+    let changes = !matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD | axum::http::Method::OPTIONS);
+    let websocket = req.headers().get(header::UPGRADE).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    if changes || websocket {
+        if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+            // The public URL, or the host the browser asked for (a reverse
+            // proxy may rewrite Host and put the original in X-Forwarded-Host).
+            let hosts = [header::HOST.as_str(), "x-forwarded-host"].map(|h| req.headers().get(h).and_then(|v| v.to_str().ok()).unwrap_or(""));
+            let ok = origin.eq_ignore_ascii_case(public_url.trim_end_matches('/')) || hosts.iter().any(|h| origin_matches(origin, h));
+            if !ok {
+                return (StatusCode::FORBIDDEN, [(header::CACHE_CONTROL, "no-store")], "Requests from other sites are not accepted.\n").into_response();
+            }
+        }
+    }
+    next.run(req).await
+}
+
+/// `https://mail.example.com` (or with a port) against the Host header.
+fn origin_matches(origin: &str, host: &str) -> bool {
+    let Some(authority) = origin.split_once("://").map(|(_, a)| a) else { return false };
+    !host.is_empty() && authority.eq_ignore_ascii_case(host)
+}
+
 /// The page may load scripts only from PoPosta itself (the inline ones are
 /// Leptos' start-up and the theme preference), styles and fonts also from
 /// Google Fonts, and nothing may be embedded from elsewhere. Mail HTML gets
@@ -299,6 +326,15 @@ mod tests {
             l.failed(a, t);
         }
         assert!(!l.failed(a, t + FAILURE_WINDOW + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn origins() {
+        assert!(origin_matches("https://mail.example.com", "mail.example.com"));
+        assert!(origin_matches("http://localhost:3000", "localhost:3000"));
+        assert!(!origin_matches("https://evil.example.com", "mail.example.com"));
+        assert!(!origin_matches("null", "mail.example.com"));
+        assert!(!origin_matches("https://mail.example.com.evil.com", "mail.example.com"));
     }
 
     #[test]

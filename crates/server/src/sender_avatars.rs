@@ -255,23 +255,8 @@ async fn fetch_bimi(domain: &str) -> Option<(String, Vec<u8>)> {
         return None;
     }
     let url = url::Url::parse(&bimi_location(domain).await?).ok()?;
-    let host = url.host_str()?.to_string();
-    if crate::html::forbidden_host(&host) {
-        return None;
-    }
-    // Refuse logo hosts that resolve to private addresses (SSRF guard).
-    let addrs: Vec<_> = tokio::net::lookup_host((host.as_str(), url.port_or_known_default().unwrap_or(443))).await.ok()?.collect();
-    if addrs.is_empty() || addrs.iter().any(|a| crate::html::forbidden_host(&a.ip().to_string())) {
-        return None;
-    }
-    let resp = client()?.get(url).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let bytes = resp.bytes().await.ok()?;
-    if bytes.len() > MAX_LOGO {
-        return None;
-    }
+    // https only, no redirects, public addresses only (SSRF guard).
+    let bytes = crate::outbound::get(url, true, 0, MAX_LOGO, "PoPosta").await.ok()?.bytes;
     let svg = std::str::from_utf8(&bytes).ok()?;
     safe_svg(svg).then(|| ("image/svg+xml".to_string(), bytes.to_vec()))
 }

@@ -12,8 +12,7 @@ ARG STALWART_VERSION=v1.2.4
 # older distributions; the runtime below is Debian 13.
 FROM rust:1-bookworm AS build
 RUN rustup target add wasm32-unknown-unknown \
- && curl -L --proto '=https' --tlsv1.2 -sSf https://raw.githubusercontent.com/cargo-bins/cargo-binstall/main/install-from-binstall-release.sh | bash \
- && cargo binstall -y cargo-leptos
+ && cargo install cargo-leptos --version 0.3.13 --locked
 # wasm-bindgen built here: the prebuilt one cargo-leptos downloads needs a
 # newer glibc than Debian 12's. Same version as in Cargo.lock.
 COPY Cargo.lock /tmp/Cargo.lock
@@ -28,7 +27,8 @@ ARG POPOSTA_BUILD=
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
-    cargo leptos build --release \
+    cargo fetch --locked \
+ && cargo leptos build --release \
  && mkdir -p /out \
  && cp target/release/poposta-server /out/ \
  && cp -r target/site /out/site

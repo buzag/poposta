@@ -235,16 +235,35 @@ fn secret() -> &'static [u8; 32] {
     })
 }
 
+type Hmac = hmac::Hmac<Sha256>;
+
+fn mac(data: &str, expires: i64) -> Hmac {
+    use hmac::Mac;
+    let mut m = Hmac::new_from_slice(secret()).expect("any key length");
+    m.update(data.as_bytes());
+    m.update(b"|");
+    m.update(&expires.to_be_bytes());
+    m
+}
+
+/// HMAC-SHA256, first 16 bytes in hex. `data` starts with the link's
+/// purpose ("att|", "img|"), so a signature for one kind of link is
+/// worthless for another.
 pub fn sign(data: &str, expires: i64) -> String {
-    let mut h = Sha256::new();
-    h.update(secret());
-    h.update(data.as_bytes());
-    h.update(expires.to_be_bytes());
-    h.finalize().iter().take(16).map(|b| format!("{b:02x}")).collect()
+    use hmac::Mac;
+    mac(data, expires).finalize().into_bytes().iter().take(16).map(|b| format!("{b:02x}")).collect()
 }
 
 pub fn verify(data: &str, expires: i64, sig: &str) -> bool {
-    expires > chrono::Utc::now().timestamp() && sign(data, expires) == sig
+    use hmac::Mac;
+    if expires <= chrono::Utc::now().timestamp() || sig.len() != 32 {
+        return false;
+    }
+    let Some(bytes) = (0..16).map(|i| u8::from_str_radix(sig.get(i * 2..i * 2 + 2)?, 16).ok()).collect::<Option<Vec<u8>>>() else {
+        return false;
+    };
+    // Constant-time comparison.
+    mac(data, expires).verify_truncated_left(&bytes).is_ok()
 }
 
 pub fn signed_query(data: &str) -> String {

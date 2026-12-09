@@ -144,6 +144,9 @@ pub async fn apply(State(s): State<AppState>, user: CurrentUser, Json(req): Json
     if req.thread_ids.is_empty() {
         return Err(AppError::BadRequest("No conversations selected".into()));
     }
+    if req.thread_ids.len() > 1000 {
+        return Err(AppError::BadRequest("At most 1000 conversations at once".into()));
+    }
     let threads = req.thread_ids.clone();
     let result = run(&s, &user, &inbox, &req.action, &threads).await?;
     Ok(Json(result))

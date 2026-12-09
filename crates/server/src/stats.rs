@@ -340,7 +340,7 @@ pub async fn set_sender_kind(
     .execute(&s.db)
     .await?;
     // Apply it to the mail already here (bounces stay bounces).
-    let matches = if sender.starts_with('@') { "from_email LIKE '%' || $2" } else { "from_email = $2" };
+    let matches = if sender.starts_with('@') { "right(from_email, length($2)) = $2" } else { "from_email = $2" };
     let rows: Vec<(String, String, String)> = sqlx::query_as(&format!(
         "SELECT email_id, thread_id, preview FROM mail_index
          WHERE inbox_id = $1 AND {matches} AND NOT is_sent AND NOT is_draft AND kind IS DISTINCT FROM 'bounce' AND kind IS DISTINCT FROM 'report'"
