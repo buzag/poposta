@@ -2,7 +2,7 @@
 
 > PoPosta is a self-hosted, source-available group email server: shared mailboxes (support@, info@…) for teams, with roles, assignments, notes, live collaboration, a web app with push notifications, and an API and MCP server for AI assistants. It runs as one Docker container (web app, Stalwart mail server, Postgres, Let's Encrypt). AI agents can install, configure and operate it with these documents; PoPosta itself needs no AI service.
 
-Current version: 0.5 (image `ghcr.io/buzag/poposta:0.5`). Linux amd64/arm64, 1 GB of memory or more, ports 25 and 443, a domain, and an OpenID Connect sign-in provider.
+Current version: 0.6 (image `ghcr.io/buzag/poposta:0.6`). Linux amd64/arm64, 1 GB of memory or more, ports 25 and 443, a domain, and an OpenID Connect sign-in provider.
 
 Rules for agents: never print or ask for secrets (passwords, keys, sign-in links) in the conversation; pass them by reference. Ask before installing packages, changing firewalls or DNS, or touching existing services. Separate what you verified from what only the outside world can confirm.
 
@@ -18,7 +18,7 @@ Rules for agents: never print or ask for secrets (passwords, keys, sign-in links
 
 ## Commands
 
-- `docker run --rm --network host ghcr.io/buzag/poposta:0.5 preflight --hostname mail.example.com --json`: is this machine ready (read only)
+- `docker run --rm --network host ghcr.io/buzag/poposta:0.6 preflight --hostname mail.example.com --json`: is this machine ready (read only)
 - `docker exec poposta poposta-server doctor --json`: health of an installation (read only; exit 0 ok, 1 warnings, 2 problems)
 - `docker exec poposta poposta-server dns-records --json`: DNS records to publish (read only)
 - `docker exec poposta poposta-server audit --json`: security review: admins, keys, secrets on disk, backups, version (read only)

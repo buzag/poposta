@@ -55,7 +55,7 @@ For AI agents and admins. Index: [llms.txt](https://poposta.com/llms.txt).
 5. **Pull and replace.**
 
    ```bash
-   docker pull ghcr.io/buzag/poposta:0.5
+   docker pull ghcr.io/buzag/poposta:0.6
    ```
 
    ```bash
@@ -98,7 +98,7 @@ applying them:
 
 ```bash
 docker run --rm --volumes-from poposta --network container:poposta -e POPOSTA_PUBLIC_URL=https://mail.example.com \
-  --entrypoint poposta-server ghcr.io/buzag/poposta:0.5 doctor --no-dns
+  --entrypoint poposta-server ghcr.io/buzag/poposta:0.6 doctor --no-dns
 ```
 
 ## If the upgrade goes wrong

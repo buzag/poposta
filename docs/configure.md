@@ -61,7 +61,7 @@ Run inside the container. All are safe to repeat.
 | `poposta-server dns-records [--domain d] [--json]` | DNS records each mail domain needs. Read only. |
 | `poposta-server audit [--json]` | Security review: admins, bots and their keys, secrets left on disk, failed sign-ins, web access, backups, version. Names people and bots, never keys. Read only. |
 | `poposta-server upgrade-check [--json]` | Newer releases (asks GitHub), which release notes to read, how to upgrade. Exit 1 when a new minor version is out. Read only. |
-| `poposta-server preflight [--hostname h] [--domain d] [--json]` | Is a machine ready for PoPosta. Run it with `docker run --rm --network host ghcr.io/buzag/poposta:0.5 preflight …` before installing. Read only. |
+| `poposta-server preflight [--hostname h] [--domain d] [--json]` | Is a machine ready for PoPosta. Run it with `docker run --rm --network host ghcr.io/buzag/poposta:0.6 preflight …` before installing. Read only. |
 | `poposta-server create-mailbox <address> [--name "Name"] [--manager <email>]` | Creates a shared mailbox; if it exists, leaves it as it is (and still adds the manager). |
 | `poposta-server admin-key --email <admin> [--name n] [--expires-days n]` | A new admin key. **Prints the key.** |
 | `poposta-server sign-in-link [--email <email>]` | One-time browser sign-in link (15 minutes) when no admin can sign in. **Prints a secret.** |
