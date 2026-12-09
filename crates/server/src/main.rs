@@ -314,9 +314,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/docs", get(api_docs))
         .leptos_routes(&state, routes, {
             let opts = leptos_options.clone();
-            move || poposta_web::shell(opts.clone())
+            move || {
+                security::pass_script_nonce();
+                poposta_web::shell(opts.clone())
+            }
         })
-        .fallback(leptos_axum::file_and_error_handler::<AppState, _>(poposta_web::shell))
+        .fallback(leptos_axum::file_and_error_handler::<AppState, _>(|opts| {
+            security::pass_script_nonce();
+            poposta_web::shell(opts)
+        }))
         .layer(tower_http::compression::CompressionLayer::new())
         // The /pkg bundle keeps the same file names across builds: make
         // browsers revalidate (a cheap 304) instead of running a stale app.

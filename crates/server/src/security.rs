@@ -268,30 +268,69 @@ fn origin_matches(origin: &str, host: &str) -> bool {
     !host.is_empty() && authority.eq_ignore_ascii_case(host)
 }
 
-/// The page may load scripts only from PoPosta itself (the inline ones are
-/// Leptos' start-up and the theme preference), styles and fonts also from
-/// Google Fonts, and nothing may be embedded from elsewhere. Mail HTML gets
-/// its own, stricter policy inside its sandboxed frame.
-const CSP: &str = "default-src 'self'; \
-    script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; \
-    style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
-    font-src 'self' https://fonts.gstatic.com; \
-    img-src 'self' data: blob:; \
-    connect-src 'self'; \
-    object-src 'none'; \
-    base-uri 'self'; \
-    frame-ancestors 'self'";
+/// The page may load scripts only from PoPosta itself, plus the inline ones
+/// that carry this response's nonce (Leptos' start-up and the theme
+/// preference), styles and fonts also from Google Fonts, and nothing may be
+/// embedded from elsewhere. Without a nonce no inline script runs at all, so
+/// HTML that slips into a page can't run as script. Mail HTML gets its own,
+/// stricter policy inside its sandboxed frame.
+fn csp(nonce: Option<&str>) -> String {
+    let inline = nonce.map(|n| format!(" 'nonce-{n}'")).unwrap_or_default();
+    format!(
+        "default-src 'self'; \
+         script-src 'self'{inline} 'wasm-unsafe-eval'; \
+         style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; \
+         font-src 'self' https://fonts.gstatic.com; \
+         img-src 'self' data: blob:; \
+         connect-src 'self'; \
+         object-src 'none'; \
+         base-uri 'self'; \
+         frame-ancestors 'self'"
+    )
+}
+
+/// Carries the nonce of a rendered page from Leptos to [`headers`], which
+/// removes it again: it never leaves the server.
+const SCRIPT_NONCE: &str = "x-poposta-script-nonce";
+
+/// Runs while a page renders: Leptos makes a fresh nonce for every page and
+/// stamps it on its inline scripts; this hands it on to [`headers`] for the
+/// policy.
+pub fn pass_script_nonce() {
+    let nonce = leptos::nonce::use_nonce();
+    let res = leptos::prelude::use_context::<leptos_axum::ResponseOptions>();
+    if let (Some(nonce), Some(res)) = (nonce, res) {
+        if let Ok(v) = HeaderValue::from_str(&nonce) {
+            res.insert_header(header::HeaderName::from_static(SCRIPT_NONCE), v);
+        }
+    }
+}
+
+/// A nonce goes into the policy only if it is plain base64: anything else
+/// could change the policy.
+fn usable_nonce(v: &HeaderValue) -> Option<&str> {
+    let s = v.to_str().ok()?;
+    let ok = (16..=128).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'+' | b'/' | b'='));
+    ok.then_some(s)
+}
 
 /// Added to every response that doesn't set its own.
 pub async fn headers(State(https): State<bool>, req: Request, next: Next) -> Response {
     let mut res = next.run(req).await;
     let h = res.headers_mut();
+    let nonce = h.remove(SCRIPT_NONCE);
+    if !h.contains_key(header::CONTENT_SECURITY_POLICY) {
+        let policy = csp(nonce.as_ref().and_then(usable_nonce));
+        // Only fixed text and a checked nonce: always a valid header value.
+        if let Ok(v) = HeaderValue::from_str(&policy) {
+            h.insert(header::CONTENT_SECURITY_POLICY, v);
+        }
+    }
     let mut set = |name: &'static str, value: &'static str| {
         if !h.contains_key(name) {
             h.insert(name, HeaderValue::from_static(value));
         }
     };
-    set("content-security-policy", CSP);
     // Other sites can't show PoPosta in a frame and trick clicks.
     set("x-frame-options", "SAMEORIGIN");
     set("x-content-type-options", "nosniff");
@@ -308,6 +347,17 @@ pub async fn headers(State(https): State<bool>, req: Request, next: Next) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn policy_allows_only_nonced_inline_scripts() {
+        let with = csp(Some("abcDEF0123456789_-xy"));
+        assert!(with.contains("script-src 'self' 'nonce-abcDEF0123456789_-xy' 'wasm-unsafe-eval';"));
+        assert!(!with.contains("script-src 'self' 'unsafe-inline'"));
+        assert!(csp(None).contains("script-src 'self' 'wasm-unsafe-eval';"));
+        assert!(usable_nonce(&HeaderValue::from_static("abcDEF0123456789_-xy")).is_some());
+        assert!(usable_nonce(&HeaderValue::from_static("abcdefghijklmnop'; script-src *")).is_none());
+        assert!(usable_nonce(&HeaderValue::from_static("short")).is_none());
+    }
 
     fn ip(s: &str) -> IpAddr {
         s.parse().unwrap()

@@ -36,7 +36,8 @@ use leptos_router::path;
 use poposta_api_types::{Me, Role};
 use state::{ctx, Ctx};
 
-/// Applies the saved theme and menu mode to <html> before first paint.
+/// Applies the saved theme and menu mode to <html> before first paint. It
+/// carries the page's nonce: the policy blocks inline scripts without one.
 const PREFS_SCRIPT: &str = "try{var d=document.documentElement,t=localStorage.getItem('poposta-theme'),n=localStorage.getItem('poposta-nav');if(t)d.setAttribute('data-theme',t);if(n)d.setAttribute('data-nav',n);}catch(e){}";
 
 pub fn shell(options: LeptosOptions) -> impl IntoView {
@@ -57,7 +58,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta name="apple-mobile-web-app-title" content="PoPosta"/>
                 <meta name="apple-mobile-web-app-status-bar-style" content="default"/>
                 <script src="/pwa.js" defer></script>
-                <script inner_html=PREFS_SCRIPT></script>
+                <script nonce=leptos::nonce::use_nonce() inner_html=PREFS_SCRIPT></script>
                 <meta name="color-scheme" content="light dark"/>
                 <link rel="preconnect" href="https://fonts.googleapis.com"/>
                 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"/>

@@ -61,8 +61,10 @@ says so once). An `X-Forwarded-For` header from anyone else is ignored.
   pages 20 at once, then one every 10 seconds. People don't reach these,
   floods do. Requests from the server itself are not limited.
 
-Every page carries a Content-Security-Policy (scripts only from PoPosta
-itself), `X-Frame-Options` and `frame-ancestors` (no framing by other
+Every page carries a Content-Security-Policy: scripts only from PoPosta
+itself, and inline scripts only if they carry a nonce that is new for
+every page, so HTML that ever slipped into a page could not run as script.
+It also sends `X-Frame-Options` and `frame-ancestors` (no framing by other
 sites), `nosniff`, `Referrer-Policy: no-referrer` (links in mail don't
 reveal PoPosta URLs) and, with an https public URL, HSTS for a year. Mail
 HTML is shown in a sandboxed frame without scripts, with its own stricter
