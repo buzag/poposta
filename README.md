@@ -118,6 +118,12 @@ Your team (web, phone app) · AI assistants (MCP) · programs (JSON API)
 Native mobile apps (the web app installs on phones), webhooks, sharing one
 socket between tabs.
 
+## Contributing
+
+Pull requests are welcome, into the `dev` branch: see
+[CONTRIBUTING.md](CONTRIBUTING.md). Security problems go privately through
+[SECURITY.md](SECURITY.md).
+
 ## License
 
 Copyright 2026 buzag.

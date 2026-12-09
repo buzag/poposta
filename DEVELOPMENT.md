@@ -1,7 +1,7 @@
 # Developing PoPosta
 
 How the code is laid out, the dev environment, and the tests. Pull requests
-are welcome: see [Contributing](README.md#contributing).
+are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Code layout
 

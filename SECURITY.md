@@ -12,7 +12,7 @@ an advisory once people had time to upgrade; you are credited if you like.
 
 ## Supported versions
 
-Only the newest minor release gets security fixes (currently 0.4). Upgrade
+Only the newest minor release gets security fixes (currently 0.6). Upgrade
 with [upgrade.md](https://poposta.com/upgrade.md).
 
 ## Hardening an installation
