@@ -221,7 +221,14 @@ pub async fn load_avatars(db: &PgPool) -> ApiResult<()> {
 fn secret() -> &'static [u8; 32] {
     static S: OnceLock<[u8; 32]> = OnceLock::new();
     S.get_or_init(|| {
-        if let Ok(v) = std::env::var("POPOSTA_URL_SECRET") {
+        let set = std::env::var("POPOSTA_URL_SECRET").ok().filter(|v| {
+            let weak = weak_secret(v);
+            if weak {
+                tracing::warn!("POPOSTA_URL_SECRET is the example value or too short, so it is not used: links to attachments and images stop working at every restart. Set it to a long random value (openssl rand -hex 32).");
+            }
+            !weak
+        });
+        if let Some(v) = set {
             let d = Sha256::digest(v.as_bytes());
             let mut out = [0u8; 32];
             out.copy_from_slice(&d);
@@ -233,6 +240,13 @@ fn secret() -> &'static [u8; 32] {
             out
         }
     })
+}
+
+/// The placeholder from poposta.env.example, or something short enough to
+/// guess: with a known secret anyone can sign attachment and image links.
+fn weak_secret(v: &str) -> bool {
+    let v = v.trim();
+    v.len() < 16 || v.eq_ignore_ascii_case("CHANGE-ME")
 }
 
 type Hmac = hmac::Hmac<Sha256>;
@@ -269,4 +283,17 @@ pub fn verify(data: &str, expires: i64, sig: &str) -> bool {
 pub fn signed_query(data: &str) -> String {
     let exp = chrono::Utc::now().timestamp() + 6 * 3600;
     format!("exp={exp}&sig={}", sign(data, exp))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::weak_secret;
+
+    #[test]
+    fn the_example_secret_is_not_a_secret() {
+        assert!(weak_secret("CHANGE-ME"));
+        assert!(weak_secret(" change-me \n"));
+        assert!(weak_secret("short"));
+        assert!(!weak_secret("0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"));
+    }
 }
