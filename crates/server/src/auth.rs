@@ -661,11 +661,16 @@ async fn start_session(s: &AppState, jar: CookieJar, user_id: Uuid, refresh: Opt
     // Providers like Dex keep one refresh token per user and client: a new
     // login invalidates the previous one. All of the user's sessions share the
     // newest token, so signing in elsewhere never signs this browser out.
-    sqlx::query("UPDATE sessions SET idp_refresh_token = (SELECT idp_refresh_token FROM sessions WHERE id = $2) WHERE user_id = $1 AND id <> $2")
-        .bind(user_id)
-        .bind(hash_token(&raw))
-        .execute(&s.db)
-        .await?;
+    // Only when this sign-in brought a token: a sign-in link or the setup
+    // link has none, and copying that would stop the provider check (is this
+    // person still allowed?) for all of their sessions.
+    if refresh.is_some() {
+        sqlx::query("UPDATE sessions SET idp_refresh_token = (SELECT idp_refresh_token FROM sessions WHERE id = $2) WHERE user_id = $1 AND id <> $2")
+            .bind(user_id)
+            .bind(hash_token(&raw))
+            .execute(&s.db)
+            .await?;
+    }
     let cookie = Cookie::build((SESSION_COOKIE, raw))
         .path("/")
         .http_only(true)
