@@ -1,0 +1,17 @@
+# cargo audit (.github/workflows/audit.yml): advisories checked and found not
+# to apply, with the reason. Look at each again when the crate can be updated.
+[advisories]
+ignore = [
+    # rsa 0.9 via openidconnect, Marvin attack: a timing leak when decrypting
+    # or signing with an RSA private key. PoPosta only verifies the sign-in
+    # provider's RS256 signatures with public keys. No fixed 0.9 release.
+    "RUSTSEC-2023-0071",
+    # crypto-bigint 0.5 via p256 0.13 (Web Push: VAPID signatures and payload
+    # encryption): timing differences in operations meant to be constant time.
+    # Measuring them needs precise timing of the server's own signing, from
+    # the same machine. The fix is crypto-bigint 0.7, which needs p256 0.14.
+    "RUSTSEC-2026-0387",
+    # libsqlite3-sys: in Cargo.lock through sqlx's SQLite driver, which
+    # PoPosta doesn't enable; it is not built (cargo tree -i shows nothing).
+    "RUSTSEC-2026-0459",
+]

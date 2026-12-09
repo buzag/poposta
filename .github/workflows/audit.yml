@@ -1,0 +1,32 @@
+# Weekly check of Cargo.lock against the RustSec advisory database, and on
+# every change to Cargo.lock on dev. GitHub's Dependabot alerts miss some
+# advisories (serde_json 1.0.154 had three that never raised an alert). A
+# failure means a vulnerable crate: update it on dev and release it, or, if it
+# doesn't apply, add it to .cargo/audit.toml with the reason. Unmaintained and
+# yanked crates show as warnings only.
+name: Audit
+
+on:
+  schedule:
+    - cron: "41 5 * * 1"   # Mondays 05:41 UTC
+  push:
+    branches: [dev]
+    paths: ["Cargo.lock", ".cargo/audit.toml", ".github/workflows/audit.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      # actions/checkout can't fetch this repository: it uses SHA-256 object ids.
+      - name: Check out
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: git clone --quiet --depth 1 --branch "$BRANCH" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" .
+      - name: cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Audit Cargo.lock
+        run: cargo audit
