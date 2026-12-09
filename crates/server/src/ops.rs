@@ -617,6 +617,22 @@ pub async fn audit(db: &PgPool, args: &[String]) -> anyhow::Result<()> {
         n => item("admins", "admins", Note, "Admins", format!("{n}: {}", names.join(", ")))
             .fix("Every admin can read every mailbox and create keys: keep admin rights to the people who need them (Admin → Users)."),
     });
+    // The setup admin is not a person, but it is an admin: after a recovery
+    // link (`sign-in-link` without --email) it can be signed in or own keys.
+    let (setup_sessions, setup_keys): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > now()),
+                (SELECT count(*) FROM bots b WHERE b.created_by = u.id)
+         FROM users u WHERE u.oidc_issuer = 'poposta:setup' AND u.oidc_subject = 'setup' AND u.is_admin",
+    )
+    .fetch_optional(db)
+    .await?
+    .unwrap_or((0, 0));
+    if !admins.is_empty() && (setup_sessions > 0 || setup_keys > 0) {
+        items.push(
+            item("admins", "setup-admin", Warn, "Setup admin", format!("still an admin next to the people above: {setup_sessions} open browser session(s), {setup_keys} key(s) made by it"))
+                .fix("It is for the time before the first admin and for recovery. Sign its sessions out and move or delete its keys (Admin → Users, Admin → Bots and API keys)."),
+        );
+    }
     for (email, last) in &admins {
         let idle = last.map(days);
         if idle.is_none_or(|d| d > 90) {
