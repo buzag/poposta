@@ -52,7 +52,7 @@ Optionally let PoPosta check the server first (free ports, outgoing port 25,
 memory, disk, DNS). It changes nothing:
 
 ```bash
-docker run --rm --network host ghcr.io/buzag/poposta:0.4 preflight --hostname mail.example.com
+docker run --rm --network host ghcr.io/buzag/poposta:0.6 preflight --hostname mail.example.com
 ```
 
 ## 2. Start PoPosta
@@ -63,12 +63,12 @@ On the server:
 docker run -d --name poposta --restart unless-stopped \
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
-  ghcr.io/buzag/poposta:0.4
+  ghcr.io/buzag/poposta:0.6
 ```
 
 - `POPOSTA_PUBLIC_URL` is the address your team opens. PoPosta gets its
   HTTPS certificate for it on its own.
-- `:0.4` follows the 0.4 releases. Use `:latest` for the newest release.
+- `:0.6` follows the 0.6 releases. Use `:latest` for the newest release.
 - To keep the web app off the internet (only your LAN or VPN), add
   `-e POPOSTA_WEB_ALLOW=…`: see [Private web app](#private-web-app).
 - Everything PoPosta stores lives in the `poposta` volume.
@@ -232,7 +232,7 @@ Back up first (**Admin → Backup → Back up now**): database changes only go
 forward. Then pull the new image and start it with the same command:
 
 ```bash
-docker pull ghcr.io/buzag/poposta:0.4
+docker pull ghcr.io/buzag/poposta:0.6
 ```
 
 ```bash
@@ -375,7 +375,7 @@ docker exec poposta poposta-server upgrade-check
 ```
 
 ```bash
-docker run --rm --network host ghcr.io/buzag/poposta:0.4 preflight --hostname mail.example.com --domain example.com
+docker run --rm --network host ghcr.io/buzag/poposta:0.6 preflight --hostname mail.example.com --domain example.com
 ```
 
 Admin keys, sign-in links and mailboxes (`create-mailbox` leaves an

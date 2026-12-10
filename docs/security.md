@@ -1,7 +1,7 @@
 # PoPosta security
 
 How PoPosta is exposed, how people and bots sign in, where secrets live, and
-how to audit an installation. For AI agents and admins. PoPosta 0.4. Index:
+how to audit an installation. For AI agents and admins. PoPosta 0.6. Index:
 [llms.txt](https://poposta.com/llms.txt).
 
 ## What is reachable

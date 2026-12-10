@@ -1,7 +1,7 @@
 # Configure PoPosta
 
 For AI agents and admins: settings, domains, mailboxes, people, bots,
-private web mode and reverse proxies. PoPosta 0.4. Index:
+private web mode and reverse proxies. PoPosta 0.6. Index:
 [llms.txt](https://poposta.com/llms.txt).
 
 There are two ways to manage a running PoPosta. Prefer the first:

@@ -22,7 +22,7 @@ PoPosta keeps one copy of the mail and gives every teammate their own read
 state, role and history on top. It feels like Gmail, works like a team,
 and runs in **one Docker container**, mail server included.
 
-> **Status:** young (0.4) and in active development. It runs real mail every
+> **Status:** young (0.6) and in active development. It runs real mail every
 > day at poposta.com; expect rough edges and back up before upgrading.
 
 ## Why PoPosta

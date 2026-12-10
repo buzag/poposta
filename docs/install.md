@@ -111,7 +111,7 @@ Before changing anything, show a short plan, for example:
 1. Open TCP ports 25 and 443 in the server firewall (ufw) — currently closed.
 2. DNS: A record mail.example.com → 203.0.113.10 (you, at your DNS provider).
 3. Reverse DNS of 203.0.113.10 → mail.example.com (you, at the hosting provider).
-4. Start PoPosta 0.4 (Docker container "poposta", volume "poposta"), public web app.
+4. Start PoPosta 0.6 (Docker container "poposta", volume "poposta"), public web app.
 5. DNS records for example.com (MX, SPF, DKIM, DMARC; MTA-STS, TLS-RPT optional).
 6. Verify; you sign in with your provider and become the admin.
 Nothing else on the server changes.
