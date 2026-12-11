@@ -19,7 +19,8 @@ on:
     branches: [main]
     tags: ["v*"]
     # Docs and repo config on main need no new image (tags always build).
-    paths-ignore: ["docs/**", "**.md", "tools/**", ".github/workflows/check.yml", ".github/workflows/docs.yml"]
+    paths-ignore: ["docs/**", "**.md", "tools/**", ".github/workflows/check.yml", ".github/workflows/docs.yml",
+                   ".github/workflows/audit.yml", ".github/workflows/image-scan.yml", ".github/workflows/mirror.yml", ".cargo/audit.toml"]
   workflow_dispatch:
     inputs:
       rebuild:

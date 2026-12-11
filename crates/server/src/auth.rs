@@ -573,7 +573,7 @@ pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJa
         return Err(AppError::BadRequest("Missing code".into()));
     };
     let same_browser = jar.get(LOGIN_COOKIE).is_some_and(|c| ct_eq(c.value().as_bytes(), state.as_bytes()));
-    let jar = jar.remove(Cookie::build(LOGIN_COOKIE).path("/auth/").build());
+    let jar = jar.remove(Cookie::build(LOGIN_COOKIE).path("/auth/").http_only(true).same_site(SameSite::Lax).secure(s.cfg.secure_cookies).build());
     if !same_browser {
         return Err(AppError::BadRequest("This sign-in was started in another browser or has expired. Please sign in again.".into()));
     }
@@ -803,7 +803,7 @@ pub async fn logout(State(s): State<AppState>, meta: ClientMeta, jar: CookieJar)
             crate::admin::audit(&s.db, Some(user_id), None, "auth.logout", None, Some(&client_line(&meta)), "web").await?;
         }
     }
-    let jar = jar.remove(Cookie::build(SESSION_COOKIE).path("/").build());
+    let jar = jar.remove(Cookie::build(SESSION_COOKIE).path("/").http_only(true).same_site(SameSite::Lax).secure(s.cfg.secure_cookies).build());
     Ok((jar, Redirect::to("/login")).into_response())
 }
 

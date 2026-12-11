@@ -74,6 +74,10 @@ and pushed under the same tags (`0.5.2`, `0.5`, `latest`), and a line under
 version, no new tarballs. A rebuild runs the workflow and Dockerfile as they
 are at the tag, so this works for releases from 0.5.2 on.
 
+Running servers don't pull by themselves: the scan also opens a GitHub issue
+("Image 0.6 rebuilt …: pull it on your servers"), which GitHub emails. Close
+it once every server runs the new image.
+
 Findings a rebuild can't fix (in a program the image ships) show as warnings
 in the scan's run: those need a new patch release. To rebuild by hand: Actions
 → Image scan → Run workflow with "Rebuild even if nothing fixable is found",
@@ -108,3 +112,21 @@ with `deploy/docker/DOCKERHUB.md`, and the one-line description with
 with the **Read, Write, Delete** scope; with a Read & Write token the step
 fails (without failing the release) and the file has to be pasted into the
 overview by hand.
+
+## Security checks
+
+All of these run without anyone starting them. GitHub runs scheduled
+workflows only from `main`, so a change to one counts once it is on `main`
+(workflow-only changes there build no image).
+
+| Check | When | What a finding means |
+| --- | --- | --- |
+| `image-scan.yml` (Trivy) | Mondays | Debian fixes: rebuilt by itself, plus an issue. A program we ship: a warning, needs a patch release. |
+| `audit.yml` (cargo-audit, RustSec) | Mondays and on each Cargo.lock change | Failed run (GitHub emails it): update the crate and release, or add it to `.cargo/audit.toml` with the reason. |
+| CodeQL (GitHub default setup) | Every push to `main` | Security → Code scanning: fix it, or dismiss it with the reason. |
+| Dependabot alerts | When an advisory is published | Security → Dependabot. Automatic update PRs stay off on purpose: updates go in by hand on `dev`. |
+| Secret scanning, push protection | Every push | A pushed secret is blocked or reported. |
+
+Docker Hub's own scan lists every severity, including findings with no fix
+yet, so it shows more than these checks act on.
+

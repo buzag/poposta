@@ -21,6 +21,7 @@ on:
 permissions:
   contents: read
   actions: write   # to start release.yml
+  issues: write    # to say on GitHub (by email) that running servers need a pull
 
 env:
   TRIVY: aquasec/trivy:0.77.0
@@ -86,3 +87,15 @@ jobs:
           gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$tag" \
             -f rebuild=true -f reason="$reason"
           echo "Started a rebuild of $tag (Actions → Release)." >> "$GITHUB_STEP_SUMMARY"
+
+          # Running servers don't pull by themselves: an issue (GitHub emails
+          # it) says what to pull. The rebuild takes about 20 minutes.
+          v=${tag#v}
+          gh issue create --repo "$GITHUB_REPOSITORY" \
+            --title "Image ${v%.*} rebuilt $(date -u +%F): pull it on your servers" \
+            --body "$(printf '%s\n' \
+              "The release image of $tag is being rebuilt with the same PoPosta code: $reason." \
+              "" \
+              "When Actions → Release is green (about 20 minutes), upgrade each server as in https://poposta.com/upgrade.md: back up, \`docker pull ghcr.io/${GITHUB_REPOSITORY}:${v%.*}\`, recreate the container with the same \`docker run\`, then \`docker exec poposta poposta-server doctor\`." \
+              "" \
+              "Close this issue once every server runs the new image.")"
