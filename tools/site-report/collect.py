@@ -275,8 +275,9 @@ EXPECTED_DNS = {
     ("A", SITE): {"185.199.108.153", "185.199.109.153", "185.199.110.153", "185.199.111.153"},
     ("AAAA", SITE): {"2606:50c0:8000::153", "2606:50c0:8001::153", "2606:50c0:8002::153", "2606:50c0:8003::153"},
     ("CNAME", f"www.{SITE}"): {"buzag.github.io."},
-    ("MX", SITE): {"0 ."},
-    ("TXT", f"_dmarc.{SITE}"): {'"v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s"'},
+    # poposta.com receives mail on the production server, mail.poposta.com.
+    ("MX", SITE): {"10 mail.poposta.com."},
+    ("TXT", f"_dmarc.{SITE}"): {'"v=DMARC1; p=reject; sp=reject; adkim=s; aspf=s; rua=mailto:info@poposta.com"'},
 }
 
 
