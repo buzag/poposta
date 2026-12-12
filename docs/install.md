@@ -206,10 +206,11 @@ This prints the records for each mail domain, marked `required` (MX, SPF,
 DKIM, DMARC) or optional (MTA-STS, TLS reports, mail client
 autoconfiguration). Values contain public keys only, so they are safe to
 show. Publish the required ones (with DNS API access, after approval;
-otherwise give the user the list from the plain-text output, without
-`--json`). Keep existing unrelated records. If the domain already has an SPF
-or DMARC record, replace that one record instead of adding a second: two SPF
-or DMARC records break both.
+otherwise give the user the plain-text output, without `--json`: it is a
+zone file that DNS providers such as Cloudflare or Hostinger can import, the
+same as **Download zone file** on the admin page). Keep existing unrelated
+records. If the domain already has an SPF or DMARC record, replace that one
+record instead of adding a second: two SPF or DMARC records break both.
 
 For MTA-STS also add a CNAME `mta-sts.example.com` → `mail.example.com` and
 restart the container once (`docker restart poposta`): PoPosta adds that name

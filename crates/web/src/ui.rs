@@ -85,6 +85,19 @@ pub async fn crop_icon_from_input(ev: &leptos::ev::Event) -> Result<Option<Strin
     }
 }
 
+/// A `data:` URL holding `text`, for a link that downloads it as a file.
+pub fn text_data_url(text: &str) -> String {
+    let mut out = String::from("data:text/plain;charset=utf-8,");
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 pub fn copy_text(text: &str) {
     #[cfg(feature = "hydrate")]
     {

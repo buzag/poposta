@@ -339,7 +339,12 @@ fn DomainSection(name: String, inboxes: Vec<AdminInbox>, info: Option<DomainInfo
         parts.join(" · ")
     };
     let zone = info.as_ref().map(|i| i.dns_zone.clone()).unwrap_or_default();
-    let zone_copy = zone.clone();
+    // The records as an importable zone file, built here so the buttons need
+    // no request of their own.
+    let zone_text = poposta_core::zone::file(&name, &zone);
+    let zone_href = crate::ui::text_data_url(&zone_text);
+    let sections = poposta_core::zone::sections(&name, &zone);
+    let zone_file_name = format!("{}.zone.txt", name.to_lowercase());
     let has_info = info.is_some();
 
     view! {
@@ -425,9 +430,42 @@ fn DomainSection(name: String, inboxes: Vec<AdminInbox>, info: Option<DomainInfo
                 <div class="dns">
                     <div class="dns-head">
                         <span class="hint">"Publish these records at your DNS provider (MX, SPF, DKIM, DMARC, MTA-STS, TLS reporting, autoconfig)."</span>
-                        <button class="icon-text" on:click={ let z = zone_copy.clone(); move |_| { crate::ui::copy_text(&z); ctx.toast("DNS records copied", None); } }>"Copy"</button>
+                        <span class="dns-actions">
+                            <button class="icon-text" on:click={ let z = zone_text.clone(); move |_| { crate::ui::copy_text(&z); ctx.toast("DNS records copied", None); } }>"Copy all"</button>
+                            <a class="icon-text" href=zone_href.clone() download=zone_file_name.clone() rel="external"
+                                title="A zone file (BIND format) to import at DNS providers such as Cloudflare or Hostinger">"Download zone file"</a>
+                        </span>
                     </div>
-                    <pre class="zone">{zone.clone()}</pre>
+                    <p class="hint">"Some DNS providers (Hostinger, for one) cut TXT values at the first “;” when they import a zone file. After an import, check the TXT records: Server health shows the ones that came through wrong, and the copy button next to each value gives it ready to enter by hand."</p>
+                    <div class="table-wrap">
+                        <table class="dns-records">
+                            <colgroup><col class="dns-name-col"/><col class="dns-type-col"/><col/><col class="dns-copy-col"/></colgroup>
+                            <thead><tr><th>"Name"</th><th>"Type"</th><th>"Value"</th><th></th></tr></thead>
+                            <tbody>
+                                {sections.iter().map(|sec| view! {
+                                    <tr class="group-row"><th colspan="4">{sec.title}</th></tr>
+                                    // Records left out of the file (TLSA, one per port and
+                                    // certificate) would only crowd the list: a count is enough.
+                                    {sec.left_out.then(|| view! {
+                                        <tr><td colspan="4" class="muted">{format!("{} records, listed as comments in the zone file.", sec.records.len())}</td></tr>
+                                    })}
+                                    {sec.records.iter().filter(|_| !sec.left_out).map(|(n, t, v)| {
+                                        let copy = v.clone();
+                                        view! {
+                                            <tr>
+                                                <td class="dns-name">{n.split_inclusive('.').map(|p| view! { {p.to_string()}<wbr/> }).collect_view()}</td>
+                                                <td>{t.clone()}</td>
+                                                <td class="dns-value">{v.clone()}</td>
+                                                <td><button class="icon" data-tip="Copy value" aria-label=format!("Copy the {t} value for {n}")
+                                                    on:click=move |_| { crate::ui::copy_text(&copy); ctx.toast("Value copied", None); }>
+                                                    <i inner_html=icon("copy")></i></button></td>
+                                            </tr>
+                                        }
+                                    }).collect_view()}
+                                }).collect_view()}
+                            </tbody>
+                        </table>
+                    </div>
                 </div>
             </Show>
         </section>

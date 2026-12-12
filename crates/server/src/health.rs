@@ -454,53 +454,7 @@ pub(crate) fn resolver() -> Option<&'static Resolver> {
     R.get_or_init(|| dns::system(true, Duration::from_secs(5))).as_ref()
 }
 
-/// The records in Stalwart's zone file: (name without the final dot, type, value).
-/// TXT values are the quoted parts joined.
-pub fn parse_zone(zone: &str) -> Vec<(String, String, String)> {
-    let mut out = Vec::new();
-    let mut lines = zone.lines();
-    while let Some(line) = lines.next() {
-        let mut line = line.trim().to_string();
-        if line.is_empty() || line.starts_with(';') {
-            continue;
-        }
-        if line.ends_with('(') {
-            for more in lines.by_ref() {
-                line.push(' ');
-                line.push_str(more.trim());
-                if more.trim().ends_with(')') {
-                    break;
-                }
-            }
-        }
-        let mut parts = line.split_whitespace();
-        let (Some(name), Some(_class), Some(rtype)) = (parts.next(), parts.next(), parts.next()) else { continue };
-        let rest: Vec<&str> = parts.collect();
-        let rest = rest.join(" ");
-        let value = if rtype == "TXT" { quoted(&rest) } else { rest.trim().to_string() };
-        out.push((name.trim_end_matches('.').to_lowercase(), rtype.to_string(), value));
-    }
-    out
-}
-
-fn quoted(s: &str) -> String {
-    let mut out = String::new();
-    let mut inside = false;
-    let mut escaped = false;
-    for c in s.chars() {
-        match (inside, escaped, c) {
-            (true, true, _) => {
-                out.push(c);
-                escaped = false;
-            }
-            (true, false, '\\') => escaped = true,
-            (_, false, '"') => inside = !inside,
-            (true, false, _) => out.push(c),
-            _ => {}
-        }
-    }
-    out
-}
+use poposta_core::zone::parse as parse_zone;
 
 async fn txt(name: &str) -> Result<Vec<String>, String> {
     let r = resolver().ok_or("no DNS resolver")?;

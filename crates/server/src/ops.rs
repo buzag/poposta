@@ -18,6 +18,7 @@
 
 use crate::health;
 use poposta_api_types::HealthStatus::{self, Fail, Note, Ok as Good, Warn};
+use poposta_core::zone;
 use poposta_stalwart::Stalwart;
 use serde::Serialize;
 use serde_json::json;
@@ -546,12 +547,8 @@ pub async fn dns_records(cfg: &crate::config::Config, args: &[String]) -> anyhow
     for d in &domains {
         let dom = d.name.to_lowercase();
         let mut records: Vec<serde_json::Value> = Vec::new();
-        for (name, rtype, value) in health::parse_zone(&d.dns_zone) {
-            let required = match rtype.as_str() {
-                "MX" => name == dom,
-                "TXT" => (name == dom && value.starts_with("v=spf1")) || name.contains("._domainkey.") || name == format!("_dmarc.{dom}"),
-                _ => false,
-            };
+        for (name, rtype, value) in zone::parse(&d.dns_zone) {
+            let required = zone::required(&dom, &name, &rtype, &value);
             records.push(json!({"name": name, "type": rtype, "value": value, "required": required}));
         }
         out.push(json!({"domain": dom, "enabled": d.enabled, "records": records}));
@@ -568,25 +565,19 @@ pub async fn dns_records(cfg: &crate::config::Config, args: &[String]) -> anyhow
         println!("{}", serde_json::to_string_pretty(&json!({"hostname": host_record, "domains": out}))?);
         return Ok(());
     }
-    println!("; DNS records for PoPosta. Required first; the optional ones add MTA-STS,");
-    println!("; TLS reports and mail client auto-configuration. Don't remove unrelated records.\n");
+    // A zone file that DNS providers can import as it is (TTLs, long TXT
+    // values split into 255-character strings), the same as the admin page's
+    // "Download zone file".
+    println!("; DNS records for PoPosta, as a zone file (BIND format) to import at your DNS");
+    println!("; provider. Required first; the optional ones add MTA-STS, TLS reports and mail");
+    println!("; client auto-configuration. Don't remove unrelated records.\n");
     println!("; The server's name (and, at the hosting provider, its reverse DNS / PTR):");
-    println!("{host}. IN A {}\n", host_record["value"].as_str().unwrap_or_default());
-    for d in &out {
-        let recs = d["records"].as_array().cloned().unwrap_or_default();
-        for (label, req) in [("required", true), ("optional", false)] {
-            let list: Vec<_> = recs.iter().filter(|r| r["required"] == req).collect();
-            if list.is_empty() {
-                continue;
-            }
-            println!("; {} ({label})", d["domain"].as_str().unwrap_or_default());
-            for r in list {
-                let (n, t, v) = (r["name"].as_str().unwrap_or_default(), r["type"].as_str().unwrap_or_default(), r["value"].as_str().unwrap_or_default());
-                let v = if t == "TXT" { format!("\"{}\"", v.replace('"', "\\\"")) } else { v.to_string() };
-                println!("{n}. IN {t} {v}");
-            }
-            println!();
-        }
+    match &ip4 {
+        Some(ip) => println!("{}", zone::line(&host, "A", ip)),
+        None => println!("; {}", zone::line(&host, "A", "<this server's public IPv4 address>")),
+    }
+    for d in domains.iter().filter(|d| !d.dns_zone.trim().is_empty()) {
+        println!("\n{}", zone::file(&d.name, &d.dns_zone).trim_end());
     }
     Ok(())
 }

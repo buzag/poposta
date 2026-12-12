@@ -166,8 +166,10 @@ those values instead.
 ## 4. Publish your domain's mail records
 
 Open **Admin → Mailboxes**: each domain lists the DNS records it needs, ready
-to copy (or ask your assistant: *"Which DNS records do I need?"*). Publish
-all of them:
+to copy (or ask your assistant: *"Which DNS records do I need?"*). If your DNS
+provider imports zone files (Cloudflare: DNS → Records → Import; Hostinger:
+DNS / Nameservers → Import), **Download zone file** gets them all in one step.
+Publish all of them:
 
 | Record | Why |
 | --- | --- |
@@ -181,8 +183,8 @@ For MTA-STS also add a CNAME `mta-sts.example.com` → `mail.example.com`, run
 `docker restart poposta` (PoPosta adds that name to its certificate), then
 publish the `_mta-sts` record from the list.
 
-The same list on the server: `docker exec poposta poposta-server
-dns-records`.
+The same list on the server, as a zone file ready to import: `docker exec
+poposta poposta-server dns-records`.
 
 Every mailbox has a **Server health** page that checks these records in
 plain words, and `docker exec poposta poposta-server doctor` checks them

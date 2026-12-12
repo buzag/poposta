@@ -1,7 +1,7 @@
 //! PoPosta domain logic that does not touch the network or the database:
 //! Gmail-style search parsing, reply recipients, plus-address labels,
-//! signature placeholders, template rules, display helpers and mail
-//! classification.
+//! signature placeholders, template rules, display helpers, mail
+//! classification and the DNS zone file of a mail domain.
 
 pub mod classify;
 pub mod display;
@@ -11,3 +11,4 @@ pub mod subaddress;
 pub mod signature;
 pub mod template;
 pub mod useragent;
+pub mod zone;
