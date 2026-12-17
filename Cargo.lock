@@ -3377,7 +3377,7 @@ dependencies = [
 
 [[package]]
 name = "poposta-api-types"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3385,14 +3385,14 @@ dependencies = [
 
 [[package]]
 name = "poposta-core"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "poposta-api-types",
 ]
 
 [[package]]
 name = "poposta-server"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "aes-gcm",
  "ammonia",
@@ -3441,7 +3441,7 @@ dependencies = [
 
 [[package]]
 name = "poposta-stalwart"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "futures",
  "reqwest",
@@ -3454,7 +3454,7 @@ dependencies = [
 
 [[package]]
 name = "poposta-web"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "console_error_panic_hook",
  "gloo-net",

@@ -5,7 +5,7 @@ server, asked to install PoPosta on it. Follow these steps in order. They
 are written for you; people can follow them too. The same procedure in prose
 for humans: [INSTALL.md](https://github.com/buzag/poposta/blob/main/INSTALL.md).
 
-- PoPosta version: **0.6** (`ghcr.io/buzag/poposta:0.6`). Index of all agent
+- PoPosta version: **0.7** (`ghcr.io/buzag/poposta:0.7`). Index of all agent
   docs: [llms.txt](https://poposta.com/llms.txt).
 - What you install: one Docker container with the web app, its mail server
   (Stalwart), Postgres and a Let's Encrypt certificate. Everything persistent
@@ -68,7 +68,7 @@ Then run the **preflight check**. It reads only and changes nothing. With
 the mail hostname, if you already know it:
 
 ```bash
-docker run --rm --network host ghcr.io/buzag/poposta:0.6 preflight --hostname mail.example.com --json
+docker run --rm --network host ghcr.io/buzag/poposta:0.7 preflight --hostname mail.example.com --json
 ```
 
 It checks memory, disk, free ports 25 and 443, outgoing port 25, the public
@@ -111,7 +111,7 @@ Before changing anything, show a short plan, for example:
 1. Open TCP ports 25 and 443 in the server firewall (ufw) — currently closed.
 2. DNS: A record mail.example.com → 203.0.113.10 (you, at your DNS provider).
 3. Reverse DNS of 203.0.113.10 → mail.example.com (you, at the hosting provider).
-4. Start PoPosta 0.6 (Docker container "poposta", volume "poposta"), public web app.
+4. Start PoPosta 0.7 (Docker container "poposta", volume "poposta"), public web app.
 5. DNS records for example.com (MX, SPF, DKIM, DMARC; MTA-STS, TLS-RPT optional).
 6. Verify; you sign in with your provider and become the admin.
 Nothing else on the server changes.
@@ -151,7 +151,7 @@ dig +short mail.example.com A
 docker run -d --name poposta --restart unless-stopped \
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
-  ghcr.io/buzag/poposta:0.6
+  ghcr.io/buzag/poposta:0.7
 ```
 
 **Private web app**: the same, plus `POPOSTA_WEB_ALLOW` with the networks
@@ -162,7 +162,7 @@ docker run -d --name poposta --restart unless-stopped \
   -p 443:443 -p 25:25 -v poposta:/data \
   -e POPOSTA_PUBLIC_URL=https://mail.example.com \
   -e POPOSTA_WEB_ALLOW=vpn \
-  ghcr.io/buzag/poposta:0.6
+  ghcr.io/buzag/poposta:0.7
 ```
 
 - `vpn` means 100.64.0.0/10, the range NetBird and Tailscale use (plus

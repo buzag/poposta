@@ -76,7 +76,7 @@ is retried by the senders.
 
 ```bash
 docker stop poposta
-docker run --rm --entrypoint tar -v poposta:/data -v /srv/backup:/backup ghcr.io/buzag/poposta:0.6.2 \
+docker run --rm --entrypoint tar -v poposta:/data -v /srv/backup:/backup ghcr.io/buzag/poposta:0.7.0 \
   --numeric-owner -czf /backup/poposta-data-$(date +%F).tar.gz -C /data .
 docker start poposta
 ```
@@ -104,7 +104,7 @@ git clone https://github.com/buzag/poposta.git ~/poposta && cd ~/poposta/deploy/
 docker build -t poposta-builder -f builder.Dockerfile .
 ```
 
-Check out the release or commit the backup was made with (`git checkout v0.6.2`).
+Check out the release or commit the backup was made with (`git checkout v0.7.0`).
 An older database runs fine on a newer PoPosta (migrations run on start), but
 not the other way round.
 
@@ -139,7 +139,7 @@ docker run --rm --network host --env-file poposta.env -v poposta-target:/work/ta
 ```
 
 With a published release, the image works too, without building:
-`docker run --rm --network host --env-file poposta.env --entrypoint poposta-server ghcr.io/buzag/poposta:0.6.2 restore-mail-files 2026-12-06-030000`.
+`docker run --rm --network host --env-file poposta.env --entrypoint poposta-server ghcr.io/buzag/poposta:0.7.0 restore-mail-files 2026-12-06-030000`.
 
 **6. Stalwart's `config.json`** (new server only). Put it into the volume
 before Stalwart's first start. Without it, Stalwart starts empty in setup
@@ -182,7 +182,7 @@ container sees Stalwart as set up and doesn't create a new one:
 
 ```bash
 docker volume create poposta
-docker run --rm -i --entrypoint bash -v poposta:/data -v "$PWD":/in:ro ghcr.io/buzag/poposta:0.6.2 -c '
+docker run --rm -i --entrypoint bash -v poposta:/data -v "$PWD":/in:ro ghcr.io/buzag/poposta:0.7.0 -c '
   install -m 600 /in/secrets.env /in/stalwart-admin.env /data/
   install -d -o stalwart -g stalwart -m 700 /data/stalwart
   install -o stalwart -g stalwart -m 600 /in/config.json /data/stalwart/config.json'
@@ -193,7 +193,7 @@ running. This starts the container's Postgres alone, loads the file and stops
 it (errors about the role "poposta" are harmless):
 
 ```bash
-gunzip -c poposta-2026-12-06-030000.sql.gz | docker run --rm -i --entrypoint bash -v poposta:/data ghcr.io/buzag/poposta:0.6.2 -c '
+gunzip -c poposta-2026-12-06-030000.sql.gz | docker run --rm -i --entrypoint bash -v poposta:/data ghcr.io/buzag/poposta:0.7.0 -c '
   set -e; export PGDATA=/data/postgres PGPASSWORD=$(sed -n "s/^PG_PASSWORD=//p" /data/secrets.env)
   if [ ! -s $PGDATA/PG_VERSION ]; then
     install -d -o postgres -g postgres -m 700 $PGDATA; echo "$PGPASSWORD" > /tmp/pw; chown postgres /tmp/pw
@@ -211,7 +211,7 @@ your own certificate authority, add
 after `--rm`:
 
 ```bash
-docker run --rm --entrypoint bash -v poposta:/data ghcr.io/buzag/poposta:0.6.2 -c '
+docker run --rm --entrypoint bash -v poposta:/data ghcr.io/buzag/poposta:0.7.0 -c '
   set -e
   setpriv --reuid=postgres --regid=postgres --init-groups pg_ctl -D /data/postgres -o "-c listen_addresses=127.0.0.1" -w start >/dev/null
   poposta-server restore-mail-files 2026-12-06-030000
@@ -244,10 +244,10 @@ from:
 docker rm -f poposta                      # if it still exists
 docker volume rm poposta                  # only if it is damaged; this deletes it
 docker volume create poposta
-docker run --rm --entrypoint tar -v poposta:/data -v /srv/backup:/backup ghcr.io/buzag/poposta:0.6.2 \
+docker run --rm --entrypoint tar -v poposta:/data -v /srv/backup:/backup ghcr.io/buzag/poposta:0.7.0 \
   --numeric-owner -xzpf /backup/poposta-data-2026-12-06.tar.gz -C /data
 docker run -d --name poposta --restart unless-stopped -p 443:443 -p 25:25 -v poposta:/data \
-  -e POPOSTA_PUBLIC_URL=https://mail.example.com ghcr.io/buzag/poposta:0.6.2
+  -e POPOSTA_PUBLIC_URL=https://mail.example.com ghcr.io/buzag/poposta:0.7.0
 ```
 
 The archive holds `secrets.env` and `stalwart-admin.env`, so nothing else
@@ -276,7 +276,7 @@ works.
 Migrations only go forward, so an older PoPosta can't run on a database a
 newer one has migrated. To go back: restore the backup made **before** the
 upgrade ("Back up now", or the volume archive), then start the previous
-version (`git checkout v0.6.0` + `./run.sh release`, or the previous image
+version (`git checkout v0.6.2` + `./run.sh release`, or the previous image
 tag). Mail received since that backup is lost. Often fixing forward with a
 patch release is the better choice.
 
@@ -304,6 +304,6 @@ the count of `t` in the `stalwart` database with the live one:
 ```bash
 docker run --rm --network host -e DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/poposta \
   -e STALWART_SERVICE_USER=x -e STALWART_SERVICE_SECRET=x -e STALWART_ADMIN_USER=x -e STALWART_ADMIN_SECRET=x \
-  --entrypoint poposta-server ghcr.io/buzag/poposta:0.6.2 restore-mail-files 2026-12-06-030000
+  --entrypoint poposta-server ghcr.io/buzag/poposta:0.7.0 restore-mail-files 2026-12-06-030000
 docker rm -f restore-test
 ```
