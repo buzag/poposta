@@ -83,7 +83,7 @@ the same `docker run` command with the change. The data stays in the volume.
 | `POPOSTA_ACME_EMAIL` | | Contact address for Let's Encrypt. |
 | `POPOSTA_ACME_STAGING` | `false` | `true` for Let's Encrypt test certificates. |
 | `POPOSTA_HTTPS_ADDR` | `0.0.0.0:443` | Where built-in HTTPS listens. |
-| `POPOSTA_MAIL_HOSTNAME`, `POPOSTA_MAIL_DOMAIN` | from the public URL | Mail server name and first mail domain. First start only. |
+| `POPOSTA_MAIL_HOSTNAME`, `POPOSTA_MAIL_DOMAIN` | from the public URL | Mail server name and first mail domain. First start only. See [Another name for the web app](#another-name-for-the-web-app). |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | | Start with this sign-in provider instead of setup mode. |
 | `POPOSTA_FIRST_ADMIN` | | With `OIDC_*`: the email address that becomes the admin on its first sign-in (there is no setup link then). |
 | `POPOSTA_AUTH_FROM_ENV` | `false` | `true` uses `OIDC_*` even when the provider was set in the admin UI: the way back if those settings break. |
@@ -135,6 +135,26 @@ curl -s -o /dev/null -w '%{http_code}\n' https://mail.example.com/
 ```
 
 Expect `403` from outside, `200` from inside.
+
+## Another name for the web app
+
+People can open PoPosta at `https://inbox.example.com` while the mail server
+stays `mail.example.com`. On a new server, set
+`POPOSTA_PUBLIC_URL=https://inbox.example.com` and
+`POPOSTA_MAIL_HOSTNAME=mail.example.com` at the first start. On a running one,
+only change `POPOSTA_PUBLIC_URL`: the mail server keeps its name, and MX and
+reverse DNS stay as they are.
+
+1. Publish an A record for the new name with the server's public address. The
+   mail server's name keeps its own.
+2. At the sign-in provider, allow `https://inbox.example.com/auth/callback`
+   too.
+3. Start the container with the new public URL. The certificate then covers
+   both names, so mail keeps arriving encrypted with a trusted certificate.
+   Both names must resolve to the same address on the server itself (mind
+   split DNS); otherwise the log says that the mail server's name was left out.
+4. People sign in again at the new address. Installed apps, notifications, and
+   the address in bots and MCP clients have to be set up again.
 
 ## Behind a reverse proxy
 

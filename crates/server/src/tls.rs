@@ -7,11 +7,14 @@
 //! The plain HTTP listener (LEPTOS_SITE_ADDR, :3000) stays for the local
 //! health check and sends everyone else to the HTTPS address.
 //!
+//! The same certificate becomes Stalwart's default one, so SMTP presents a
+//! trusted certificate. That needs Stalwart's hostname in it: when people
+//! open PoPosta under another name (inbox.example.com, with the mail server
+//! at mail.example.com), the certificate covers both.
+//!
 //! MTA-STS: the certificate also covers `mta-sts.<domain>` for every mail
 //! domain whose mta-sts name points here, and PoPosta serves Stalwart's
-//! policy at `https://mta-sts.<domain>/.well-known/mta-sts.txt`. The same
-//! certificate becomes Stalwart's default one (if it covers Stalwart's
-//! hostname), so SMTP presents a trusted certificate, as MTA-STS requires.
+//! policy at `https://mta-sts.<domain>/.well-known/mta-sts.txt`.
 
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
@@ -27,7 +30,7 @@ use tokio::sync::mpsc;
 
 pub struct TlsConfig {
     pub domain: String,
-    /// More names for the certificate (mta-sts.<domain>), see `mta_sts_names`.
+    /// More names for the certificate, see `extra_names`.
     pub extra_names: Vec<String>,
     pub addr: SocketAddr,
     pub cache_dir: String,
@@ -66,15 +69,35 @@ async fn resolve(name: &str) -> Vec<IpAddr> {
     }
 }
 
-/// `mta-sts.<domain>` for each mail domain whose mta-sts name points to the
-/// same address as `host`. Names that don't are left out: Let's Encrypt
-/// would refuse the whole certificate. Read at start: restart PoPosta after
-/// publishing the mta-sts record of a new domain.
-pub async fn mta_sts_names(st: &Stalwart, host: &str) -> Vec<String> {
+/// Whether a name that resolves to `there` leads to this server (`here`).
+/// Every address has to: Let's Encrypt may try any of them.
+fn points_here(there: &[IpAddr], here: &[IpAddr]) -> bool {
+    !there.is_empty() && there.iter().all(|ip| here.contains(ip))
+}
+
+/// The names the certificate needs besides `host`, the public URL's: the
+/// mail server's hostname if it is another one, and the mta-sts names.
+/// Names that don't point to the same address as `host` are left out: Let's
+/// Encrypt would refuse the whole certificate. Read at start: restart
+/// PoPosta after publishing one of these records.
+pub async fn extra_names(st: &Stalwart, host: &str) -> Vec<String> {
     let here = resolve(host).await;
     if here.is_empty() {
         return Vec::new();
     }
+    let mut names = Vec::new();
+    match st.hostname().await {
+        Ok(mail) if mail.eq_ignore_ascii_case(host) => {}
+        Ok(mail) if points_here(&resolve(&mail).await, &here) => names.push(mail),
+        Ok(mail) => tracing::warn!("certificate: the mail server's name {mail} does not point to the same address as {host}, so the certificate leaves it out and the mail server gets no trusted certificate. Fix its DNS record and restart PoPosta"),
+        Err(e) => tracing::warn!(error = %e, "certificate: could not read the mail server's name; if it differs from {host}, restart PoPosta"),
+    }
+    names.extend(mta_sts_names(st, host, &here).await);
+    names
+}
+
+/// `mta-sts.<domain>` for each mail domain whose mta-sts name points here.
+async fn mta_sts_names(st: &Stalwart, host: &str, here: &[IpAddr]) -> Vec<String> {
     let domains = match st.domains().await {
         Ok(d) => d,
         Err(e) => {
@@ -85,8 +108,7 @@ pub async fn mta_sts_names(st: &Stalwart, host: &str) -> Vec<String> {
     let mut names = Vec::new();
     for (_, domain) in domains {
         let name = format!("mta-sts.{}", domain.to_lowercase());
-        let there = resolve(&name).await;
-        if !there.is_empty() && there.iter().all(|ip| here.contains(ip)) {
+        if points_here(&resolve(&name).await, here) {
             names.push(name);
         } else {
             tracing::info!(name = %name, "MTA-STS: not served here (publish {name} as a CNAME to {host} and restart PoPosta)");
@@ -228,4 +250,25 @@ pub async fn redirect_to_https(public_url: axum::extract::State<String>, req: Re
     }
     let path = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
     Redirect::permanent(&format!("{}{path}", public_url.0.trim_end_matches('/'))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ips(list: &[&str]) -> Vec<IpAddr> {
+        list.iter().map(|ip| ip.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_name_points_here_only_with_all_its_addresses() {
+        let here = ips(&["192.0.2.10", "2001:db8::10"]);
+        assert!(points_here(&ips(&["192.0.2.10"]), &here));
+        assert!(points_here(&ips(&["2001:db8::10", "192.0.2.10"]), &here));
+        // Another server, or one of two addresses elsewhere.
+        assert!(!points_here(&ips(&["198.51.100.7"]), &here));
+        assert!(!points_here(&ips(&["192.0.2.10", "198.51.100.7"]), &here));
+        // No such name.
+        assert!(!points_here(&[], &here));
+    }
 }

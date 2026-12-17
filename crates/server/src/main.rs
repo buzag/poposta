@@ -343,7 +343,7 @@ async fn main() -> anyhow::Result<()> {
         // Built-in HTTPS on :443; plain HTTP only redirects (and answers
         // the local health check).
         Some(mut tls_cfg) => {
-            tls_cfg.extra_names = tls::mta_sts_names(&mta_st, &tls_cfg.domain).await;
+            tls_cfg.extra_names = tls::extra_names(&mta_st, &tls_cfg.domain).await;
             let http = app.clone().layer(axum::middleware::from_fn_with_state(public_url, tls::redirect_to_https));
             tracing::info!("PoPosta listening on http://{addr} (redirects to HTTPS)");
             tokio::spawn(async move {
