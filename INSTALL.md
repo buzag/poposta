@@ -277,6 +277,7 @@ what to do about each problem. More in
 | `POPOSTA_HTTPS_ADDR` | `0.0.0.0:443` | Where built-in HTTPS listens. |
 | `POPOSTA_MAIL_HOSTNAME` | host of the public URL | Mail server name (SMTP greeting, TLS, MX). First start only. It may differ from the public URL's: both names then need an A record for this server, and the certificate covers both. |
 | `POPOSTA_MAIL_DOMAIN` | the hostname without its first label | First mail domain (`mail.example.com` → `example.com`). First start only; add more domains in Admin. |
+| `POPOSTA_EXTRA_CA_FILE` | | A PEM file with the root certificate of your own certificate authority, trusted besides the public ones for S3 backups and the sign-in provider. See [configure.md](https://poposta.com/configure.md#a-private-certificate-authority). |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | | Start with this sign-in provider instead of the setup link. |
 | `POPOSTA_FIRST_ADMIN` | | With `OIDC_*`: the email address that becomes the admin on its first sign-in. |
 | `POPOSTA_AUTH_FROM_ENV` | `false` | `true` uses `OIDC_*` even when the provider was set in the admin UI: the way back if those settings break. |

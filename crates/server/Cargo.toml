@@ -50,6 +50,8 @@ url = "2"
 percent-encoding = "2"
 hickory-resolver = { version = "0.26.4", default-features = false, features = ["tokio", "system-config"] }
 time = "0.3"
+# The expiry date of extra CA certificates (extraca.rs); rustls-acme uses it too
+x509-parser = "0.18"
 libc = "0.2"
 chrono-tz = "0.10"
 leptos = { workspace = true, features = ["ssr"] }

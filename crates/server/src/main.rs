@@ -16,6 +16,7 @@ mod bots;
 mod config;
 mod dns;
 mod error;
+mod extraca;
 mod firstadmin;
 mod health;
 mod html;
@@ -112,6 +113,10 @@ async fn main() -> anyhow::Result<()> {
         return setup::run(cmd, &args[2..]).await;
     }
 
+    // The doctor reports a problem with the file itself.
+    if !report {
+        extraca::init()?;
+    }
     let cfg = Arc::new(config::Config::from_env()?);
     if cmd == "dns-records" {
         return ops::dns_records(&cfg, &args[2..]).await;

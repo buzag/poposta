@@ -51,6 +51,15 @@ The log's `certificate` lines say what Let's Encrypt answered. Check:
 5. To experiment without hitting the limits: `-e POPOSTA_ACME_STAGING=true`
    (browsers will distrust that certificate).
 
+## A server with a private certificate is refused
+
+`UnknownIssuer` in a backup or sign-in provider error means that server's
+certificate comes from a certificate authority PoPosta doesn't know. Set
+`POPOSTA_EXTRA_CA_FILE`:
+[configure.md](https://poposta.com/configure.md#a-private-certificate-authority).
+When the container stops at start with an error that names this setting, the
+file is missing, unreadable or not a PEM certificate.
+
 ## No mail arrives
 
 1. `doctor`: the MX record and `Incoming mail (port 25)`.

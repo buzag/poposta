@@ -43,7 +43,7 @@ pub struct Oidc {
 impl Oidc {
     /// Loads the provider's discovery document; `retries` × 2 s on failure.
     pub async fn discover(settings: OidcSettings, public_url: &str, retries: u32) -> anyhow::Result<Self> {
-        let http = reqwest::ClientBuilder::new()
+        let http = crate::extraca::client()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(20))
             .build()?;
@@ -54,10 +54,10 @@ impl Oidc {
                 Ok(m) => break m,
                 Err(e) if attempt < retries => {
                     attempt += 1;
-                    tracing::warn!(error = %e, "OIDC discovery failed, retrying");
+                    tracing::warn!(error = %crate::ops::error_chain(&e), "OIDC discovery failed, retrying");
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
-                Err(e) => return Err(anyhow::anyhow!("could not load {}/.well-known/openid-configuration: {e}", settings.issuer.trim_end_matches('/'))),
+                Err(e) => return Err(anyhow::anyhow!("could not load {}/.well-known/openid-configuration: {}", settings.issuer.trim_end_matches('/'), crate::ops::error_chain(&e))),
             }
         };
         let client = CoreClient::from_provider_metadata(

@@ -429,6 +429,7 @@ pub async fn doctor(db: &PgPool, cfg: &crate::config::Config, args: &[String]) -
     items.push(out25);
 
     // Sign-in
+    items.push(extra_ca_item());
     match crate::auth::startup_settings(cfg, db).await {
         Ok((Some(set), source)) => items.push(match crate::auth::Oidc::discover(set.clone(), &cfg.public_url, 1).await {
             Ok(_) => item("access", "sign-in", Good, "Sign-in provider", format!("{} answers (settings from the {source})", set.issuer)),
@@ -467,6 +468,27 @@ pub async fn doctor(db: &PgPool, cfg: &crate::config::Config, args: &[String]) -
     }
 
     finish("doctor", items, flag(args, "--json"))
+}
+
+/// The private certificate authority for backups and sign-in. Loads it, so
+/// the sign-in check after this trusts it like the server does.
+fn extra_ca_item() -> Item {
+    let check = |status, detail: String| item("access", "extra-ca", status, "Extra certificate authority", detail);
+    if let Err(e) = crate::extraca::init() {
+        return check(Fail, format!("{e:#}")).fix("The server won't start again like this. Mount a PEM file with the CA's root certificate there, or remove the setting (see https://poposta.com/configure.md)");
+    }
+    let Some(ca) = crate::extraca::loaded() else {
+        return check(Good, "none: only public ones are trusted".into());
+    };
+    let left = (ca.expires - chrono::Utc::now()).num_days();
+    let until = ca.expires.date_naive();
+    let what = format!("{} certificate(s) from {}", ca.count(), ca.path);
+    // Only a warning even when expired: TLS doesn't check a root's own dates,
+    // but the CA is about to be replaced (or was) and then this file is too old.
+    let status = if left < 30 { Warn } else { Good };
+    let when = if ca.expires <= chrono::Utc::now() { "expired on" } else { "the first one expires on" };
+    check(status, format!("{what}; {when} {until} ({})", ca.expires_name))
+        .fix(format!("Add the CA's new root certificate to {} and restart PoPosta, before servers get certificates from it", ca.path))
 }
 
 /// Who can reach the web app, API and MCP (doctor and audit).
@@ -512,7 +534,7 @@ fn fix_for(section: &str, id: &str, status: HealthStatus) -> Option<String> {
     Some(f.to_string())
 }
 
-fn error_chain(e: &dyn std::error::Error) -> String {
+pub fn error_chain(e: &dyn std::error::Error) -> String {
     let mut s = e.to_string();
     let mut cur = e.source();
     while let Some(c) = cur {

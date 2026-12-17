@@ -158,11 +158,14 @@ struct S3 {
 }
 
 impl S3 {
-    fn new(set: Settings) -> Self {
+    fn new(set: Settings) -> Result<Self, String> {
         // An unreachable server (wrong address, firewall, VPN-only host)
         // should fail in seconds, not after the long upload timeouts.
-        let http = reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(10)).build().unwrap_or_default();
-        S3 { set, http }
+        let http = crate::extraca::client()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .build()
+            .map_err(|e| format!("HTTP client: {}", crate::ops::error_chain(&e)))?;
+        Ok(S3 { set, http })
     }
 
     /// URL for an object key ("" for the bucket itself).
@@ -263,7 +266,7 @@ impl S3 {
             .timeout(std::time::Duration::from_secs(600))
             .send()
             .await
-            .map_err(|e| format!("download: {e}"))?;
+            .map_err(|e| net("download", &e))?;
         let resp = Self::check(resp, &format!("download {key}")).await?;
         resp.bytes().await.map(|b| b.to_vec()).map_err(|e| format!("download: {e}"))
     }
@@ -305,7 +308,6 @@ impl S3 {
     }
 }
 
-/// The text of every `<tag>…</tag>` (S3 answers are simple XML).
 /// A network error with its cause ("connection refused", "dns error…"):
 /// reqwest's own text only says that sending failed.
 fn net(what: &str, e: &reqwest::Error) -> String {
@@ -318,9 +320,22 @@ fn net(what: &str, e: &reqwest::Error) -> String {
     if e.is_timeout() {
         msg.push_str(" (timed out)");
     }
+    if msg.contains("UnknownIssuer") {
+        msg.push_str(&untrusted(crate::extraca::loaded().map(|ca| ca.path.as_str())));
+    }
     msg
 }
 
+/// What to do when nobody PoPosta trusts signed the S3 server's certificate.
+fn untrusted(extra_ca: Option<&str>) -> String {
+    let setting = crate::extraca::SETTING;
+    match extra_ca {
+        None => format!(". PoPosta doesn't know the certificate authority (CA) that signed this server's certificate. If it is your own CA, put its root certificate (PEM) in a file and set {setting} to it: see https://poposta.com/configure.md"),
+        Some(path) => format!(". Neither a public certificate authority (CA) nor one in {path} ({setting}) signed this server's certificate. Check that the file holds the root certificate of the right CA, and that the S3 server sends its intermediate certificates"),
+    }
+}
+
+/// The text of every `<tag>…</tag>` (S3 answers are simple XML).
 fn xml_values(xml: &str, tag: &str) -> Vec<String> {
     let (open, close) = (format!("<{tag}>"), format!("</{tag}>"));
     let mut out = Vec::new();
@@ -549,7 +564,7 @@ async fn backup(s: &AppState, set: &Settings, run_id: i64) -> Result<Done, Strin
     }
     let path = dir.join("backup.sql.gz");
     let result = async {
-        let s3 = S3::new(set.clone());
+        let s3 = S3::new(set.clone())?;
         let folder = folder(set);
         match set.mode.as_str() {
             backup_mode::SINGLE => {
@@ -686,7 +701,7 @@ async fn prune(s3: &S3, set: &Settings) {
 /// S3 server in the restored backup settings). Without a name: the newest.
 pub async fn restore_mail_files_cli(db: &sqlx::PgPool, database_url: &str, args: &[String]) -> anyhow::Result<()> {
     let set = settings(db).await.map_err(|e| anyhow::anyhow!("{e:?}"))?.ok_or_else(|| anyhow::anyhow!("no backup settings in this database"))?;
-    let s3 = S3::new(set.clone());
+    let s3 = S3::new(set.clone()).map_err(anyhow::Error::msg)?;
     let dir = folder(&set);
     let keys = s3.list(&format!("{dir}{FILE_PREFIX}")).await.map_err(anyhow::Error::msg)?;
     let mut lists: Vec<(&str, &String)> = keys.iter().filter_map(|k| k.strip_prefix(&dir).and_then(dated).filter(|(_, l)| *l).map(|(stem, _)| (stem, k))).collect();
@@ -979,7 +994,7 @@ pub async fn save(State(s): State<AppState>, user: CurrentUser, Json(req): Json<
 pub async fn test(State(s): State<AppState>, user: CurrentUser, Json(req): Json<BackupSettingsUpdate>) -> ApiResult<Json<ActionResult>> {
     require_admin(&user)?;
     let x = validated(&s.db, &req).await?;
-    let s3 = S3::new(x.clone());
+    let s3 = S3::new(x.clone()).map_err(AppError::BadRequest)?;
     let key = format!("{}.poposta-write-test", folder(&x));
     let r = async {
         s3.put_bytes(&key, b"PoPosta backup test\n".to_vec(), "text/plain").await?;
@@ -1057,11 +1072,11 @@ mod tests {
 
     #[test]
     fn urls_and_schedule() {
-        let s3 = S3::new(set());
+        let s3 = S3::new(set()).unwrap();
         assert_eq!(s3.url("poposta/a b.sql.gz").unwrap().as_str(), "https://s3.example.com:9000/backups/poposta/a%20b.sql.gz");
         let mut v = set();
         v.path_style = false;
-        assert_eq!(S3::new(v).url("x").unwrap().as_str(), "https://backups.s3.example.com:9000/x");
+        assert_eq!(S3::new(v).unwrap().url("x").unwrap().as_str(), "https://backups.s3.example.com:9000/x");
         assert_eq!(folder(&set()), "poposta/");
         // 03:00 Budapest in winter is 02:00 UTC.
         let after = DateTime::parse_from_rfc3339("2026-12-06T10:00:00Z").unwrap().with_timezone(&Utc);
@@ -1101,6 +1116,7 @@ mod tests {
 }
 
 /// Against a real S3 server: POPOSTA_S3_TEST=endpoint,bucket,access,secret
+/// (and POPOSTA_EXTRA_CA_FILE when its certificate comes from a private CA)
 /// cargo test -p poposta-server --bins backup::live -- --ignored
 #[cfg(test)]
 mod live {
@@ -1125,7 +1141,8 @@ mod live {
             keep_last: 2,
             mode: "incremental".into(),
         };
-        let s3 = S3::new(set.clone());
+        crate::extraca::init().unwrap();
+        let s3 = S3::new(set.clone()).unwrap();
         s3.put_bytes("poposta test/.poposta-write-test", b"hello\n".to_vec(), "text/plain").await.unwrap();
         let path = std::env::temp_dir().join("poposta-live-test.sql.gz");
         for i in 0..4 {

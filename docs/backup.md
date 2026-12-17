@@ -31,6 +31,11 @@ keep, and the mode:
 - **single**: one full copy, overwritten each time (versioning is the
   storage's job).
 
+An S3 server with a certificate from your own certificate authority needs
+`POPOSTA_EXTRA_CA_FILE`:
+[configure.md](https://poposta.com/configure.md#a-private-certificate-authority).
+Keep a copy of that file off the server: a restore needs it too.
+
 The S3 keys are entered in the browser by an admin: an agent should not ask
 for them in the conversation. `doctor` and Server health warn when the last
 backup is older than 30 hours or failed.

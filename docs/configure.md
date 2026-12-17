@@ -84,6 +84,7 @@ the same `docker run` command with the change. The data stays in the volume.
 | `POPOSTA_ACME_STAGING` | `false` | `true` for Let's Encrypt test certificates. |
 | `POPOSTA_HTTPS_ADDR` | `0.0.0.0:443` | Where built-in HTTPS listens. |
 | `POPOSTA_MAIL_HOSTNAME`, `POPOSTA_MAIL_DOMAIN` | from the public URL | Mail server name and first mail domain. First start only. See [Another name for the web app](#another-name-for-the-web-app). |
+| `POPOSTA_EXTRA_CA_FILE` | | A PEM file with the root certificate of your own certificate authority. See [A private certificate authority](#a-private-certificate-authority). |
 | `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | | Start with this sign-in provider instead of setup mode. |
 | `POPOSTA_FIRST_ADMIN` | | With `OIDC_*`: the email address that becomes the admin on its first sign-in (there is no setup link then). |
 | `POPOSTA_AUTH_FROM_ENV` | `false` | `true` uses `OIDC_*` even when the provider was set in the admin UI: the way back if those settings break. |
@@ -155,6 +156,26 @@ reverse DNS stay as they are.
    split DNS); otherwise the log says that the mail server's name was left out.
 4. People sign in again at the new address. Installed apps, notifications, and
    the address in bots and MCP clients have to be set up again.
+
+## A private certificate authority
+
+PoPosta trusts the public certificate authorities (CAs). An S3 server or a
+sign-in provider on a LAN or VPN often has a certificate from an internal CA:
+give PoPosta that CA's root certificate, in addition to the public ones. Add
+to the `docker run` command:
+
+```bash
+-v /etc/poposta/ca.crt:/etc/poposta/ca.crt:ro -e POPOSTA_EXTRA_CA_FILE=/etc/poposta/ca.crt
+```
+
+- The file is PEM, with one or more certificates and nothing else (no private
+  key), readable by every user: `chmod 644`.
+- It is read at start: `docker restart poposta` after changing it.
+- If it is set but missing or unusable, PoPosta says why in the log and does
+  not start.
+- `doctor` shows whether it is loaded and when it expires.
+- It is used for S3 backups (also `restore-mail-files`) and the sign-in
+  provider, nothing else. There is no setting to skip the certificate check.
 
 ## Behind a reverse proxy
 

@@ -46,6 +46,8 @@ in a password manager or another vault, and update the copy when they change:
 - Stalwart's `config.json` (365 bytes);
 - the S3 address, bucket, access key and secret (also stored in the
   `poposta` database, but you need them to download it);
+- the CA file, if `POPOSTA_EXTRA_CA_FILE` is set (the S3 server has a
+  certificate from your own certificate authority);
 - the `docker run` command or `compose.yaml` the server runs with, and the
   PoPosta version (`docker exec poposta-app target/release/poposta-server --version`,
   or the image tag);
@@ -203,7 +205,10 @@ gunzip -c poposta-2026-12-06-030000.sql.gz | docker run --rm -i --entrypoint bas
 ```
 
 **3. Incremental backups only: put the mail files back** (same idea: Postgres
-alone, then `restore-mail-files`):
+alone, then `restore-mail-files`). If the S3 server's certificate comes from
+your own certificate authority, add
+`-v "$PWD/ca.crt":/etc/poposta/ca.crt:ro -e POPOSTA_EXTRA_CA_FILE=/etc/poposta/ca.crt`
+after `--rm`:
 
 ```bash
 docker run --rm --entrypoint bash -v poposta:/data ghcr.io/buzag/poposta:0.6.2 -c '
