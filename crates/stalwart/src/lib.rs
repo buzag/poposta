@@ -385,6 +385,20 @@ impl Stalwart {
         Ok(moved)
     }
 
+    /// The mail server's own name (SMTP greeting, MX target), lowercase.
+    pub async fn hostname(&self) -> Result<String> {
+        let aid = self.admin_account_id().await?;
+        let r = self
+            .admin(vec![json!(["x:SystemSettings/get", {"accountId": aid, "ids": ["singleton"], "properties": ["defaultHostname"]}, "0"])])
+            .await?;
+        let settings = list(r.get("0")?).into_iter().next().unwrap_or_default();
+        let hostname = s(&settings["defaultHostname"]).to_lowercase();
+        if hostname.is_empty() {
+            return Err(Error::Unexpected("Stalwart returned no system settings (default hostname unknown)".into()));
+        }
+        Ok(hostname)
+    }
+
     /// Makes a certificate (PEM chain and key, e.g. PoPosta's Let's Encrypt
     /// one) Stalwart's default certificate, which SMTP STARTTLS presents,
     /// if it covers Stalwart's hostname. Returns whether anything changed.

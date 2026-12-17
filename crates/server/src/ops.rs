@@ -540,7 +540,10 @@ pub async fn dns_records(cfg: &crate::config::Config, args: &[String]) -> anyhow
     if domains.is_empty() {
         anyhow::bail!("no such domain{}", only.map(|o| format!(": {o}")).unwrap_or_default());
     }
-    let host = url::Url::parse(&cfg.public_url).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+    let web_host = url::Url::parse(&cfg.public_url).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default();
+    // Usually the same name; the reverse DNS has to match the mail server's.
+    let host = st.hostname().await.unwrap_or_else(|_| web_host.clone());
+    let split = !web_host.is_empty() && !web_host.eq_ignore_ascii_case(&host);
     let ip4 = local_addr(false).filter(|ip| is_public(*ip)).map(|ip| ip.to_string());
 
     let mut out = Vec::new();
@@ -553,16 +556,21 @@ pub async fn dns_records(cfg: &crate::config::Config, args: &[String]) -> anyhow
         }
         out.push(json!({"domain": dom, "enabled": d.enabled, "records": records}));
     }
+    let address = ip4.clone().unwrap_or_else(|| "<this server's public IPv4 address>".into());
     let host_record = json!({
         "name": host,
         "type": "A",
-        "value": ip4.clone().unwrap_or_else(|| "<this server's public IPv4 address>".into()),
+        "value": address,
         "required": true,
-        "note": "the mail and web hostname; also set the reverse DNS (PTR) of that address to this name at the hosting provider",
+        "note": format!("the mail {}hostname; also set the reverse DNS (PTR) of that address to this name at the hosting provider", if split { "" } else { "and web " }),
     });
 
     if flag(args, "--json") {
-        println!("{}", serde_json::to_string_pretty(&json!({"hostname": host_record, "domains": out}))?);
+        let mut all = json!({"hostname": host_record, "domains": out});
+        if split {
+            all["web_hostname"] = json!({"name": web_host, "type": "A", "value": address, "required": true, "note": "the address people open (POPOSTA_PUBLIC_URL)"});
+        }
+        println!("{}", serde_json::to_string_pretty(&all)?);
         return Ok(());
     }
     // A zone file that DNS providers can import as it is (TTLs, long TXT
@@ -572,9 +580,12 @@ pub async fn dns_records(cfg: &crate::config::Config, args: &[String]) -> anyhow
     println!("; provider. Required first; the optional ones add MTA-STS, TLS reports and mail");
     println!("; client auto-configuration. Don't remove unrelated records.\n");
     println!("; The server's name (and, at the hosting provider, its reverse DNS / PTR):");
-    match &ip4 {
-        Some(ip) => println!("{}", zone::line(&host, "A", ip)),
-        None => println!("; {}", zone::line(&host, "A", "<this server's public IPv4 address>")),
+    // Without a known address the line is a comment: it can't be imported.
+    let comment = if ip4.is_some() { "" } else { "; " };
+    println!("{comment}{}", zone::line(&host, "A", &address));
+    if split {
+        println!("; The address people open:");
+        println!("{comment}{}", zone::line(&web_host, "A", &address));
     }
     for d in domains.iter().filter(|d| !d.dns_zone.trim().is_empty()) {
         println!("\n{}", zone::file(&d.name, &d.dns_zone).trim_end());

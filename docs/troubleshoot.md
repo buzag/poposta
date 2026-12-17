@@ -45,7 +45,10 @@ The log's `certificate` lines say what Let's Encrypt answered. Check:
    happens before PoPosta's access check.
 3. Nothing in front terminates TLS (a proxy or a CDN such as Cloudflare's
    orange cloud): then use `POPOSTA_TLS=off` behind that proxy.
-4. To experiment without hitting the limits: `-e POPOSTA_ACME_STAGING=true`
+4. Web app and mail server under different names: `the mail server's name …
+   does not point to the same address` means the certificate leaves the mail
+   name out. Fix its A record and `docker restart poposta`.
+5. To experiment without hitting the limits: `-e POPOSTA_ACME_STAGING=true`
    (browsers will distrust that certificate).
 
 ## No mail arrives
