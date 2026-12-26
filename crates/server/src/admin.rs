@@ -361,6 +361,7 @@ pub async fn delete_inbox(
         .bind(inbox.id)
         .fetch_all(&s.db)
         .await?;
+    clear_catch_alls(&s, &user, &inbox.address).await;
     if !q.keep_stalwart {
         st_delete(&s.st, &inbox.stalwart_principal_id).await;
     }
@@ -514,6 +515,7 @@ pub async fn domains(State(s): State<AppState>, user: CurrentUser) -> ApiResult<
                 enabled: d.enabled,
                 sub_addressing: d.sub_addressing,
                 dns_zone: d.dns_zone,
+                catch_all: d.catch_all,
             })
             .collect(),
     ))
@@ -534,6 +536,54 @@ pub async fn add_domain(State(s): State<AppState>, user: CurrentUser, Json(req):
     s.st.create_domain(&name).await?;
     audit(&s.db, Some(user.id), None, "domain.added", None, Some(&name), "web").await?;
     Ok(Json(ActionResult { undo_token: None, message: format!("{name} added. Publish its DNS records next.") }))
+}
+
+/// PUT /api/v1/admin/domains/{name}/catch-all — mail to addresses that don't
+/// exist on the domain goes to one mailbox, or bounces again.
+pub async fn set_catch_all(
+    State(s): State<AppState>,
+    user: CurrentUser,
+    Path(name): Path<String>,
+    Json(req): Json<CatchAllRequest>,
+) -> ApiResult<Json<ActionResult>> {
+    require_scope(&user, &[BotScope::Domains])?;
+    let name = name.trim().to_lowercase();
+    let domain = s
+        .st
+        .domain_details()
+        .await?
+        .into_iter()
+        .find(|d| d.name.eq_ignore_ascii_case(&name))
+        .ok_or_else(|| AppError::NotFound(format!("No mail domain {name}")))?;
+    let target = match req.mailbox.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+        Some(m) => Some(access::inbox(&s.db, m).await.map_err(|_| AppError::BadRequest(format!("No mailbox {m}")))?.address),
+        None => None,
+    };
+    s.st.set_catch_all(&domain.id, target.as_deref()).await?;
+    let detail = format!("{name}: {}", target.as_deref().unwrap_or("off"));
+    audit(&s.db, Some(user.id), None, "domain.catch_all", None, Some(&detail), "web").await?;
+    let message = match &target {
+        Some(a) => format!("Mail to any other address @{name} now goes to {a}"),
+        None => format!("Catch-all turned off: mail to unknown addresses @{name} bounces"),
+    };
+    Ok(Json(ActionResult { undo_token: None, message }))
+}
+
+/// Turns off every catch-all that delivers to `address`, so a deleted
+/// mailbox doesn't keep receiving mail nobody sees.
+async fn clear_catch_alls(s: &AppState, user: &CurrentUser, address: &str) {
+    let domains = match s.st.domain_details().await {
+        Ok(d) => d,
+        Err(e) => return tracing::warn!(error = %e, "could not check catch-all addresses"),
+    };
+    for d in domains.iter().filter(|d| d.catch_all.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(address))) {
+        match s.st.set_catch_all(&d.id, None).await {
+            Ok(()) => {
+                let _ = audit(&s.db, Some(user.id), None, "domain.catch_all", None, Some(&format!("{}: off ({address} deleted)", d.name)), "web").await;
+            }
+            Err(e) => tracing::warn!(domain = %d.name, error = %e, "could not turn off the catch-all of a deleted mailbox"),
+        }
+    }
 }
 
 pub async fn delete_domain(State(s): State<AppState>, user: CurrentUser, Path(name): Path<String>) -> ApiResult<Json<ActionResult>> {

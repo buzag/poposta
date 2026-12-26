@@ -298,6 +298,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/admin/inboxes/{inbox}/icon", put(admin::set_icon))
         .route("/admin/domains", get(admin::domains).post(admin::add_domain))
         .route("/admin/domains/{name}", delete(admin::delete_domain))
+        .route("/admin/domains/{name}/catch-all", put(admin::set_catch_all))
         .route("/admin/bots", get(bots::list).post(bots::create))
         .route("/admin/inboxes/{inbox}/bots", get(bots::for_inbox))
         .route("/bots/{id}", get(bots::get).put(bots::update).delete(bots::delete))

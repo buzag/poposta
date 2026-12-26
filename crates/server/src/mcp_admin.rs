@@ -23,11 +23,12 @@ pub const INSTRUCTIONS: &str = "PoPosta admin access: shared mailboxes for teams
     has a role in. Deleting things is permanent: confirm with the user first.";
 
 /// Each admin tool and the permissions that unlock it (any one of them).
-const ADMIN_TOOLS: [(&str, &[BotScope]); 24] = [
+const ADMIN_TOOLS: [(&str, &[BotScope]); 25] = [
     ("server_info", &BotScope::ALL),
     ("list_domains", &[BotScope::Domains, BotScope::Mailboxes]),
     ("add_domain", &[BotScope::Domains]),
     ("delete_domain", &[BotScope::Domains]),
+    ("set_catch_all", &[BotScope::Domains]),
     ("list_all_mailboxes", &[BotScope::Mailboxes]),
     ("create_mailbox", &[BotScope::Mailboxes]),
     ("update_mailbox", &[BotScope::Mailboxes]),
@@ -88,6 +89,9 @@ pub fn tools() -> Value {
         {"name": "delete_domain", "title": "Delete a mail domain",
          "description": "Deletes a domain and its DKIM keys. Only possible when no mailbox or alias uses it.",
          "inputSchema": {"type": "object", "properties": {"domain": {"type": "string"}}, "required": ["domain"]}, "annotations": destructive},
+        {"name": "set_catch_all", "title": "Set a domain's catch-all mailbox",
+         "description": "Mail to any address on the domain that doesn't exist (a mailbox or alias) goes to this mailbox instead of bouncing. Expect more spam: senders guess addresses. Leave mailbox out or empty to turn it off.",
+         "inputSchema": {"type": "object", "properties": {"domain": {"type": "string"}, "mailbox": {"type": "string", "description": "Mailbox address, e.g. info@example.com; empty turns the catch-all off"}}, "required": ["domain"]}},
         {"name": "list_all_mailboxes", "title": "List all mailboxes",
          "description": "Every mailbox with its aliases, members (people, invitations and bots) and their roles.",
          "inputSchema": {"type": "object", "properties": {}}, "annotations": ro},
@@ -314,7 +318,7 @@ pub async fn call(s: &AppState, user: &CurrentUser, name: &str, args: &Value) ->
         "list_domains" => {
             let d = admin::domains(st(), u()).await?.0;
             Ok(json!({"domains": d.iter().map(|d| json!({
-                "domain": d.name, "enabled": d.enabled, "plus_addressing": d.sub_addressing,
+                "domain": d.name, "enabled": d.enabled, "plus_addressing": d.sub_addressing, "catch_all": d.catch_all,
                 "addresses": d.addresses, "dns_records": d.dns_zone,
             })).collect::<Vec<_>>()}))
         }
@@ -329,6 +333,11 @@ pub async fn call(s: &AppState, user: &CurrentUser, name: &str, args: &Value) ->
                     for the mail hostname pointing at this server, and set its reverse DNS (PTR) at the hosting provider. \
                     The SRV, autoconfig and MTA-STS records are optional.",
             }))
+        }
+        "set_catch_all" => {
+            let mailbox = args.get("mailbox").and_then(Value::as_str).map(str::to_string);
+            let r = admin::set_catch_all(st(), u(), Path(need(args, "domain")?.to_string()), Json(CatchAllRequest { mailbox })).await?.0;
+            Ok(json!({"message": r.message}))
         }
         "delete_domain" => Ok(json!({"message": admin::delete_domain(st(), u(), Path(need(args, "domain")?.to_string())).await?.0.message})),
         "list_all_mailboxes" => {

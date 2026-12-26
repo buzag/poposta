@@ -681,6 +681,15 @@ pub struct DomainInfo {
     pub dns_zone: String,
     /// Mailboxes and aliases using this domain.
     pub addresses: Vec<String>,
+    /// The mailbox that gets mail for addresses that don't exist on the domain.
+    #[serde(default)]
+    pub catch_all: Option<String>,
+}
+
+/// Catch-all for a domain: a mailbox address, or none to turn it off.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CatchAllRequest {
+    pub mailbox: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

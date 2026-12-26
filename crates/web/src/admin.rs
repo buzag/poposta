@@ -232,6 +232,14 @@ pub fn Mailboxes() -> impl IntoView {
             .collect::<Vec<_>>()
     };
 
+    // Every mailbox, for a domain's catch-all: it may deliver to one on another domain.
+    let all_mailboxes = move || {
+        let mut all: Vec<(String, String)> =
+            d.overview.get().map(|o| o.inboxes).unwrap_or_default().into_iter().map(|i| (i.address, i.display_name)).collect();
+        all.sort();
+        all
+    };
+
     view! {
         <div class="admin-body">
             <div class="page-head">
@@ -261,7 +269,7 @@ pub fn Mailboxes() -> impl IntoView {
                 </section>
             })}
             {move || groups().into_iter().map(|(name, list, info)| view! {
-                <DomainSection name inboxes=list info is_admin usage on_change=changed/>
+                <DomainSection name inboxes=list info all=all_mailboxes() is_admin usage on_change=changed/>
             }).collect_view()}
             <Show when=move || is_admin.get()>
                 <crate::retention::RetentionCard/>
@@ -271,7 +279,7 @@ pub fn Mailboxes() -> impl IntoView {
 }
 
 #[component]
-fn DomainSection(name: String, inboxes: Vec<AdminInbox>, info: Option<DomainInfo>, is_admin: Memo<bool>, usage: RwSignal<Option<StorageOverview>>, on_change: Callback<()>) -> impl IntoView {
+fn DomainSection(name: String, inboxes: Vec<AdminInbox>, info: Option<DomainInfo>, all: Vec<(String, String)>, is_admin: Memo<bool>, usage: RwSignal<Option<StorageOverview>>, on_change: Callback<()>) -> impl IntoView {
     let ctx = ctx();
     let d = data();
     let navigate = use_navigate();
@@ -335,6 +343,9 @@ fn DomainSection(name: String, inboxes: Vec<AdminInbox>, info: Option<DomainInfo
                 parts.push("disabled".into());
             }
             parts.push(format!("plus addressing {}", if i.sub_addressing { "on" } else { "off" }));
+            if let Some(c) = &i.catch_all {
+                parts.push(format!("catch-all to {c}"));
+            }
         }
         parts.join(" · ")
     };
@@ -346,6 +357,29 @@ fn DomainSection(name: String, inboxes: Vec<AdminInbox>, info: Option<DomainInfo
     let sections = poposta_core::zone::sections(&name, &zone);
     let zone_file_name = format!("{}.zone.txt", name.to_lowercase());
     let has_info = info.is_some();
+    let catch_all = info.as_ref().and_then(|i| i.catch_all.clone()).unwrap_or_default();
+    // A catch-all to an address that is not a mailbox (set in Stalwart) stays listed.
+    let mut targets = all;
+    if !catch_all.is_empty() && !targets.iter().any(|(a, _)| a.eq_ignore_ascii_case(&catch_all)) {
+        targets.insert(0, (catch_all.clone(), String::new()));
+    }
+    let set_catch_all = move |ev: leptos::ev::Event| {
+        let value = event_target_value(&ev);
+        let req = CatchAllRequest { mailbox: (!value.is_empty()).then_some(value) };
+        let url = format!("/admin/domains/{}/catch-all", api::enc(&domain.get_value()));
+        spawn_local(async move {
+            match api::put::<_, ActionResult>(&url, &req).await {
+                Ok(r) => {
+                    ctx.toast(r.message, None);
+                    on_change.run(());
+                }
+                Err(e) => {
+                    ctx.error(&e);
+                    on_change.run(());
+                }
+            }
+        });
+    };
 
     view! {
         <section class="card domain-card">
@@ -368,6 +402,21 @@ fn DomainSection(name: String, inboxes: Vec<AdminInbox>, info: Option<DomainInfo
                     </div>
                 </Show>
             </div>
+            <Show when=move || is_admin.get() && has_info>
+                <div class="catch-all">
+                    <label>"Catch-all"
+                        <select aria-label=format!("Catch-all mailbox for {}", domain.get_value()) on:change=set_catch_all>
+                            <option value="" selected=catch_all.is_empty()>"Off: unknown addresses bounce"</option>
+                            {targets.iter().map(|(a, n)| view! {
+                                <option value=a.clone() selected=a.eq_ignore_ascii_case(&catch_all)>
+                                    {if n.is_empty() { a.clone() } else { format!("{n} ({a})") }}
+                                </option>
+                            }).collect_view()}
+                        </select>
+                    </label>
+                    <small class="hint">{format!("Mail to any address @{} that is not a mailbox or alias goes to the chosen mailbox. Expect more spam: senders guess addresses.", domain.get_value())}</small>
+                </div>
+            </Show>
             <Show when=move || creating.get()>
                 <form class="new-mailbox" on:submit=create.clone()>
                     <label>"Display name"<input required=true autofocus=true placeholder="Sales" prop:value=move || display.get() on:input=move |ev| display.set(event_target_value(&ev))/></label>

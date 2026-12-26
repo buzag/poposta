@@ -73,6 +73,8 @@ pub struct DomainDetails {
     pub enabled: bool,
     pub sub_addressing: bool,
     pub dns_zone: String,
+    /// Where mail to addresses that don't exist on the domain goes.
+    pub catch_all: Option<String>,
 }
 
 /// Responses of one JMAP request, in call order.
@@ -563,7 +565,7 @@ impl Stalwart {
             .admin(vec![
                 json!(["x:Domain/query", {"accountId": aid}, "0"]),
                 json!(["x:Domain/get", {"accountId": aid, "#ids": {"resultOf": "0", "name": "x:Domain/query", "path": "/ids"},
-                    "properties": ["name", "enable", "dnsZoneFile", "subAddressing"]}, "1"]),
+                    "properties": ["name", "enable", "dnsZoneFile", "subAddressing", "catchAllAddress"]}, "1"]),
             ])
             .await?;
         Ok(list(r.get("1")?)
@@ -574,8 +576,20 @@ impl Stalwart {
                 enabled: d["enable"].as_bool().unwrap_or(true),
                 sub_addressing: d["subAddressing"]["@type"].as_str() != Some("Disabled"),
                 dns_zone: s(&d["dnsZoneFile"]),
+                catch_all: d["catchAllAddress"].as_str().filter(|a| !a.is_empty()).map(str::to_string),
             })
             .collect())
+    }
+
+    /// Sends mail for addresses that don't exist on the domain to `address`
+    /// (`None`: they bounce, as by default).
+    pub async fn set_catch_all(&self, domain_id: &str, address: Option<&str>) -> Result<()> {
+        let aid = self.admin_account_id().await?;
+        let r = self
+            .admin(vec![json!(["x:Domain/set", {"accountId": aid, "update": {domain_id: {"catchAllAddress": address}}}, "0"])])
+            .await?;
+        r.set_ok("0")?;
+        Ok(())
     }
 
     /// Creates a mail domain with sub-addressing on; Stalwart generates DKIM keys.

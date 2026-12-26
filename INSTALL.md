@@ -248,6 +248,9 @@ later. Running it again skips messages already in the mailbox. While it
 runs, the mail server's upload limit is lifted for PoPosta, and put back
 when it ends.
 
+Mail to an address you haven't set up bounces. To receive it anyway (say,
+anything@example.com), pick a **Catch-all** mailbox on the domain's card.
+
 Want an AI assistant to help? **Admin → Bots and API keys → New bot**: give
 it a name and a role (Drafter is a good start: it drafts, a person sends).
 See [Bots, the API and MCP](FEATURES.md#bots-the-api-and-mcp).

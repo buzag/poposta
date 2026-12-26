@@ -211,6 +211,12 @@ publish its records (`poposta-server dns-records --domain example.org`).
 PoPosta receives all mail for every domain it serves. The mail server name
 (`mail.example.com`) stays the same for all domains.
 
+Mail to an address that is neither a mailbox nor an alias bounces. To catch
+it instead, choose a **Catch-all** mailbox on the domain's card in **Admin →
+Mailboxes** (or use the `set_catch_all` tool): mail to any other
+`<anything>@example.com` lands there. Expect more spam, since senders guess
+addresses. Deleting that mailbox turns the catch-all off.
+
 MTA-STS starts in `testing` mode. After a week of clean TLS reports (Server
 health → Reports) switch it to `enforce`.
 
