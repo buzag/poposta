@@ -1,7 +1,7 @@
 # Configure PoPosta
 
 For AI agents and admins: settings, domains, mailboxes, people, bots,
-private web mode and reverse proxies. PoPosta 0.7. Index:
+private web mode and reverse proxies. PoPosta 0.8. Index:
 [llms.txt](https://poposta.com/llms.txt).
 
 There are two ways to manage a running PoPosta. Prefer the first:
@@ -61,7 +61,7 @@ Run inside the container. All are safe to repeat.
 | `poposta-server dns-records [--domain d] [--json]` | DNS records each mail domain needs. Read only. |
 | `poposta-server audit [--json]` | Security review: admins, bots and their keys, secrets left on disk, failed sign-ins, web access, backups, version. Names people and bots, never keys. Read only. |
 | `poposta-server upgrade-check [--json]` | Newer releases (asks GitHub), which release notes to read, how to upgrade. Exit 1 when a new minor version is out. Read only. |
-| `poposta-server preflight [--hostname h] [--domain d] [--json]` | Is a machine ready for PoPosta. Run it with `docker run --rm --network host ghcr.io/buzag/poposta:0.7 preflight …` before installing. Read only. |
+| `poposta-server preflight [--hostname h] [--domain d] [--json]` | Is a machine ready for PoPosta. Run it with `docker run --rm --network host ghcr.io/buzag/poposta:0.8 preflight …` before installing. Read only. |
 | `poposta-server create-mailbox <address> [--name "Name"] [--manager <email>]` | Creates a shared mailbox; if it exists, leaves it as it is (and still adds the manager). |
 | `poposta-server import-mbox <address> <file.mbox> [--label "Name"] [--include-spam-and-trash] [--dry-run]` | Imports an mbox file, such as Gmail's export from Google Takeout, into a mailbox: Gmail labels become labels; Inbox, Sent, Starred and Unread carry over; the rest goes to Archive. Skips drafts, chats, and Spam and Trash unless asked, and messages already there (same Message-ID). Lifts Stalwart's upload limit for PoPosta's service account while it runs and puts it back after. `--dry-run` only counts. The file must be inside the container (`docker cp`). |
 | `poposta-server admin-key --email <admin> [--name n] [--expires-days n]` | A new admin key. **Prints the key.** |
