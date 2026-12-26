@@ -211,6 +211,43 @@ People sign in with your sign-in provider. On a phone, open the address and
 choose **Add to Home Screen**, then turn on notifications in the account
 menu (iPhone and iPad need iOS 16.4 or newer).
 
+### Bring mail over from Gmail
+
+To move a Gmail or Google Workspace account into a PoPosta mailbox:
+
+1. At [takeout.google.com](https://takeout.google.com), choose only **Mail**
+   and export. You get one `.mbox` file (`All mail Including Spam and
+   Trash.mbox`).
+2. Copy it into the container (it needs that much free disk for a while):
+
+   ```bash
+   docker cp "All mail Including Spam and Trash.mbox" poposta:/tmp/gmail.mbox
+   ```
+
+3. See what would happen, without changing anything:
+
+   ```bash
+   docker exec poposta poposta-server import-mbox info@example.com /tmp/gmail.mbox --label "From Gmail" --dry-run
+   ```
+
+4. Import, then remove the copy:
+
+   ```bash
+   docker exec poposta poposta-server import-mbox info@example.com /tmp/gmail.mbox --label "From Gmail"
+   ```
+
+   ```bash
+   docker exec poposta rm /tmp/gmail.mbox
+   ```
+
+Gmail labels become labels, and Inbox, Sent, Starred and Unread carry over;
+everything else goes to Archive. Drafts and chats are skipped, and so are
+Spam and Trash unless you add `--include-spam-and-trash`. `--label` puts one
+more label on every imported message, so you can find (or remove) them all
+later. Running it again skips messages already in the mailbox. While it
+runs, the mail server's upload limit is lifted for PoPosta, and put back
+when it ends.
+
 Want an AI assistant to help? **Admin → Bots and API keys → New bot**: give
 it a name and a role (Drafter is a good start: it drafts, a person sends).
 See [Bots, the API and MCP](FEATURES.md#bots-the-api-and-mcp).
@@ -394,6 +431,13 @@ docker exec poposta poposta-server sign-in-link --email you@example.com
 
 ```bash
 docker exec poposta poposta-server create-mailbox info@example.com --name "Example" --manager you@example.com
+```
+
+Mail from Gmail (Google Takeout's `.mbox`; see
+[Bring mail over from Gmail](#bring-mail-over-from-gmail)):
+
+```bash
+docker exec poposta poposta-server import-mbox info@example.com /tmp/gmail.mbox --dry-run
 ```
 
 ### Without Docker

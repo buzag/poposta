@@ -350,6 +350,28 @@ impl Stalwart {
         Ok(true)
     }
 
+    /// The service account's `permissions` value, as Stalwart stores it.
+    pub async fn service_permissions(&self) -> Result<Value> {
+        Ok(self.service_principal().await?["permissions"].clone())
+    }
+
+    /// Replaces the service account's `permissions` value.
+    pub async fn set_service_permissions(&self, permissions: Value) -> Result<()> {
+        let id = s(&self.service_principal().await?["id"]);
+        let aid = self.admin_account_id().await?;
+        let r = self
+            .admin(vec![json!(["x:Account/set", {"accountId": aid, "update": {id: {"permissions": permissions}}}, "0"])])
+            .await?;
+        r.set_ok("0")?;
+        Ok(())
+    }
+
+    /// Permissions that lift the upload quota (50 MB or 1000 files an hour
+    /// by default) and the request rate limit, for a bulk import.
+    pub fn unlimited_permissions() -> Value {
+        json!({"@type": "Merge", "enabledPermissions": {"unlimitedUploads": true, "unlimitedRequests": true}, "disabledPermissions": {}})
+    }
+
     /// Moves every Stalwart listener bound to `port` to `to` (PoPosta serves
     /// HTTPS on 443 itself). Returns the names of the moved listeners;
     /// Stalwart binds the new port only after a restart.

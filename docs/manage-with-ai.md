@@ -80,3 +80,8 @@ can check.
 > Move my PoPosta server to [the new machine] following
 > https://poposta.com/backup.md#volume-archive, with as little downtime as
 > possible. Plan it with me first, including the DNS change.
+
+> Bring my Gmail into the [info@example.com] mailbox: here is the Google
+> Takeout file [path]. Copy it into the PoPosta container, run
+> `poposta-server import-mbox` with `--dry-run` first and show me the
+> counts, then import with the label [From Gmail] and remove the copy.

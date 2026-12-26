@@ -20,6 +20,7 @@ mod extraca;
 mod firstadmin;
 mod health;
 mod html;
+mod import;
 mod invitemail;
 mod live;
 mod mailindex;
@@ -139,6 +140,9 @@ async fn main() -> anyhow::Result<()> {
     }
     if args.get(1).map(String::as_str) == Some("create-mailbox") {
         return admin::create_mailbox_cli(&db, &st, &args[2..]).await;
+    }
+    if args.get(1).map(String::as_str) == Some("import-mbox") {
+        return import::cli(&db, &st, &args[2..]).await;
     }
     if args.get(1).map(String::as_str) == Some("restore-mail-files") {
         return backup::restore_mail_files_cli(&db, &cfg.database_url, &args[2..]).await;
