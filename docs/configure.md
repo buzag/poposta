@@ -156,7 +156,10 @@ reverse DNS stay as they are.
    Both names must resolve to the same address on the server itself (mind
    split DNS); otherwise the log says that the mail server's name was left out.
 4. People sign in again at the new address. Installed apps, notifications, and
-   the address in bots and MCP clients have to be set up again.
+   the address in bots and MCP clients have to be set up again. On a phone,
+   delete the old app from the home screen, open the new address in the browser
+   and choose **Add to Home Screen** again: the old app stays tied to the old
+   address, so signing in there opens the new one in a browser window on top.
 
 ## A private certificate authority
 

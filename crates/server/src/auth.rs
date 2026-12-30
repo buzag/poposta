@@ -362,10 +362,38 @@ fn login_cookie(s: &AppState, jar: CookieJar, state: &str) -> CookieJar {
 #[derive(Deserialize)]
 pub struct LoginQuery {
     return_to: Option<String>,
+    /// Set when we sent the browser here from another address.
+    #[serde(default)]
+    moved: Option<String>,
 }
 
-pub async fn login(State(s): State<AppState>, jar: CookieJar, Query(q): Query<LoginQuery>) -> ApiResult<Response> {
+/// Where to start the sign-in when the browser is at another of the server's
+/// names, e.g. an app installed before the public URL changed. The provider
+/// returns to the public URL, and a cookie set at the other name would be
+/// missing there.
+fn login_elsewhere(public_url: &str, host: &str, return_to: Option<&str>) -> Option<String> {
+    let base = url::Url::parse(public_url).ok()?;
+    let here = url::Url::parse(&format!("{}://{host}/", base.scheme())).ok()?;
+    if here.origin() == base.origin() {
+        return None;
+    }
+    let mut to = base.join("/auth/login").ok()?;
+    if let Some(r) = return_to.and_then(local_path) {
+        to.query_pairs_mut().append_pair("return_to", &r);
+    }
+    to.query_pairs_mut().append_pair("moved", "1");
+    Some(to.into())
+}
+
+pub async fn login(State(s): State<AppState>, headers: axum::http::HeaderMap, jar: CookieJar, Query(q): Query<LoginQuery>) -> ApiResult<Response> {
     let Some(oidc) = s.oidc.get() else { return Ok(setup_mode_page()) };
+    // Only once: behind a proxy that rewrites Host, the name never matches.
+    if q.moved.is_none() {
+        let host = headers.get(axum::http::header::HOST).and_then(|v| v.to_str().ok());
+        if let Some(to) = host.and_then(|h| login_elsewhere(&s.cfg.public_url, h, q.return_to.as_deref())) {
+            return Ok(Redirect::to(&to).into_response());
+        }
+    }
     let (url, csrf, nonce, verifier) = oidc.authorize();
     store_login_state(&s, &csrf, &nonce, &verifier, q.return_to.as_deref().and_then(local_path), "login").await?;
     Ok((login_cookie(&s, jar, csrf.secret()), Redirect::to(url.as_str())).into_response())
@@ -567,15 +595,15 @@ pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJa
                 return test_failed(&s, None, &tested, format!("The provider refused the test sign-in ({e}){detail}")).await;
             }
         }
-        return Err(AppError::BadRequest(format!("Sign-in failed: {e}")));
+        return Ok(retry_page(&format!("The sign-in provider answered: {e}")));
     }
     let (Some(code), Some(state)) = (q.code, q.state) else {
-        return Err(AppError::BadRequest("Missing code".into()));
+        return Ok(retry_page("The sign-in provider's answer was incomplete."));
     };
     let same_browser = jar.get(LOGIN_COOKIE).is_some_and(|c| ct_eq(c.value().as_bytes(), state.as_bytes()));
     let jar = jar.remove(Cookie::build(LOGIN_COOKIE).path("/auth/").http_only(true).same_site(SameSite::Lax).secure(s.cfg.secure_cookies).build());
     if !same_browser {
-        return Err(AppError::BadRequest("This sign-in was started in another browser or has expired. Please sign in again.".into()));
+        return Ok(retry_page("This sign-in was started in another browser or has expired."));
     }
     let row: Option<(String, String, Option<String>, String)> =
         sqlx::query_as("DELETE FROM login_states WHERE state = $1 RETURNING pkce_verifier, nonce, return_to, purpose")
@@ -583,7 +611,7 @@ pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJa
             .fetch_optional(&s.db)
             .await?;
     let Some((verifier, nonce, return_to, purpose)) = row else {
-        return Err(AppError::BadRequest("Sign-in expired, please try again".into()));
+        return Ok(retry_page("This sign-in has expired."));
     };
     if purpose == "test" {
         return finish_test(&s, jar, &meta, code, verifier, nonce).await;
@@ -597,7 +625,7 @@ pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJa
         Err(e) => {
             let detail = format!("{e} · {}", client_line(&meta));
             crate::admin::audit(&s.db, None, None, "auth.login_failed", None, Some(&detail), "web").await?;
-            return Err(AppError::BadRequest(format!("Sign-in failed: {e}")));
+            return Ok(retry_page(&format!("{e}")));
         }
     };
     let (subject, email, verified, name, refresh) = (who.subject, who.email, who.verified, who.name, who.refresh);
@@ -626,6 +654,18 @@ pub async fn callback(State(s): State<AppState>, meta: ClientMeta, jar: CookieJa
 /// Without it nobody does; `poposta-server sign-in-link --email` makes one.
 fn first_admin_named(email: &str) -> bool {
     std::env::var("POPOSTA_FIRST_ADMIN").is_ok_and(|v| !v.trim().is_empty() && v.trim().eq_ignore_ascii_case(email.trim()))
+}
+
+/// People see the callback's answer in their browser, so a failed sign-in
+/// gets a page with a way on, not the API's JSON.
+fn retry_page(msg: &str) -> Response {
+    let body = format!(
+        "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>Sign-in didn't work</title>\
+         <body style=\"font:16px/1.5 system-ui,sans-serif;max-width:32em;margin:15vh auto;padding:0 1em\">\
+         <h1 style=\"font-size:1.3em\">Sign-in didn't work</h1><p>{}</p><p><a href=\"/login\">Sign in again</a></p>",
+        poposta_core::display::escape_html(msg)
+    );
+    (axum::http::StatusCode::BAD_REQUEST, axum::response::Html(body)).into_response()
 }
 
 fn refused_page(msg: &str) -> String {
@@ -994,7 +1034,21 @@ async fn refresh_due(s: &AppState) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::local_path;
+    use super::{local_path, login_elsewhere};
+
+    #[test]
+    fn sign_in_starts_at_the_public_url() {
+        let public = "https://inbox.example.com";
+        assert_eq!(login_elsewhere(public, "inbox.example.com", Some("/i/all")), None);
+        assert_eq!(login_elsewhere(public, "INBOX.example.com:443", None), None);
+        assert_eq!(login_elsewhere("http://localhost:3000", "localhost:3000", None), None);
+        assert_eq!(
+            login_elsewhere(public, "mail.example.com", Some("/i/all?q=a&b=c")).as_deref(),
+            Some("https://inbox.example.com/auth/login?return_to=%2Fi%2Fall%3Fq%3Da%26b%3Dc&moved=1")
+        );
+        // Only paths on this site are passed on.
+        assert_eq!(login_elsewhere(public, "mail.example.com", Some("//evil.com")).as_deref(), Some("https://inbox.example.com/auth/login?moved=1"));
+    }
 
     #[test]
     fn return_paths_stay_here() {
