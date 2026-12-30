@@ -13,6 +13,7 @@ use leptos_meta::Title;
 use leptos_router::components::{Outlet, A};
 use leptos_router::hooks::{use_location, use_navigate, use_params_map, use_query_map};
 use leptos::task::spawn_local;
+use poposta_core::window::Frame;
 use poposta_api_types::{ActionResult, Activity, Folder, InboxInfo, MySignatureUpdate, PreferencesUpdate, Role, SignatureSettings};
 
 #[component]
@@ -1038,11 +1039,76 @@ fn StartPageRow() -> impl IntoView {
 #[component]
 pub fn ComposeModal() -> impl IntoView {
     let ctx = ctx();
+    // Where the window was dragged to; None = its usual place, bottom right.
+    // It is remembered in this browser and only fitted to the browser window
+    // when shown, so making that smaller for a moment doesn't lose it.
+    let frame = RwSignal::new(None::<Frame>);
+    let viewport = RwSignal::new((0.0, 0.0));
+    Effect::new(move |_| {
+        viewport.set(util::viewport());
+        frame.set(util::get_pref("compose_window").and_then(|p| Frame::from_pref(&p)));
+    });
+    let resized = window_event_listener(leptos::ev::resize, move |_| viewport.set(util::viewport()));
+    on_cleanup(move || resized.remove());
+
+    // What the pointer holds: ("" = the title bar, else the edge, pointer
+    // position and frame at the start).
+    let grab = StoredValue::new(None::<(String, f64, f64, Frame)>);
+    // The last press was on the title bar (for the double-click).
+    let on_title = StoredValue::new(false);
+    let window = NodeRef::<leptos::html::Div>::new();
+    let press = move |ev: leptos::ev::PointerEvent| {
+        on_title.set_value(false);
+        if ev.button() != 0 {
+            return;
+        }
+        let (Some(edge), Some(el)) = (util::window_grip(&ev), window.get_untracked()) else { return };
+        on_title.set_value(edge.is_empty());
+        let start = util::frame_of(&el);
+        grab.set_value(Some((edge, ev.client_x() as f64, ev.client_y() as f64, start)));
+        // Keeps the drag going outside the window and over message frames.
+        let _ = el.set_pointer_capture(ev.pointer_id());
+    };
+    let drag = move |ev: leptos::ev::PointerEvent| {
+        let Some((edge, x, y, start)) = grab.get_value() else { return };
+        let (dx, dy) = (ev.client_x() as f64 - x, ev.client_y() as f64 - y);
+        // A click that trembles is not a drag.
+        if frame.get_untracked().is_none() && dx.abs() + dy.abs() < 4.0 {
+            return;
+        }
+        let view = viewport.get_untracked();
+        frame.set(Some(if edge.is_empty() { start.moved(dx, dy, view) } else { start.resized(&edge, dx, dy, view) }));
+    };
+    let release = move |_: leptos::ev::PointerEvent| {
+        if grab.get_value().is_some() {
+            grab.set_value(None);
+            if let Some(f) = frame.get_untracked() {
+                util::set_pref("compose_window", &f.to_pref());
+            }
+        }
+    };
+    let reset = move |_| {
+        if on_title.get_value() {
+            frame.set(None);
+            util::set_pref("compose_window", "");
+        }
+    };
+    // Custom properties, so the phone layout can ignore them.
+    let style = move || {
+        frame.get().map(|f| {
+            let f = f.fitted(viewport.get());
+            format!("--cw-x:{}px;--cw-y:{}px;--cw-w:{}px;--cw-h:{}px", f.x, f.y, f.w, f.h)
+        }).unwrap_or_default()
+    };
     view! {
         {move || ctx.compose.get().map(|init| view! {
-            <div class="compose-window" role="dialog" aria-label="New message">
+            <div class="compose-window" class:placed=move || frame.with(|f| f.is_some()) style=style node_ref=window role="dialog" aria-label="New message"
+                on:pointerdown=press on:pointermove=drag on:pointerup=release on:pointercancel=release on:dblclick=reset
+                // Dragging must not take the caret out of the text.
+                on:mousedown=move |ev| if grab.with_value(|g| g.is_some()) { ev.prevent_default(); }>
+                {["n", "e", "s", "w", "ne", "nw", "se", "sw"].map(|e| view! { <div class=format!("grip {e}") data-edge=e aria-hidden="true"></div> }).collect_view()}
                 // Starts full screen; the shrink button (or Esc) makes it a window.
-                <Composer init=init.clone() start_full=!init.windowed on_close=Callback::new(move |_| ctx.compose.set(None))/>
+                <Composer init=init.clone() start_full=true on_close=Callback::new(move |_| ctx.compose.set(None))/>
             </div>
         })}
     }

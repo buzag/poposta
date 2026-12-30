@@ -10,12 +10,45 @@
 //! * Focus mode: full screen, for new mail and replies alike.
 
 use crate::api;
-use crate::state::{ctx, ComposeInit, Undo};
+use crate::state::{ctx, ComposeInit, Ctx, Undo};
 use crate::util::{self, icon};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use poposta_api_types::*;
 use poposta_core::signature;
+use std::sync::{Arc, Mutex};
+
+/// What a save still on its way must know after the composer is gone (its
+/// signals are disposed by then).
+#[derive(Default)]
+struct Saving {
+    /// A save is waiting for the server's answer.
+    busy: bool,
+    /// Set by Discard: that save must not bring the draft back.
+    discarded: bool,
+    /// Text typed after that save started, when the composer closed.
+    last: Option<DraftInput>,
+}
+
+async fn put_draft(id: Option<String>, data: &DraftInput) -> api::ApiResult<DraftInfo> {
+    match id {
+        None => api::post("/drafts", data).await,
+        Some(id) => api::put(&format!("/drafts/{id}"), data).await,
+    }
+}
+
+/// Saves what was typed just before the composer closed.
+async fn save_last(ctx: Ctx, id: Option<String>, data: DraftInput) {
+    match put_draft(id, &data).await {
+        Ok(_) => {
+            ctx.bump_mail();
+            ctx.refresh_me();
+        }
+        // Discarded or taken over meanwhile: nothing left to save into.
+        Err(e) if e.status == 404 || e.status == 409 => {}
+        Err(e) => ctx.toast(format!("Your last changes to the draft were not saved: {}", e.message), None),
+    }
+}
 
 const MAX_FILE: f64 = 25.0 * 1024.0 * 1024.0;
 
@@ -49,8 +82,9 @@ pub fn Composer(
     let status = RwSignal::new(String::new());
     let conflict = RwSignal::new(None::<SendConflict>);
     let sending = RwSignal::new(false);
-    // Set by Discard: a save still on its way must not bring the draft back.
-    let discarded = RwSignal::new(false);
+    // Typed since the last save started.
+    let dirty = RwSignal::new(false);
+    let saving = Arc::new(Mutex::new(Saving::default()));
     let edit_gen = RwSignal::new(0u64);
     let full = RwSignal::new(start_full);
     let dragging = RwSignal::new(false);
@@ -146,6 +180,17 @@ pub fn Composer(
         });
     }
 
+    // Its row in the Drafts list was clicked while it is open here.
+    if !inline {
+        Effect::new(move |seen: Option<u64>| {
+            let n = ctx.compose_full.get();
+            if seen.is_some_and(|s| s != n) {
+                full.set(true);
+            }
+            n
+        });
+    }
+
     // Someone else pressed "Take over" on this draft.
     Effect::new(move |_| {
         if let Some((id, by)) = ctx.taken_over.get() {
@@ -176,21 +221,38 @@ pub fn Composer(
 
     let save = {
         let input = input.clone();
+        let saving = saving.clone();
         move || {
             if read_only.get_untracked().is_some() || sending.get_untracked() {
                 return;
             }
             let data = input();
+            let id = draft_id.get_untracked();
             status.set("Saving…".into());
+            dirty.set(false);
+            saving.lock().unwrap().busy = true;
+            let saving = saving.clone();
             spawn_local(async move {
-                let res = match draft_id.get_untracked() {
-                    None => api::post::<_, DraftInfo>("/drafts", &data).await,
-                    Some(id) => api::put::<_, DraftInfo>(&format!("/drafts/{id}"), &data).await,
+                let res = put_draft(id.clone(), &data).await;
+                let (discarded, last) = {
+                    let mut s = saving.lock().unwrap();
+                    s.busy = false;
+                    (s.discarded, s.last.take())
                 };
-                if discarded.get_untracked() {
+                if discarded {
                     if let Ok(d) = res {
                         let _ = api::delete::<ActionResult>(&format!("/drafts/{}", d.id)).await;
                         ctx.bump_mail();
+                    }
+                    return;
+                }
+                // The composer closed while this was on its way.
+                if draft_id.try_get_untracked().is_none() {
+                    match (res, last) {
+                        (Ok(d), Some(last)) => save_last(ctx, Some(d.id), last).await,
+                        (Ok(_), None) => ctx.bump_mail(),
+                        // Not saved: once more, with the newest text.
+                        (Err(_), last) => save_last(ctx, id, last.unwrap_or(data)).await,
                     }
                     return;
                 }
@@ -210,11 +272,38 @@ pub fn Composer(
                         status.set(String::new());
                         ctx.toast(e.message, None);
                     }
-                    Err(_) => status.set("Not saved — will retry".into()),
+                    Err(_) => {
+                        dirty.set(true);
+                        status.set("Not saved — will retry".into());
+                    }
                 }
             });
         }
     };
+
+    // Closing (also by opening another draft or leaving the conversation)
+    // must not lose what was typed since the last autosave.
+    {
+        let input = input.clone();
+        let saving = saving.clone();
+        on_cleanup(move || {
+            // Sending: the message itself carries the text.
+            if !dirty.get_untracked() || sending.get_untracked() || read_only.get_untracked().is_some() {
+                return;
+            }
+            let data = input();
+            let mut s = saving.lock().unwrap();
+            if s.discarded {
+                return;
+            }
+            // A first save on its way: wait for its draft instead of making a second one.
+            if s.busy {
+                s.last = Some(data);
+            } else {
+                spawn_local(save_last(ctx, draft_id.get_untracked(), data));
+            }
+        });
+    }
 
     // Debounced autosave + typing presence.
     let changed = {
@@ -224,19 +313,21 @@ pub fn Composer(
         move || {
             let g = edit_gen.get_untracked() + 1;
             edit_gen.set(g);
+            dirty.set(true);
             status.set(String::new());
             if let Some(t) = thread_id.clone() {
                 let inbox_id = inbox_id.clone();
                 ctx.my_presence.set(Some((inbox_id.clone(), Some(t.clone()), Some(Activity::Typing))));
+                // (try_: the composer may be closed by the time these run.)
                 util::after(4000, move || {
-                    if edit_gen.get_untracked() == g {
+                    if edit_gen.try_get_untracked() == Some(g) {
                         ctx.my_presence.set(Some((inbox_id, Some(t), Some(Activity::Replying))));
                     }
                 });
             }
             let save = save.clone();
             util::after(2000, move || {
-                if edit_gen.get_untracked() == g {
+                if edit_gen.try_get_untracked() == Some(g) {
                     save();
                 }
             });
@@ -315,13 +406,11 @@ pub fn Composer(
             let data = input();
             sending.set(true);
             spawn_local(async move {
-                let res = match draft_id.get_untracked() {
-                    None => api::post::<_, DraftInfo>("/drafts", &data).await,
-                    Some(id) => api::put::<_, DraftInfo>(&format!("/drafts/{id}"), &data).await,
-                };
+                let res = put_draft(draft_id.get_untracked(), &data).await;
                 sending.set(false);
                 match res {
                     Ok(_) => {
+                        dirty.set(false);
                         ctx.toast("Draft saved for the mailbox — someone with the User role can send it", None);
                         ctx.bump_mail();
                         on_close.run(());
@@ -333,13 +422,13 @@ pub fn Composer(
     };
 
     let discard = move || {
-        discarded.set(true);
+        saving.lock().unwrap().discarded = true;
         edit_gen.update(|g| *g += 1);
         if let Some(id) = draft_id.get_untracked() {
             if read_only.get_untracked().is_none() {
                 spawn_local(async move {
                     match api::delete::<ActionResult>(&format!("/drafts/{id}")).await {
-                        Ok(r) => ctx.toast(r.message, None),
+                        Ok(r) => ctx.toast(r.message, r.undo_token.map(|t| Undo::Drafts(vec![t]))),
                         Err(e) => ctx.error(&e),
                     }
                     ctx.bump_mail();

@@ -95,7 +95,7 @@ codex mcp add poposta --url {{BASE}}/mcp --bearer-token-env-var POPOSTA_KEY</pre
   <tr><td><code>GET /search?q=…&amp;inbox=support</code></td><td>Search, same operators as above.</td></tr>
   <tr><td><code>GET /threads/{mailbox}/{thread}</code></td><td>A conversation with all messages (<code>text</code> and cleaned <code>html</code>), drafts and reply defaults. <code>?read=true</code> marks it read.</td></tr>
   <tr><td><code>POST /drafts</code></td><td>Create a shared draft. Body: <code>{"inbox_id", "thread_id", "in_reply_to", "from_address", "to", "cc", "bcc", "subject", "body"}</code>; <code>body</code> is HTML, <code>thread_id</code>/<code>in_reply_to</code> are null for new mail.</td></tr>
-  <tr><td><code>GET / PUT / DELETE /drafts/{id}</code></td><td>Read, replace or discard a draft.</td></tr>
+  <tr><td><code>GET / PUT / DELETE /drafts/{id}</code></td><td>Read, replace or discard a draft. Discarding returns an <code>undo_token</code>: <code>POST /undo/{token}</code> within 6 seconds puts the draft back.</td></tr>
   <tr><td><code>POST /drafts/{id}/takeover</code></td><td>Become the draft's editor (only one at a time).</td></tr>
   <tr><td><code>GET /contacts?inbox=&amp;q=&amp;suggest=</code></td><td>Address book entries: one mailbox (<code>inbox</code>) or all of yours; <code>q</code> matches name or email; <code>suggest=true</code> gives one entry per address, most used first.</td></tr>
   <tr><td><code>POST /inboxes/{inbox}/contacts</code></td><td>Add someone. Body: <code>{"email", "name"}</code>.</td></tr>

@@ -182,27 +182,56 @@ pub async fn take_over(State(s): State<AppState>, user: CurrentUser, Path(id): P
 pub async fn delete_draft(State(s): State<AppState>, user: CurrentUser, Path(id): Path<String>) -> ApiResult<Json<ActionResult>> {
     let current = load_draft(&s.db, &id).await?;
     let (inbox, _) = access::require(&s.db, &user, &current.inbox_id, Role::Drafter).await?;
-    remove_draft(&s, &inbox, Uuid::parse_str(&id).unwrap_or_default()).await?;
+    let undo_token = match remove_draft(&s, &inbox, Uuid::parse_str(&id).unwrap_or_default()).await? {
+        Some(row) => Some(crate::actions::save_draft_undo(&s.db, user.id, inbox.id, row).await?),
+        None => None,
+    };
     s.hub
         .to_inbox(inbox.id, ServerMsg::DraftChanged { inbox_id: inbox.id.to_string(), thread_id: current.thread_id.clone(), draft_id: id })
         .await;
-    Ok(Json(ActionResult { undo_token: None, message: "Draft discarded".into() }))
+    Ok(Json(ActionResult { undo_token, message: "Draft discarded".into() }))
 }
 
-async fn remove_draft(s: &AppState, inbox: &InboxRow, id: Uuid) -> ApiResult<()> {
+/// Puts a discarded draft back as it was: same id, editor and text, so
+/// someone who still has it open goes on editing it.
+pub(crate) async fn restore_draft(s: &AppState, inbox: &InboxRow, row: &Value) -> ApiResult<()> {
+    // Its copy in Stalwart is gone: the mirror makes a new one.
+    let mut row = row.clone();
+    row["stalwart_email_id"] = Value::Null;
+    row["stalwart_synced"] = json!(false);
+    sqlx::query("INSERT INTO drafts SELECT * FROM jsonb_populate_record(NULL::drafts, $1) ON CONFLICT (id) DO NOTHING")
+        .bind(sqlx::types::Json(&row))
+        .execute(&s.db)
+        .await?;
+    s.hub
+        .to_inbox(
+            inbox.id,
+            ServerMsg::DraftChanged {
+                inbox_id: inbox.id.to_string(),
+                thread_id: row["thread_id"].as_str().map(str::to_string),
+                draft_id: s_(&row["id"]),
+            },
+        )
+        .await;
+    Ok(())
+}
+
+/// Deletes a draft and its copy in Stalwart; returns the deleted row.
+async fn remove_draft(s: &AppState, inbox: &InboxRow, id: Uuid) -> ApiResult<Option<Value>> {
     // Only a draft of this mailbox: the id comes from the client, and the
     // caller's role was checked for `inbox` alone.
-    let mirror: Option<(Option<String>,)> = sqlx::query_as("DELETE FROM drafts WHERE id = $1 AND inbox_id = $2 RETURNING stalwart_email_id")
+    let row: Option<(sqlx::types::Json<Value>,)> = sqlx::query_as("DELETE FROM drafts WHERE id = $1 AND inbox_id = $2 RETURNING to_jsonb(drafts)")
         .bind(id)
         .bind(inbox.id)
         .fetch_optional(&s.db)
         .await?;
-    if let Some((Some(eid),)) = mirror {
+    let row = row.map(|r| r.0 .0);
+    if let Some(eid) = row.as_ref().and_then(|r| r["stalwart_email_id"].as_str()) {
         if let Ok(account) = inbox.account() {
             let _ = s.st.jmap(vec![json!(["Email/set", {"accountId": account, "destroy": [eid]}, "0"])]).await;
         }
     }
-    Ok(())
+    Ok(row)
 }
 
 // ---------------------------------------------------------------------------

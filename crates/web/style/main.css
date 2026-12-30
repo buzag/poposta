@@ -856,8 +856,6 @@ pre.ai-prompt { max-height: 260px; overflow: auto; white-space: pre-wrap; overfl
 /* ---------- Reading pane (list left, conversation right) ---------- */
 .split:not(.pane) { display: contents; }
 .reading-pane { min-width: 0; background: var(--surface); }
-.draft-pane { padding: 16px; }
-.draft-pane .reply-form.inline { margin: 0; }
 .pane-empty { display: grid; place-items: center; gap: 6px; padding-top: 22vh; }
 .pane-empty i svg { width: 38px; height: 38px; opacity: .45; }
 .message.open { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent-strong); }
@@ -1496,4 +1494,37 @@ input.narrow { width: 6em; }
 @media (max-width: 850px) {
   .templates-split { grid-template-columns: 1fr; }
   .templates-body { padding: 6px 14px 96px; }
+}
+
+/* ---------- Drafts list: discard button at the end of the row ---------- */
+/* (.message twice: must win over the paddings of the pane and phone rows.) */
+.split .message.message.has-discard { position: relative; padding-right: 50px; }
+.row-discard { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); color: var(--muted); }
+.row-discard:hover, .row-discard:focus-visible { color: var(--danger); }
+
+/* ---------- Compose window: move and resize ---------- */
+.compose-window .grip { display: none; }
+@media (min-width: 661px) {
+  /* The form scrolls, not the window, so the grips stay on its edges. The
+     window doesn't clip either: its rounded corners would cut the grips off. */
+  .compose-window { overflow: visible; display: flex; }
+  .compose-window .reply-form:not(.fullscreen) { max-height: calc(90vh - 2px); overflow: auto; border-radius: inherit; }
+  .compose-window .reply-form:not(.fullscreen) .compose-head { cursor: move; user-select: none; touch-action: none; }
+  .compose-window:not(:has(> .fullscreen)) > .grip { display: block; position: absolute; z-index: 50; touch-action: none; }
+  .grip.n, .grip.s { left: 12px; right: 12px; height: 9px; cursor: ns-resize; }
+  .grip.e, .grip.w { top: 12px; bottom: 12px; width: 9px; cursor: ew-resize; }
+  .grip.ne, .grip.nw, .grip.se, .grip.sw { width: 18px; height: 18px; }
+  .grip.ne, .grip.sw { cursor: nesw-resize; }
+  .grip.nw, .grip.se { cursor: nwse-resize; }
+  .grip.n, .grip.ne, .grip.nw { top: -5px; }
+  .grip.s, .grip.se, .grip.sw { bottom: -5px; }
+  .grip.e, .grip.ne, .grip.se { right: -5px; }
+  .grip.w, .grip.nw, .grip.sw { left: -5px; }
+  /* Moved or resized: its own place and size; the text takes the spare room. */
+  .compose-window.placed { left: var(--cw-x); top: var(--cw-y); right: auto; bottom: auto; width: var(--cw-w); height: var(--cw-h); max-height: none; border-radius: 14px; }
+  .compose-window.placed .reply-form:not(.fullscreen) { display: flex; flex-direction: column; max-height: none; }
+  .compose-window.placed .reply-form:not(.fullscreen) > * { flex: none; }
+  .compose-window.placed .reply-form:not(.fullscreen) > .rte { flex: 1; min-height: 100px; max-height: none; }
+  /* Full screen: only the form shows, not the empty window behind it. */
+  .compose-window:has(> .fullscreen) { height: 0; border: 0; box-shadow: none; background: none; }
 }

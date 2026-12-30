@@ -9,6 +9,8 @@ use std::collections::HashMap;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Undo {
     Action(String),
+    /// Discarded drafts, one token each.
+    Drafts(Vec<String>),
     Send(String),
 }
 
@@ -65,8 +67,6 @@ pub struct ComposeInit {
     pub attachments: Vec<OutgoingAttachment>,
     /// Quoted original appended under the signature (replies and forwards).
     pub quote: Option<String>,
-    /// Open as a small window instead of full screen (the list stays usable).
-    pub windowed: bool,
 }
 
 impl ComposeInit {
@@ -86,7 +86,6 @@ impl ComposeInit {
             read_only_editor: None,
             attachments: d.attachments.clone(),
             quote: None,
-            windowed: false,
         }
     }
 }
@@ -114,6 +113,10 @@ pub struct Ctx {
     pub toasts: RwSignal<Vec<Toast>>,
     pub toast_seq: RwSignal<u64>,
     pub compose: RwSignal<Option<ComposeInit>>,
+    /// Bumped to make the open compose window full screen again.
+    pub compose_full: RwSignal<u64>,
+    /// Bumped when a discarded or sent draft came back.
+    pub draft_restored: RwSignal<u64>,
     /// Data requests in flight (the loading indicator).
     pub loading: RwSignal<u32>,
     /// Bumped by the New contact button (the address book opens its form).
@@ -163,6 +166,8 @@ impl Ctx {
             activity_open: RwSignal::new(false),
             toast_seq: RwSignal::new(0),
             compose: RwSignal::new(None),
+            compose_full: RwSignal::new(0),
+            draft_restored: RwSignal::new(0),
             command: RwSignal::new((0, None)),
             taken_over: RwSignal::new(None),
             dialog: RwSignal::new(None),
@@ -273,9 +278,26 @@ impl Ctx {
                     }
                     Err(e) => ctx.error(&e),
                 },
+                Undo::Drafts(tokens) => {
+                    let n = tokens.len();
+                    let mut failed = None;
+                    for token in tokens {
+                        if let Err(e) = api::post::<_, ActionResult>(&format!("/undo/{token}"), &()).await {
+                            failed = Some(e);
+                        }
+                    }
+                    match failed {
+                        Some(e) => ctx.error(&e),
+                        None => ctx.toast(if n == 1 { "Draft restored".to_string() } else { format!("{n} drafts restored") }, None),
+                    }
+                    ctx.draft_restored.update(|v| *v += 1);
+                    ctx.bump_mail();
+                    ctx.refresh_me();
+                }
                 Undo::Send(id) => match api::delete::<UndoSendResult>(&format!("/messages/{id}")).await {
                     Ok(r) => {
                         ctx.toast("Sending undone", None);
+                        ctx.draft_restored.update(|v| *v += 1);
                         if r.draft.thread_id.is_none() {
                             ctx.compose.set(Some(ComposeInit::from_draft(&r.draft)));
                         }

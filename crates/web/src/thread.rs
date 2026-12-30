@@ -60,29 +60,33 @@ pub fn ThreadView(#[prop(into)] inbox_slug: Signal<String>, #[prop(into)] thread
     };
 
     // Resume my own draft on this thread (once /me and the thread are both
-    // loaded), unless I just closed it.
+    // loaded), unless I just closed it. By conversation, not by draft: the
+    // text saved while closing can make a draft this page hasn't seen yet.
     let dismissed = RwSignal::new(std::collections::HashSet::<String>::new());
     Effect::new(move |_| {
         let Some(me) = ctx.me.with(|m| m.as_ref().map(|m| m.user.id.clone())) else { return };
-        if composer.with(|c| c.is_some()) {
+        if composer.with(|c| c.is_some()) || dismissed.with(|s| s.contains(&thread_id.get_untracked())) {
             return;
         }
         let Some(d) = detail.get() else { return };
         // A draft already open in the New message window stays there.
         let in_window = ctx.compose.with(|c| c.as_ref().and_then(|c| c.draft_id.clone()));
-        if let Some(mine) = d.drafts.iter().find(|x| x.editor.id == me && in_window.as_deref() != Some(x.id.as_str()) && !dismissed.with_untracked(|s| s.contains(&x.id))) {
+        if let Some(mine) = d.drafts.iter().find(|x| x.editor.id == me && in_window.as_deref() != Some(x.id.as_str())) {
             let mut init = ComposeInit::from_draft(mine);
             init.seen_latest = d.messages.last().map(|m| m.id.clone());
             composer.set(Some(init));
         }
     });
+    // Undoing a discard or a send brings the draft back into the conversation.
+    Effect::new(move |seen: Option<u64>| {
+        let n = ctx.draft_restored.get();
+        if seen.is_some_and(|s| s != n) {
+            dismissed.update(|s| s.clear());
+        }
+        n
+    });
     let close_composer = move || {
-        let me = ctx.me_id();
-        detail.with_untracked(|d| {
-            if let Some(d) = d {
-                dismissed.update(|s| s.extend(d.drafts.iter().filter(|x| x.editor.id == me).map(|x| x.id.clone())));
-            }
-        });
+        dismissed.update(|s| { s.insert(thread_id.get_untracked()); });
         composer.set(None);
     };
 

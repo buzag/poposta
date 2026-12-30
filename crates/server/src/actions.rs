@@ -36,6 +36,9 @@ struct Inverse {
     mark_unread: Vec<String>,
     #[serde(default)]
     threads: Vec<String>,
+    /// Discarded drafts, as whole database rows.
+    #[serde(default)]
+    drafts: Vec<Value>,
 }
 
 type EmailRow = (String, String, Vec<String>, Vec<String>, bool);
@@ -274,23 +277,33 @@ pub(crate) async fn run(s: &AppState, user: &CurrentUser, inbox: &InboxRow, acti
 
     let undoable = !matches!(action, ThreadAction::DeleteForever);
     let undo_token = if undoable {
-        let id = Uuid::new_v4();
-        sqlx::query(
-            "INSERT INTO undo_actions (id, user_id, inbox_id, inverse_ops, expires_at)
-             VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))",
-        )
-        .bind(id)
-        .bind(user.id)
-        .bind(inbox.id)
-        .bind(sqlx::types::Json(&inverse))
-        .bind((UNDO_SECONDS + UNDO_GRACE) as f64)
-        .execute(&s.db)
-        .await?;
-        Some(id.to_string())
+        Some(save_undo(&s.db, user.id, inbox.id, &inverse).await?)
     } else {
         None
     };
     Ok(ActionResult { undo_token, message: note.unwrap_or_else(|| describe(action, threads.len())) })
+}
+
+/// Keeps what it takes to reverse an action; returns the undo token.
+async fn save_undo(db: &sqlx::PgPool, user: Uuid, inbox: Uuid, inverse: &Inverse) -> ApiResult<String> {
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO undo_actions (id, user_id, inbox_id, inverse_ops, expires_at)
+         VALUES ($1, $2, $3, $4, now() + make_interval(secs => $5))",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(inbox)
+    .bind(sqlx::types::Json(inverse))
+    .bind((UNDO_SECONDS + UNDO_GRACE) as f64)
+    .execute(db)
+    .await?;
+    Ok(id.to_string())
+}
+
+/// The undo token of a discarded draft (its database row).
+pub(crate) async fn save_draft_undo(db: &sqlx::PgPool, user: Uuid, inbox: Uuid, draft: Value) -> ApiResult<String> {
+    save_undo(db, user, inbox, &Inverse { drafts: vec![draft], ..Default::default() }).await
 }
 
 async fn email_set(s: &AppState, inbox: &InboxRow, upd: Map<String, Value>) -> ApiResult<()> {
@@ -348,8 +361,12 @@ pub(crate) async fn undo_by_id(s: &AppState, user: &CurrentUser, id: Uuid) -> Ap
     .await?;
     let (inbox_id, inv) = row.ok_or_else(|| AppError::Conflict("Too late to undo".into()))?;
     let inv = inv.0;
-    let (inbox, _) = access::require(&s.db, user, &inbox_id.to_string(), Role::Viewer).await?;
+    let need = if inv.drafts.is_empty() { Role::Viewer } else { Role::Drafter };
+    let (inbox, _) = access::require(&s.db, user, &inbox_id.to_string(), need).await?;
 
+    for d in &inv.drafts {
+        crate::send::restore_draft(s, &inbox, d).await?;
+    }
     if !inv.emails.is_empty() {
         let mut upd = Map::new();
         for (id, mb, kw) in &inv.emails {

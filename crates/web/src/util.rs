@@ -370,6 +370,57 @@ pub fn presence_text(entries: &[poposta_api_types::PresenceEntry]) -> Option<Str
     Some(format!("{names} {} replying", if replying.len() == 1 { "is" } else { "are" }))
 }
 
+/// Width and height of the browser window.
+pub fn viewport() -> (f64, f64) {
+    #[cfg(feature = "hydrate")]
+    {
+        let size = |v: Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>| v.ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+        web_sys::window().map(|w| (size(w.inner_width()), size(w.inner_height()))).unwrap_or_default()
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        (0.0, 0.0)
+    }
+}
+
+/// Where an element is on the screen.
+pub fn frame_of(el: &leptos::web_sys::Element) -> poposta_core::window::Frame {
+    #[cfg(feature = "hydrate")]
+    {
+        let r = el.get_bounding_client_rect();
+        poposta_core::window::Frame { x: r.left(), y: r.top(), w: r.width(), h: r.height() }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = el;
+        poposta_core::window::Frame { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    }
+}
+
+/// What a press in the compose window takes hold of: an edge or corner
+/// ("n", "se", …), or the title bar (""). None for everything else, and when
+/// the window can't be moved (full screen, phones).
+pub fn window_grip(ev: &leptos::ev::PointerEvent) -> Option<String> {
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::JsCast;
+        let el = ev.target()?.dyn_into::<web_sys::Element>().ok()?;
+        let inside = |sel: &str| el.closest(sel).ok().flatten().is_some();
+        if viewport().0 <= 660.0 || inside(".fullscreen") {
+            return None;
+        }
+        if let Some(edge) = el.get_attribute("data-edge") {
+            return Some(edge);
+        }
+        (inside(".compose-head") && !inside("button")).then(String::new)
+    }
+    #[cfg(not(feature = "hydrate"))]
+    {
+        let _ = ev;
+        None
+    }
+}
+
 /// Saves a UI preference and applies it to <html data-…> right away.
 pub fn set_pref(key: &str, value: &str) {
     #[cfg(feature = "hydrate")]

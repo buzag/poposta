@@ -1,8 +1,7 @@
 //! Thread list for a folder, a label or a search.
 
 use crate::api;
-use crate::compose::Composer;
-use crate::state::{ctx, label_style, Cmd, ComposeInit};
+use crate::state::{ctx, label_style, Cmd, ComposeInit, Ctx, Undo};
 use crate::thread::ThreadView;
 use crate::ui::MailboxChip;
 use crate::util::{self, icon};
@@ -53,12 +52,11 @@ pub fn MailboxPage() -> impl IntoView {
     let offset = RwSignal::new(0i64);
     // Reading pane: the open conversation is ?open=<mailbox>/<thread>.
     let pane = move || ctx.reading.get() == "pane";
-    let open_param = Memo::new(move |_| query.read().get("open").filter(|o| o.contains('/')));
+    // (Drafts open full screen, never in the pane; an old link may still name one.)
+    let open_param = Memo::new(move |_| query.read().get("open").filter(|o| o.contains('/') && !o.contains("/draft:")));
     let open_slug = Signal::derive(move || open_param.get().and_then(|o| o.split_once('/').map(|(a, _)| a.to_string())).unwrap_or_default());
     let open_thread = Signal::derive(move || open_param.get().and_then(|o| o.split_once('/').map(|(_, b)| b.to_string())).unwrap_or_default());
     let pane_open = move || pane() && open_param.get().is_some();
-    // A draft open in the pane (its row id is "draft:<id>").
-    let open_draft = Memo::new(move |_| open_thread.get().strip_prefix("draft:").map(String::from));
     let view_key = Memo::new(move |_| {
         let p = params.read();
         let inbox = p.get("inbox").unwrap_or_else(|| "all".into());
@@ -148,25 +146,18 @@ pub fn MailboxPage() -> impl IntoView {
         move |t: &ThreadSummary| {
             if let Some(draft_id) = t.thread_id.strip_prefix("draft:") {
                 let id = draft_id.to_string();
-                // Already open in the New message window: just go back to it.
+                // Drafts always open full screen. Already open in the compose
+                // window: enlarge that one, with whatever isn't saved yet.
                 let open_now = ctx.compose.with_untracked(|c| c.as_ref().and_then(|c| c.draft_id.clone()));
                 if open_now.as_deref() == Some(id.as_str()) {
+                    ctx.compose_full.update(|n| *n += 1);
                     util::focus("compose-body");
                     return;
                 }
-                // With the reading pane on, the draft opens there, beside the list.
-                if ctx.reading.get_untracked() == "pane" {
-                    let target = util::with_param(&pathname.get_untracked(), &search_str.get_untracked(), "open", Some(&format!("{}/{}", t.inbox_slug, t.thread_id)));
-                    navigate(&target, Default::default());
-                    return;
-                }
-                // Another draft already in the small window: keep it small.
-                let windowed = ctx.compose.with_untracked(|c| c.is_some());
                 spawn_local(async move {
                     match api::get::<DraftInfo>(&format!("/drafts/{id}")).await {
                         Ok(d) => {
                             let mut init = ComposeInit::from_draft(&d);
-                            init.windowed = windowed;
                             if d.editor.id != ctx.me_id() {
                                 init.read_only_editor = Some(d.editor.clone());
                             }
@@ -205,7 +196,7 @@ pub fn MailboxPage() -> impl IntoView {
         // Shared drafts are not conversations: Trash discards them.
         let drafts: Vec<String> = targets.iter().filter_map(|t| t.thread_id.strip_prefix("draft:").map(str::to_string)).collect();
         if !drafts.is_empty() && matches!(action, ThreadAction::Trash | ThreadAction::DeleteForever) {
-            discard_drafts(drafts);
+            discard_drafts(ctx, drafts);
         }
         let mut by_inbox: Vec<(String, Vec<String>)> = Vec::new();
         for t in targets.into_iter().filter(|t| !t.thread_id.starts_with("draft:")) {
@@ -501,8 +492,11 @@ pub fn MailboxPage() -> impl IntoView {
                             view! { <span class="mailbox-col">{chip}</span> }
                         });
                         let row_thread = t.thread_id.clone();
+                        // Drafts: discard right from the row (with Undo).
+                        let discard_id = t.thread_id.strip_prefix("draft:").filter(|_| role_in(&t.inbox_id) >= Role::Drafter).map(str::to_string);
+                        let has_discard = discard_id.is_some();
                         view! {
-                            <article class="message" class:with-mailbox=show_inbox class:unread=t.unread class:cursor=move || cursor.get() == i
+                            <article class="message" class:with-mailbox=show_inbox class:has-discard=has_discard class:unread=t.unread class:cursor=move || cursor.get() == i
                                 class:open=move || pane_open() && open_thread.get() == row_thread
                                 class:checked=move || selected.with(|s| s.contains(&k))
                                 id=format!("row-{i}") tabindex="0" aria-label=t.subject.clone()
@@ -548,6 +542,11 @@ pub fn MailboxPage() -> impl IntoView {
                                     {t.assignee.clone().map(|a| { let t = format!("Assigned to {}", a.name); view! { <crate::ui::Avatar person=a class="mini" title=t/> } })}
                                 </div>
                                 <time>{util::list_time(t.latest_at)}</time>
+                                {discard_id.map(|id| view! {
+                                    <button class="icon row-discard" title="Discard draft" aria-label="Discard draft"
+                                        on:keydown=|ev| ev.stop_propagation()
+                                        on:click=move |ev| { ev.stop_propagation(); discard_drafts(ctx, vec![id.clone()]); }><i inner_html=icon("trash")></i></button>
+                                })}
                             </article>
                         }
                     }).collect_view().into_any()
@@ -560,11 +559,9 @@ pub fn MailboxPage() -> impl IntoView {
                 on:dblclick=move |_| { list_w.set(None); util::set_pref("list_w", ""); }></div>
             <div id="reading-pane" class="reading-pane">
                 <Show when=move || open_param.get().is_some()
-                    fallback=|| view! { <div class="empty pane-empty"><i inner_html=icon("mail")></i><p>"Select a conversation to read it here."</p></div> }>
-                    {move || match open_draft.get() {
-                        Some(id) => view! { <DraftPane draft_id=id close_href=Signal::derive(move || util::with_param(&pathname.get(), &search_str.get(), "open", None))/> }.into_any(),
-                        None => view! { <ThreadView inbox_slug=open_slug thread_id=open_thread pane=true/> }.into_any(),
-                    }}
+                    fallback=move || view! { <div class="empty pane-empty"><i inner_html=icon("mail")></i>
+                        <p>{move || if folder() == Some(Folder::Drafts) { "Select a draft to open it full screen." } else { "Select a conversation to read it here." }}</p></div> }>
+                    <ThreadView inbox_slug=open_slug thread_id=open_thread pane=true/>
                 </Show>
             </div>
         </Show>
@@ -572,60 +569,27 @@ pub fn MailboxPage() -> impl IntoView {
     }
 }
 
-/// A draft opened from the list while the reading pane is on: edited right
-/// there, beside the list. Closing, sending or discarding empties the pane.
-#[component]
-fn DraftPane(draft_id: String, close_href: Signal<String>) -> impl IntoView {
-    let ctx = ctx();
-    let navigate = use_navigate();
-    let init = RwSignal::new(None::<ComposeInit>);
-    {
-        let id = draft_id.clone();
-        spawn_local(async move {
-            match api::get::<DraftInfo>(&format!("/drafts/{}", api::enc(&id))).await {
-                Ok(d) => {
-                    let mut i = ComposeInit::from_draft(&d);
-                    if d.editor.id != ctx.me_id() {
-                        i.read_only_editor = Some(d.editor.clone());
+/// Deletes shared drafts (by draft id) with an Undo, then refreshes the list.
+fn discard_drafts(ctx: Ctx, ids: Vec<String>) {
+    spawn_local(async move {
+        let mut n = 0;
+        let mut tokens = vec![];
+        for id in ids {
+            match api::delete::<ActionResult>(&format!("/drafts/{id}")).await {
+                Ok(r) => {
+                    n += 1;
+                    tokens.extend(r.undo_token);
+                    // Open in the compose window: close it, there is nothing left to edit.
+                    if ctx.compose.with_untracked(|c| c.as_ref().and_then(|c| c.draft_id.as_deref()) == Some(id.as_str())) {
+                        ctx.compose.set(None);
                     }
-                    init.set(Some(i));
                 }
                 Err(e) => ctx.error(&e),
             }
-        });
-    }
-    // Callbacks must be Send, so closing goes through a signal.
-    let closed = RwSignal::new(0u32);
-    Effect::new(move |_| {
-        if closed.get() > 0 {
-            ctx.bump_mail();
-            navigate(&close_href.get_untracked(), Default::default());
         }
-    });
-    view! {
-        <div class="draft-pane">
-            {move || match init.get() {
-                Some(i) => view! { <Composer init=i inline=true on_close=Callback::new(move |_| closed.update(|n| *n += 1))/> }.into_any(),
-                None => view! { <div class="loading-state"><span class="spinner"></span>"Loading draft…"</div> }.into_any(),
-            }}
-        </div>
-    }
-}
-
-/// Deletes shared drafts (by draft id), then refreshes the list.
-fn discard_drafts(ids: Vec<String>) {
-    let ctx = ctx();
-    spawn_local(async move {
-        let n = ids.len();
-        let mut failed = None;
-        for id in ids {
-            if let Err(e) = api::delete::<ActionResult>(&format!("/drafts/{id}")).await {
-                failed = Some(e);
-            }
-        }
-        match failed {
-            Some(e) => ctx.error(&e),
-            None => ctx.toast(if n == 1 { "Draft discarded".to_string() } else { format!("{n} drafts discarded") }, None),
+        if n > 0 {
+            let undo = (!tokens.is_empty()).then_some(Undo::Drafts(tokens));
+            ctx.toast(if n == 1 { "Draft discarded".to_string() } else { format!("{n} drafts discarded") }, undo);
         }
         ctx.bump_mail();
         ctx.refresh_me();
