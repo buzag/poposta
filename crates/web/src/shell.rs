@@ -165,7 +165,12 @@ fn FolderLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
             None => ctx.me.with(|m| m.as_ref().map(|m| m.inboxes.iter().map(counts).sum()).unwrap_or(0)),
         }
     };
-    Folder::RAIL
+    let overview = move || (slug.get() == "all").then(|| view! {
+        <A href=crate::overview::PATH attr:class=move || if pathname.get() == crate::overview::PATH { "nav-button active" } else { "nav-button" }>
+            <i inner_html=icon("overview")></i><span>"Overview"</span>
+        </A>
+    });
+    let folders = Folder::RAIL
         .into_iter()
         .map(|f| {
             let href = move || format!("/i/{}/{}", slug.get(), f.as_str());
@@ -195,7 +200,8 @@ fn FolderLinks(slug: Memo<String>, current: Memo<Option<InboxInfo>>) -> impl Int
                 </A>
             }
         })
-        .collect_view()
+        .collect_view();
+    view! { {overview}{folders} }
 }
 
 #[component]
@@ -746,9 +752,9 @@ fn MailboxSwitcher(slug: Memo<String>, current: Memo<Option<InboxInfo>>, #[prop(
                 <div class="account-menu switch-menu" role="menu" style=menu_style on:keydown=move |ev| if ev.key() == "Escape" { open.set(false) }>
                     <div class="menu-section">"Mailboxes"</div>
                     <div class="menu-row" class:current=move || slug.get() == "all">
-                        <A href="/i/all/inbox" attr:class="menu-main" on:click=move |_| open.set(false)>
+                        <A href=crate::overview::PATH attr:class="menu-main" on:click=move |_| open.set(false)>
                             <span class="workspace-mark">"All"</span>
-                            <span class="menu-copy"><b>"All inboxes"</b><small>"Everything you have access to"</small></span>
+                            <span class="menu-copy"><b>"All inboxes"</b><small>"What needs you, and who is on what"</small></span>
                             <span class="mailbox-current">{move || {
                                 let n: i64 = ctx.me.with(|m| m.as_ref().map(|m| m.inboxes.iter().map(|i| i.counts.inbox_unread).sum()).unwrap_or(0));
                                 (n > 0).then(|| n.to_string())
@@ -1018,6 +1024,7 @@ fn StartPageRow() -> impl IntoView {
                     view! {
                         {opt(String::new(), "Last used mailbox".into())}
                         <optgroup label="All inboxes">
+                            {opt(crate::overview::PATH.into(), "All inboxes · Overview".into())}
                             {Folder::RAIL.iter().filter(|f| **f != Folder::Drafts).map(|f| opt(format!("/i/all/{}", f.as_str()), format!("All inboxes · {}", f.label()))).collect_view()}
                         </optgroup>
                         {m.inboxes.iter().map(|i| view! {

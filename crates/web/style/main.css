@@ -1528,3 +1528,42 @@ input.narrow { width: 6em; }
   /* Full screen: only the form shows, not the empty window behind it. */
   .compose-window:has(> .fullscreen) { height: 0; border: 0; box-shadow: none; background: none; }
 }
+
+/* ---- Overview of all inboxes ---- */
+.overview .mail-controls { padding: 6px 0; }
+.ov-count { min-width: 18px; padding: 0 5px; border-radius: 99px; background: var(--line); color: var(--ink-2); font-size: .72rem; font-weight: 700; text-align: center; font-variant-numeric: tabular-nums; }
+.segmented button.on .ov-count { background: var(--accent-soft); color: var(--accent-ink); }
+.ov-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 14px 16px 60px; max-width: 1080px; }
+.ov-body .empty { display: grid; justify-items: center; }
+.ov-box { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); overflow: hidden; }
+.ov-box ul { list-style: none; margin: 0; padding: 0; }
+.ov-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }
+.ov-head:hover { background: var(--row-hover); }
+.ov-row { display: flex; align-items: center; border-top: 1px solid var(--line-soft); font-size: .91rem; }
+.ov-row:hover, .ov-row:focus-within { background: var(--row-hover); }
+.ov-main { flex: 1; min-width: 0; display: grid; grid-template-columns: 160px clamp(110px, 15vw, 190px) minmax(0, 1fr) 40px; align-items: center; gap: 12px; min-height: 45px; padding: 5px 14px; text-align: left; }
+.ov-who, .ov-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-text { color: var(--muted); }
+.ov-text strong { color: var(--ink); font-weight: 560; }
+.ov-row.unread .ov-who, .ov-row.unread .ov-text strong { font-weight: 720; }
+.ov-main time { color: var(--muted); text-align: right; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.ov-status { justify-self: start; display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-height: 23px; padding: 1px 8px; border-radius: 6px; font-size: .76rem; font-weight: 650; }
+.ov-status > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-status .avatar.mini { width: 17px; height: 17px; margin-left: -4px; font-size: .48rem; }
+.ov-status.mine { background: var(--accent-soft); color: var(--accent-ink); }
+.ov-status.free { background: var(--warn-bg); color: var(--warn-ink); }
+.ov-status.team { background: var(--sunken); color: var(--ink-2); }
+.ov-take { flex: none; margin-right: 12px; padding: 4px 9px; font-size: .8rem; }
+.ov-more { display: block; width: 100%; padding: 9px 14px; border-top: 1px solid var(--line-soft); color: var(--accent); font-size: .85rem; font-weight: 650; text-align: left; }
+.ov-more:hover { background: var(--row-hover); }
+.ov-quiet { margin: 0; padding: 0 2px; color: var(--muted); font-size: .88rem; }
+.ov-quiet a { color: var(--ink-2); text-decoration: underline; text-underline-offset: 2px; }
+@media (max-width: 850px) {
+  .ov-main { grid-template-columns: auto minmax(0, 1fr) auto; gap: 3px 8px; padding-block: 9px; }
+  .ov-text { grid-column: 1 / -1; grid-row: 2; }
+}
+@media (max-width: 660px) {
+  .ov-body { padding: 10px 10px 96px; gap: 10px; }
+  .overview .segmented { flex: none; }
+  .ov-take { min-height: 38px; }
+}

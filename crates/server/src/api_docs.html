@@ -91,6 +91,7 @@ codex mcp add poposta --url {{BASE}}/mcp --bearer-token-env-var POPOSTA_KEY</pre
 <table>
   <tr><th>Request</th><th>What it does</th></tr>
   <tr><td><code>GET /me</code></td><td>The bot, its mailboxes, roles, counts and labels.</td></tr>
+  <tr><td><code>GET /overview</code></td><td>Every mailbox: counts and conversations that are yours (<code>mine</code>), that nobody has taken (<code>free</code>) or that colleagues handle (<code>team</code>), with the reason.</td></tr>
   <tr><td><code>GET /threads?inbox=support&amp;folder=inbox</code></td><td>Conversations; also <code>label=</code>, <code>unread=true</code>, <code>cursor=</code> (from <code>next_cursor</code>). <code>inbox=all</code> lists every mailbox.</td></tr>
   <tr><td><code>GET /search?q=…&amp;inbox=support</code></td><td>Search, same operators as above.</td></tr>
   <tr><td><code>GET /threads/{mailbox}/{thread}</code></td><td>A conversation with all messages (<code>text</code> and cleaned <code>html</code>), drafts and reply defaults. <code>?read=true</code> marks it read.</td></tr>
@@ -104,7 +105,7 @@ codex mcp add poposta --url {{BASE}}/mcp --bearer-token-env-var POPOSTA_KEY</pre
   <tr><td><code>GET / PUT / DELETE /templates/{id}</code></td><td>Read, change (<code>{"name"?, "subject"?, "body"?}</code>, fields left out stay) or delete a template.</td></tr>
   <tr><td><code>POST /messages</code></td><td>Send: <code>{"draft": {…draft fields…}, "draft_id": "…", "archive": false, "seen_latest": null, "force": false}</code>. User role.</td></tr>
   <tr><td><code>DELETE /messages/{pending_id}</code></td><td>Undo a send within its 6 second hold.</td></tr>
-  <tr><td><code>POST /threads/actions</code></td><td><code>{"inbox_id", "thread_ids": […], "action": "archive"}</code>; also <code>read</code>, <code>unread</code>, <code>trash</code>, <code>star</code>, <code>add_label</code> + <code>label_id</code>, <code>assign</code> + <code>assignee_id</code>, …</td></tr>
+  <tr><td><code>POST /threads/actions</code></td><td><code>{"inbox_id", "thread_ids": […], "action": "archive"}</code>; also <code>read</code>, <code>unread</code>, <code>trash</code>, <code>star</code>, <code>add_label</code> + <code>label_id</code>, <code>assign</code> + <code>assignee_id</code>, <code>take</code> (one conversation, to yourself, only if nobody has it), …</td></tr>
   <tr><td><code>POST /inboxes/{mailbox}/upload</code></td><td>Upload an attachment (raw body, <code>Content-Type</code>, <code>X-Filename</code>); put the result in the draft's <code>attachments</code>.</td></tr>
   <tr><td><code>GET /inboxes/{mailbox}/members</code></td><td>Members, for assigning.</td></tr>
 </table>

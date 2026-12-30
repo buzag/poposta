@@ -77,6 +77,7 @@ pub fn icon(name: &str) -> String {
         "camera" => r#"<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>"#,
         "bell" => r#"<path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>"#,
         "clock" => r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>"#,
+        "overview" => r#"<rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h6M7 17h6"/>"#,
         "chart" => r#"<path d="M4 20h16"/><path d="M7 16v-5M12 16V7M17 16v-8"/>"#,
         _ => r#"<circle cx="12" cy="12" r="2"/>"#,
     };
@@ -246,6 +247,17 @@ pub fn scroll_top() {
             w.scroll_to_with_x_and_y(0.0, 0.0);
         }
     }
+}
+
+pub fn scroll_to(y: f64) {
+    #[cfg(feature = "hydrate")]
+    {
+        if let Some(w) = web_sys::window() {
+            w.scroll_to_with_x_and_y(0.0, y);
+        }
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = y;
 }
 
 /// Scrolls an element (a scrolling pane) back to its top.

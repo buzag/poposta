@@ -145,27 +145,7 @@ pub fn MailboxPage() -> impl IntoView {
         let navigate = navigate.clone();
         move |t: &ThreadSummary| {
             if let Some(draft_id) = t.thread_id.strip_prefix("draft:") {
-                let id = draft_id.to_string();
-                // Drafts always open full screen. Already open in the compose
-                // window: enlarge that one, with whatever isn't saved yet.
-                let open_now = ctx.compose.with_untracked(|c| c.as_ref().and_then(|c| c.draft_id.clone()));
-                if open_now.as_deref() == Some(id.as_str()) {
-                    ctx.compose_full.update(|n| *n += 1);
-                    util::focus("compose-body");
-                    return;
-                }
-                spawn_local(async move {
-                    match api::get::<DraftInfo>(&format!("/drafts/{id}")).await {
-                        Ok(d) => {
-                            let mut init = ComposeInit::from_draft(&d);
-                            if d.editor.id != ctx.me_id() {
-                                init.read_only_editor = Some(d.editor.clone());
-                            }
-                            ctx.compose.set(Some(init));
-                        }
-                        Err(e) => ctx.error(&e),
-                    }
-                });
+                open_draft(ctx, draft_id.to_string());
                 return;
             }
             if ctx.reading.get_untracked() == "pane" {
@@ -567,6 +547,30 @@ pub fn MailboxPage() -> impl IntoView {
         </Show>
         </div>
     }
+}
+
+/// Opens a shared draft, always full screen.
+pub fn open_draft(ctx: Ctx, id: String) {
+    // Already open in the compose window: enlarge that one, with whatever
+    // isn't saved yet.
+    let open_now = ctx.compose.with_untracked(|c| c.as_ref().and_then(|c| c.draft_id.clone()));
+    if open_now.as_deref() == Some(id.as_str()) {
+        ctx.compose_full.update(|n| *n += 1);
+        util::focus("compose-body");
+        return;
+    }
+    spawn_local(async move {
+        match api::get::<DraftInfo>(&format!("/drafts/{id}")).await {
+            Ok(d) => {
+                let mut init = ComposeInit::from_draft(&d);
+                if d.editor.id != ctx.me_id() {
+                    init.read_only_editor = Some(d.editor.clone());
+                }
+                ctx.compose.set(Some(init));
+            }
+            Err(e) => ctx.error(&e),
+        }
+    });
 }
 
 /// Deletes shared drafts (by draft id) with an Undo, then refreshes the list.

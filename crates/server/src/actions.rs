@@ -114,6 +114,7 @@ fn describe(a: &ThreadAction, n: usize) -> String {
         ThreadAction::RemoveLabel { .. } => "Label removed".into(),
         ThreadAction::Assign { assignee_id: Some(_) } => "Assigned".into(),
         ThreadAction::Assign { assignee_id: None } => "Unassigned".into(),
+        ThreadAction::Take => "Assigned to you".into(),
     }
 }
 
@@ -132,7 +133,7 @@ fn audit_name(a: &ThreadAction) -> &'static str {
         ThreadAction::Unstar => "thread.unstarred",
         ThreadAction::AddLabel { .. } => "thread.labeled",
         ThreadAction::RemoveLabel { .. } => "thread.unlabeled",
-        ThreadAction::Assign { .. } => "thread.assigned",
+        ThreadAction::Assign { .. } | ThreadAction::Take => "thread.assigned",
     }
 }
 
@@ -192,6 +193,22 @@ pub(crate) async fn run(s: &AppState, user: &CurrentUser, inbox: &InboxRow, acti
                 inverse.assignments.push((t.clone(), prev.map(|p| p.0)));
                 set_assignee(s, inbox.id, t, assignee, user.id).await?;
             }
+            s.hub.threads_changed(inbox.id, threads.to_vec(), vec![]).await;
+        }
+        ThreadAction::Take => {
+            let [t] = threads else {
+                return Err(AppError::BadRequest("Take one conversation at a time".into()));
+            };
+            if thread_emails(s, inbox.id, threads).await?.is_empty() {
+                return Err(AppError::NotFound("Conversation not found".into()));
+            }
+            if let Some((id, name)) = take(&s.db, inbox.id, t, user.id).await? {
+                if id != user.id {
+                    return Err(AppError::Conflict(format!("{name} already took this")));
+                }
+                return Ok(ActionResult { undo_token: None, message: "Already assigned to you".into() });
+            }
+            inverse.assignments.push((t.clone(), None));
             s.hub.threads_changed(inbox.id, threads.to_vec(), vec![]).await;
         }
         ThreadAction::DeleteForever => {
@@ -316,6 +333,32 @@ async fn email_set(s: &AppState, inbox: &InboxRow, upd: Map<String, Value>) -> A
         .await?;
     r.set_ok("0")?;
     Ok(())
+}
+
+/// Assigns the conversation to `user` unless someone has it: then returns who.
+/// One statement decides, so of two people clicking at once only one gets it.
+async fn take(db: &sqlx::PgPool, inbox: Uuid, thread: &str, user: Uuid) -> ApiResult<Option<(Uuid, String)>> {
+    let done = sqlx::query(
+        "INSERT INTO assignments (inbox_id, thread_id, assignee_id, assigned_by, at) VALUES ($1, $2, $3, $3, now())
+         ON CONFLICT (inbox_id, thread_id) DO NOTHING",
+    )
+    .bind(inbox)
+    .bind(thread)
+    .bind(user)
+    .execute(db)
+    .await?;
+    if done.rows_affected() == 1 {
+        return Ok(None);
+    }
+    let holder: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT u.id, u.name FROM assignments a JOIN users u ON u.id = a.assignee_id WHERE a.inbox_id = $1 AND a.thread_id = $2",
+    )
+    .bind(inbox)
+    .bind(thread)
+    .fetch_optional(db)
+    .await?;
+    // Unassigned again in between: say so instead of guessing.
+    holder.map(Some).ok_or_else(|| AppError::Conflict("Someone just changed this conversation, try again".into()))
 }
 
 async fn set_assignee(s: &AppState, inbox: Uuid, thread: &str, assignee: Option<Uuid>, by: Uuid) -> ApiResult<()> {

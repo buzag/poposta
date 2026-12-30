@@ -27,6 +27,7 @@ mod mailindex;
 mod mcp;
 mod mcp_admin;
 mod outbound;
+mod overview;
 mod readstate;
 mod reports;
 mod retention;
@@ -221,6 +222,7 @@ async fn main() -> anyhow::Result<()> {
 
     let api = Router::new()
         .route("/me", get(threads::me))
+        .route("/overview", get(overview::get))
         .route("/threads", get(threads::list))
         .route("/threads/{inbox}/{thread}", get(threads::detail))
         .route("/threads/actions", post(actions::apply))

@@ -39,6 +39,11 @@ impl WorkCfg {
         own
     }
 
+    /// The length of a working day (the longest of the week), in seconds.
+    pub fn day_secs(&self) -> i64 {
+        self.hours.iter().flatten().map(|(start, end)| (end - start) as i64 * 60).max().unwrap_or(0)
+    }
+
     /// `minute` minutes after local midnight of `d`, as UTC (DST-safe).
     fn at(&self, d: NaiveDate, minute: i32) -> Option<DateTime<Utc>> {
         let local = d.and_hms_opt(0, 0, 0)? + Duration::minutes(minute as i64);

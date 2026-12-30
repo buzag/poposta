@@ -119,7 +119,11 @@ async fn folder_counts(db: &sqlx::PgPool, user: Uuid, inbox: Uuid) -> ApiResult<
     let (inbox_unread,): (i64,) = sqlx::query_as(&unread_threads("m.in_inbox")).bind(user).bind(inbox).fetch_one(db).await?;
     let (spam_unread,): (i64,) = sqlx::query_as(&unread_threads("m.in_spam")).bind(user).bind(inbox).fetch_one(db).await?;
     let (assigned_to_me,): (i64,) =
-        sqlx::query_as("SELECT count(*) FROM assignments WHERE assignee_id = $1 AND inbox_id = $2")
+        // Still in the Inbox: archiving a conversation means it is done.
+        sqlx::query_as(
+            "SELECT count(*) FROM assignments a WHERE a.assignee_id = $1 AND a.inbox_id = $2 AND EXISTS
+             (SELECT 1 FROM mail_index m WHERE m.inbox_id = a.inbox_id AND m.thread_id = a.thread_id AND m.in_inbox)",
+        )
             .bind(user)
             .bind(inbox)
             .fetch_one(db)
@@ -177,11 +181,13 @@ struct ListFilter {
     starred: Option<bool>,
     include_hidden: bool,
     offset: i64,
+    /// Rows per page, if not the usual number.
+    limit: Option<i64>,
 }
 
 async fn summaries(s: &AppState, user: &CurrentUser, inboxes: &[InboxRow], f: ListFilter) -> ApiResult<ThreadPage> {
     if f.folder == Some(Folder::Drafts) {
-        return draft_summaries(s, inboxes).await;
+        return draft_summaries(s, inboxes, None).await;
     }
     let ids: Vec<Uuid> = inboxes.iter().map(|i| i.id).collect();
     let cond = match (f.folder, &f.label) {
@@ -218,6 +224,7 @@ async fn summaries(s: &AppState, user: &CurrentUser, inboxes: &[InboxRow], f: Li
          ORDER BY t.latest_at DESC OFFSET $5 LIMIT $6",
         unread = unread_sql("$1"),
     );
+    let limit = f.limit.unwrap_or(PAGE);
     let (only_inboxes, only_threads) = f.only.clone().unwrap_or_default();
     let rows: Vec<(Uuid, String, DateTime<Utc>, bool, bool, bool, i64)> = sqlx::query_as(&sql)
         .bind(user.id)
@@ -225,14 +232,14 @@ async fn summaries(s: &AppState, user: &CurrentUser, inboxes: &[InboxRow], f: Li
         .bind(f.unread)
         .bind(&f.label)
         .bind(f.offset)
-        .bind(PAGE)
+        .bind(limit)
         .bind(&only_inboxes)
         .bind(&only_threads)
         .bind(f.starred)
         .fetch_all(&s.db)
         .await?;
     let total = rows.first().map(|r| r.6).unwrap_or(0);
-    let next_cursor = (f.offset + (rows.len() as i64) < total).then(|| (f.offset + PAGE).to_string());
+    let next_cursor = (f.offset + (rows.len() as i64) < total).then(|| (f.offset + limit).to_string());
 
     // Second pass: the messages of just this page's threads.
     let page_inboxes: Vec<Uuid> = rows.iter().map(|r| r.0).collect();
@@ -354,13 +361,30 @@ async fn assignees(s: &AppState, inboxes: &[Uuid], threads: &[String]) -> ApiRes
     Ok(rows.into_iter().map(|(i, t, u, n, e)| ((i, t), access::person(u, &n, &e))).collect())
 }
 
-async fn draft_summaries(s: &AppState, inboxes: &[InboxRow]) -> ApiResult<ThreadPage> {
+/// Rows for exactly these conversations (for the Overview).
+pub(crate) async fn summaries_of(s: &AppState, user: &CurrentUser, inboxes: &[InboxRow], threads: &[(Uuid, String)]) -> ApiResult<Vec<ThreadSummary>> {
+    if threads.is_empty() {
+        return Ok(vec![]);
+    }
+    let f = ListFilter {
+        only: Some(threads.iter().cloned().unzip()),
+        include_hidden: true,
+        limit: Some(threads.len() as i64),
+        ..Default::default()
+    };
+    Ok(summaries(s, user, inboxes, f).await?.threads)
+}
+
+/// Shared drafts as list rows: the newest, or just the ones named.
+pub(crate) async fn draft_summaries(s: &AppState, inboxes: &[InboxRow], only: Option<&[Uuid]>) -> ApiResult<ThreadPage> {
     let ids: Vec<Uuid> = inboxes.iter().map(|i| i.id).collect();
     let rows: Vec<(Uuid, Uuid, String, String, String, DateTime<Utc>, String, String)> = sqlx::query_as(
         "SELECT d.id, d.inbox_id, d.subject, d.body, d.to_field, d.updated_at, u.name, u.email
-         FROM drafts d JOIN users u ON u.id = d.editor_id WHERE d.inbox_id = ANY($1) ORDER BY d.updated_at DESC LIMIT 200",
+         FROM drafts d JOIN users u ON u.id = d.editor_id WHERE d.inbox_id = ANY($1)
+           AND ($2::uuid[] IS NULL OR d.id = ANY($2)) ORDER BY d.updated_at DESC LIMIT 200",
     )
     .bind(&ids)
+    .bind(only)
     .fetch_all(&s.db)
     .await?;
     let slugs: HashMap<Uuid, &str> = inboxes.iter().map(|i| (i.id, i.slug.as_str())).collect();

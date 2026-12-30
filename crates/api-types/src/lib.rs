@@ -466,6 +466,98 @@ pub enum ThreadAction {
     AddLabel { label_id: String },
     RemoveLabel { label_id: String },
     Assign { assignee_id: Option<String> },
+    /// Assign one conversation to me, only while nobody has it.
+    Take,
+}
+
+// ---------------------------------------------------------------------------
+// Overview of all inboxes
+// ---------------------------------------------------------------------------
+
+/// Whose turn it is on a conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewStatus {
+    /// For me to do.
+    Mine,
+    /// Needs a reply and nobody is on it.
+    Free,
+    /// A colleague is handling it.
+    Team,
+}
+
+/// Why a conversation has its status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverviewReason {
+    AssignedToMe,
+    MyDraft,
+    /// `person` is writing a reply right now.
+    Replying,
+    /// Assigned to `person`.
+    Assigned,
+    /// `person` has a recent draft.
+    HasDraft,
+    /// A bot or a Drafter (`person`) wrote a draft that someone must send.
+    DraftReady,
+    Nobody,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OverviewItem {
+    /// The conversation, or a new message not sent yet ("draft:<id>").
+    pub thread: ThreadSummary,
+    pub status: OverviewStatus,
+    pub reason: OverviewReason,
+    pub person: Option<Person>,
+    /// Waiting since: the first unanswered message, else the latest activity.
+    pub since: Millis,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OverviewInbox {
+    pub inbox_id: String,
+    pub mine: i64,
+    pub free: i64,
+    pub team: i64,
+    /// Mine, then free, then team, each longest waiting first. Long lists
+    /// are cut; the counts above are complete.
+    pub items: Vec<OverviewItem>,
+}
+
+impl OverviewInbox {
+    pub fn count(&self, status: OverviewStatus) -> i64 {
+        match status {
+            OverviewStatus::Mine => self.mine,
+            OverviewStatus::Free => self.free,
+            OverviewStatus::Team => self.team,
+        }
+    }
+    pub fn total(&self) -> i64 {
+        self.mine + self.free + self.team
+    }
+}
+
+/// Every mailbox I can open: those with something for me first, then those
+/// with mail nobody has, then the rest.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+pub struct Overview {
+    pub inboxes: Vec<OverviewInbox>,
+}
+
+impl Overview {
+    /// Fresh data in the order already on the screen, so a live update
+    /// doesn't move rows someone is reading. What is new goes to the end.
+    pub fn in_order_of(mut self, shown: &Overview) -> Overview {
+        let place = |id: &str| shown.inboxes.iter().position(|b| b.inbox_id == id && b.total() > 0).unwrap_or(usize::MAX);
+        self.inboxes.sort_by_key(|b| place(&b.inbox_id));
+        for b in &mut self.inboxes {
+            if let Some(old) = shown.inboxes.iter().find(|o| o.inbox_id == b.inbox_id) {
+                b.items.sort_by_key(|i| old.items.iter().position(|o| o.thread.thread_id == i.thread.thread_id).unwrap_or(usize::MAX));
+            }
+        }
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1858,4 +1950,53 @@ pub struct DmarcRow {
 pub struct ReportSettingsUpdate {
     /// "archive" or "delete".
     pub after_read: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: &str) -> OverviewItem {
+        let thread = ThreadSummary {
+            inbox_id: String::new(),
+            inbox_slug: String::new(),
+            thread_id: id.into(),
+            subject: String::new(),
+            snippet: String::new(),
+            senders: vec![],
+            sender_initials: String::new(),
+            sender_color: String::new(),
+            message_count: 1,
+            latest_at: 0,
+            labels: vec![],
+            has_attachment: false,
+            unread: false,
+            starred: false,
+            in_inbox: true,
+            assignee: None,
+            active: vec![],
+            sent_to: None,
+            sender_avatar: None,
+            badge: None,
+            deletes_at: None,
+            retained_until: None,
+        };
+        OverviewItem { thread, status: OverviewStatus::Free, reason: OverviewReason::Nobody, person: None, since: 0 }
+    }
+
+    fn inbox(id: &str, items: &[&str]) -> OverviewInbox {
+        OverviewInbox { inbox_id: id.into(), mine: 0, free: items.len() as i64, team: 0, items: items.iter().map(|i| item(i)).collect() }
+    }
+
+    #[test]
+    fn live_updates_keep_the_order_on_screen() {
+        let shown = Overview { inboxes: vec![inbox("a", &["1", "2", "3"]), inbox("b", &["4"]), inbox("quiet", &[])] };
+        // Mailbox b moved up, 9 is the longest waiting, 2 is done, "quiet" got mail.
+        let fresh = Overview { inboxes: vec![inbox("b", &["4"]), inbox("quiet", &["7"]), inbox("a", &["9", "3", "1"])] };
+        let out = fresh.in_order_of(&shown);
+        let ids: Vec<_> = out.inboxes.iter().map(|b| b.inbox_id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "quiet"]);
+        let rows: Vec<_> = out.inboxes[0].items.iter().map(|i| i.thread.thread_id.as_str()).collect();
+        assert_eq!(rows, ["1", "3", "9"]);
+    }
 }

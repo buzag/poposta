@@ -18,6 +18,7 @@ mod live;
 mod mailbox;
 mod retention;
 mod notify;
+mod overview;
 mod shell;
 mod state;
 mod stats;
@@ -134,6 +135,7 @@ pub fn App() -> impl IntoView {
                 </ParentRoute>
                 <ParentRoute path=path!("/i/:inbox") view=shell::MailShell>
                     <Route path=path!("t/:thread") view=thread::ThreadPage/>
+                    <Route path=path!("overview") view=overview::OverviewPage/>
                     <Route path=path!("contacts") view=contacts::AddressBook/>
                     <Route path=path!("templates") view=templates::TemplatesPage/>
                     <Route path=path!("stats") view=stats::StatsPage/>

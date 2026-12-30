@@ -4,7 +4,7 @@ use crate::api;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use poposta_api_types::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Undo {
@@ -100,6 +100,15 @@ pub struct ConfirmReq {
     pub on_yes: StoredValue<Option<Box<dyn Fn()>>, LocalStorage>,
 }
 
+/// Where someone was in the Overview when they opened a conversation.
+#[derive(Clone)]
+pub struct OverviewSpot {
+    pub shown: Overview,
+    pub filter: Option<OverviewStatus>,
+    pub expanded: HashSet<String>,
+    pub scroll: f64,
+}
+
 #[derive(Clone, Copy)]
 pub struct Ctx {
     pub me: RwSignal<Option<Me>>,
@@ -137,6 +146,7 @@ pub struct Ctx {
     /// The list the user came from (for Back) and its thread order (for prev/next).
     pub last_list: RwSignal<Option<String>>,
     pub thread_order: RwSignal<Vec<(String, String)>>,
+    pub overview_spot: RwSignal<Option<OverviewSpot>>,
     /// "system" | "light" | "dark"
     pub theme: RwSignal<String>,
     /// "side" (rail) | "top" (horizontal tab bar)
@@ -176,6 +186,7 @@ impl Ctx {
             sync_token: RwSignal::new(None),
             last_list: RwSignal::new(None),
             thread_order: RwSignal::new(vec![]),
+            overview_spot: RwSignal::new(None),
             theme: RwSignal::new("system".into()),
             nav_mode: RwSignal::new("side".into()),
             reading: RwSignal::new("page".into()),
