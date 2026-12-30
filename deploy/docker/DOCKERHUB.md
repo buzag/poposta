@@ -69,7 +69,7 @@ one-time admin sign-in link.
 | Tag | |
 | --- | --- |
 | `latest` | The newest release. |
-| `0.8.0`, `0.8` | A release, or the newest patch of a minor version. |
+| `0.9.0`, `0.9` | A release, or the newest patch of a minor version. |
 | `edge` | The newest commit on `main`. Not for production. |
 
 Platforms: `linux/amd64`, `linux/arm64`.
