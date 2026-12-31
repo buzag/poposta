@@ -70,6 +70,11 @@ pub async fn role_in(db: &PgPool, user: Uuid, inbox: Uuid) -> ApiResult<Option<R
     Ok(r.and_then(|r| Role::parse(&r)))
 }
 
+/// SQL: the person of assignment `a` can still open its mailbox (as role_in).
+/// Leaving a mailbox keeps the assignments, but they hold nothing any more.
+pub const ASSIGNEE_IS_MEMBER: &str = "(EXISTS (SELECT 1 FROM memberships am WHERE am.principal_id = a.assignee_id AND am.inbox_id = a.inbox_id)
+    OR EXISTS (SELECT 1 FROM bots ab WHERE ab.id = a.assignee_id AND ab.all_mailboxes_role IS NOT NULL))";
+
 /// Resolves the inbox and checks the user's role is at least `min`.
 pub async fn require(db: &PgPool, user: &CurrentUser, inbox_ref: &str, min: Role) -> ApiResult<(InboxRow, Role)> {
     let inbox = inbox(db, inbox_ref).await?;

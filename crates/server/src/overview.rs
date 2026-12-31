@@ -152,11 +152,12 @@ pub async fn get(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json
                AND NOT h.is_sent AND NOT h.is_draft AND NOT h.in_trash AND NOT h.in_spam
                AND NOT EXISTS (SELECT 1 FROM mail_index o WHERE o.inbox_id = h.inbox_id AND o.thread_id = h.thread_id
                    AND o.is_sent AND NOT o.is_draft AND NOT o.in_trash AND NOT o.in_spam AND o.received_at > h.received_at))
-         FROM w LEFT JOIN assignments a ON a.inbox_id = w.inbox_id AND a.thread_id = w.thread_id
+         FROM w LEFT JOIN assignments a ON a.inbox_id = w.inbox_id AND a.thread_id = w.thread_id AND {member}
          LEFT JOIN users u ON u.id = a.assignee_id
          WHERE w.waiting OR a.assignee_id = $1
             OR EXISTS (SELECT 1 FROM drafts d WHERE d.inbox_id = w.inbox_id AND d.thread_id = w.thread_id AND d.editor_id = $1)",
         waiting = stats::WAITING_COND,
+        member = access::ASSIGNEE_IS_MEMBER,
     );
     let found: Vec<ThreadRow> = sqlx::query_as(&sql).bind(user.id).bind(&ids).fetch_all(&s.db).await?;
     for (inbox, thread, in_inbox, needs_reply, latest, who, name, email, since) in found {

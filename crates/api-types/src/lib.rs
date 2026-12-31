@@ -536,6 +536,18 @@ impl OverviewInbox {
     pub fn total(&self) -> i64 {
         self.mine + self.free + self.team
     }
+
+    /// The rows to show, of one status or all, in this order. With `few`,
+    /// the first ones, plus those the server ranks that high in `ranked`:
+    /// something urgent that just arrived is at the end here and would
+    /// otherwise stay out of sight.
+    pub fn rows(&self, status: Option<OverviewStatus>, few: Option<usize>, ranked: Option<&OverviewInbox>) -> Vec<&OverviewItem> {
+        let wanted = |i: &&OverviewItem| status.is_none_or(|s| i.status == s);
+        let few = few.unwrap_or(usize::MAX);
+        let top: Vec<&str> = ranked.iter().flat_map(|r| r.items.iter().filter(wanted).take(few)).map(|i| i.thread.thread_id.as_str()).collect();
+        let rows = self.items.iter().filter(wanted).enumerate();
+        rows.filter(|(n, i)| *n < few || top.contains(&i.thread.thread_id.as_str())).map(|(_, i)| i).collect()
+    }
 }
 
 /// Every mailbox I can open: those with something for me first, then those
@@ -1998,5 +2010,19 @@ mod tests {
         assert_eq!(ids, ["a", "b", "quiet"]);
         let rows: Vec<_> = out.inboxes[0].items.iter().map(|i| i.thread.thread_id.as_str()).collect();
         assert_eq!(rows, ["1", "3", "9"]);
+    }
+
+    #[test]
+    fn a_short_list_still_shows_what_is_urgent() {
+        let ids = |rows: Vec<&OverviewItem>| rows.iter().map(|i| i.thread.thread_id.clone()).collect::<Vec<_>>();
+        // 9 just arrived and the server puts it first; on the screen it is last.
+        let shown = inbox("a", &["1", "2", "3", "4", "9"]);
+        let ranked = inbox("a", &["9", "1", "2", "3", "4"]);
+        assert_eq!(ids(shown.rows(None, Some(2), Some(&ranked))), ["1", "2", "9"]);
+        assert_eq!(ids(shown.rows(None, Some(2), None)), ["1", "2"]);
+        assert_eq!(ids(shown.rows(None, None, Some(&ranked))), ["1", "2", "3", "4", "9"]);
+        // The same order: nothing extra.
+        assert_eq!(ids(ranked.rows(None, Some(2), Some(&ranked))), ["9", "1"]);
+        assert!(shown.rows(Some(OverviewStatus::Mine), Some(2), Some(&ranked)).is_empty());
     }
 }

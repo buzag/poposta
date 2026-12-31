@@ -336,12 +336,14 @@ async fn email_set(s: &AppState, inbox: &InboxRow, upd: Map<String, Value>) -> A
 }
 
 /// Assigns the conversation to `user` unless someone has it: then returns who.
+/// Someone who has left the mailbox doesn't count.
 /// One statement decides, so of two people clicking at once only one gets it.
 async fn take(db: &sqlx::PgPool, inbox: Uuid, thread: &str, user: Uuid) -> ApiResult<Option<(Uuid, String)>> {
-    let done = sqlx::query(
-        "INSERT INTO assignments (inbox_id, thread_id, assignee_id, assigned_by, at) VALUES ($1, $2, $3, $3, now())
-         ON CONFLICT (inbox_id, thread_id) DO NOTHING",
-    )
+    let done = sqlx::query(&format!(
+        "INSERT INTO assignments AS a (inbox_id, thread_id, assignee_id, assigned_by, at) VALUES ($1, $2, $3, $3, now())
+         ON CONFLICT (inbox_id, thread_id) DO UPDATE SET assignee_id = $3, assigned_by = $3, at = now() WHERE NOT {}",
+        access::ASSIGNEE_IS_MEMBER
+    ))
     .bind(inbox)
     .bind(thread)
     .bind(user)

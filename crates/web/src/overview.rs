@@ -31,9 +31,10 @@ fn count(b: &OverviewInbox, f: Option<OverviewStatus>) -> i64 {
     f.map(|s| b.count(s)).unwrap_or_else(|| b.total())
 }
 
-/// The rows of a mailbox on the screen.
-fn visible(b: &OverviewInbox, f: Option<OverviewStatus>, all: bool) -> Vec<OverviewItem> {
-    b.items.iter().filter(|i| f.is_none_or(|s| i.status == s)).take(if all { usize::MAX } else { FEW }).cloned().collect()
+/// The rows of a mailbox on the screen; `latest` is the server's order.
+fn visible(b: &OverviewInbox, f: Option<OverviewStatus>, all: bool, latest: &Option<Overview>) -> Vec<OverviewItem> {
+    let ranked = latest.iter().flat_map(|o| &o.inboxes).find(|r| r.inbox_id == b.inbox_id);
+    b.rows(f, (!all).then_some(FEW), ranked).into_iter().cloned().collect()
 }
 
 /// "20m", "5h", "3d".
@@ -152,7 +153,7 @@ pub fn OverviewPage() -> impl IntoView {
         let order = shown.with(|s| {
             let boxes = s.iter().flat_map(|o| &o.inboxes);
             boxes
-                .flat_map(|b| visible(b, f, expanded.with(|e| e.contains(&b.inbox_id))))
+                .flat_map(|b| latest.with_value(|l| visible(b, f, expanded.with(|e| e.contains(&b.inbox_id)), l)))
                 .filter(|i| !i.thread.thread_id.starts_with("draft:"))
                 .map(|i| (i.thread.inbox_slug, i.thread.thread_id))
                 .collect::<Vec<_>>()
@@ -245,14 +246,14 @@ pub fn OverviewPage() -> impl IntoView {
             return None;
         }
         let all = expanded.with(|e| e.contains(&b.inbox_id));
-        let items = visible(&b, f, all);
+        let items = latest.with_value(|l| visible(&b, f, all, l));
         let counts: Vec<String> = [(b.mine, "for you"), (b.free, "nobody on it"), (b.team, "with colleagues")]
             .into_iter()
             .filter(|c| c.0 > 0)
             .map(|(n, what)| format!("{n} {what}"))
             .collect();
         let (id, slug) = (b.inbox_id.clone(), info.slug.clone());
-        let more = if !all && n as usize > FEW {
+        let more = if !all && n as usize > items.len() {
             Some(view! { <button class="ov-more" on:click=move |_| { expanded.update(|e| { e.insert(id.clone()); }); }>{format!("Show all {n}")}</button> }.into_any())
         } else if n as usize > items.len() {
             // The server sends only the longest waiting ones.
