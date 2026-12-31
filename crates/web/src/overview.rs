@@ -141,9 +141,15 @@ pub fn OverviewPage() -> impl IntoView {
         }
         load();
     });
-    // Ages go on while the page is open.
+    // Ages go on while the page is open; a failed refresh is tried again.
     Effect::new(move |_| {
-        if let Ok(h) = set_interval_with_handle(move || tick.update(|t| *t = t.wrapping_add(1)), std::time::Duration::from_secs(60)) {
+        let every_minute = move || {
+            tick.update(|t| *t = t.wrapping_add(1));
+            if error.with_untracked(|e| e.is_some()) {
+                load();
+            }
+        };
+        if let Ok(h) = set_interval_with_handle(every_minute, std::time::Duration::from_secs(60)) {
             on_cleanup(move || h.clear());
         }
     });
@@ -294,6 +300,12 @@ pub fn OverviewPage() -> impl IntoView {
                 </div>
             </div>
             <div class="ov-body">
+                {move || error.get().filter(|_| shown.with(|s| s.is_some())).map(|_| view! {
+                    <div class="notice warn" role="status">
+                        <span>"Couldn't refresh, so this may be out of date."</span>
+                        <button class="link" on:click=move |_| load()>"Try again"</button>
+                    </div>
+                })}
                 {move || {
                     let Some(o) = shown.get() else {
                         return match error.get() {

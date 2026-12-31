@@ -151,7 +151,7 @@ fn tools() -> Value {
             "description": "Conversations in a folder or label, newest first, 50 per page.",
             "inputSchema": {"type": "object", "properties": {
                 "mailbox": {"type": "string", "description": "Mailbox slug or address, or \"all\" for every mailbox"},
-                "folder": {"type": "string", "enum": ["inbox", "starred", "assigned", "sent", "drafts", "all", "spam", "trash"], "description": "Default inbox; \"all\" is All mail (archive included)"},
+                "folder": {"type": "string", "enum": ["inbox", "starred", "assigned", "sent", "drafts", "all", "spam", "trash"], "description": "Default inbox; \"assigned\" is what is assigned to you and still in the Inbox; \"all\" is All mail (archive included)"},
                 "label": {"type": "string", "description": "Label name or id instead of a folder (one mailbox only)"},
                 "unread_only": {"type": "boolean"},
                 "cursor": {"type": "string", "description": "next_cursor from the previous page"},

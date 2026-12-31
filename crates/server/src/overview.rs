@@ -15,7 +15,9 @@ use poposta_api_types::*;
 use std::collections::HashMap;
 use uuid::Uuid;
 
-/// Rows sent per mailbox and status; the counts are always complete.
+/// Rows sent per mailbox of what is free or with colleagues: the others are
+/// in Waiting for reply. What is mine is sent whole, as no list has all of
+/// it. The counts are always complete.
 const MAX_ROWS: usize = 25;
 
 /// A shared draft on a conversation.
@@ -174,13 +176,13 @@ pub async fn get(State(s): State<AppState>, user: CurrentUser) -> ApiResult<Json
         }
     }
 
-    // Count everything, then keep the longest waiting rows of each status.
+    // Count everything, then keep the longest waiting rows.
     rows.sort_by_key(|r| (r.placed.0, r.since));
     let mut counts: HashMap<(Uuid, OverviewStatus), usize> = HashMap::new();
     rows.retain(|r| {
         let n = counts.entry((r.inbox, r.placed.0)).or_default();
         *n += 1;
-        *n <= MAX_ROWS
+        r.placed.0 == OverviewStatus::Mine || *n <= MAX_ROWS
     });
 
     let threads: Vec<(Uuid, String)> = rows.iter().filter_map(|r| r.id.as_ref().ok().map(|t| (r.inbox, t.clone()))).collect();

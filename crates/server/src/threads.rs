@@ -194,8 +194,9 @@ async fn summaries(s: &AppState, user: &CurrentUser, inboxes: &[InboxRow], f: Li
         (_, Some(_)) => "t.has_label AND NOT t.all_hidden",
         (Some(Folder::Inbox), _) => "t.in_inbox",
         (Some(Folder::Starred), _) => "t.starred AND NOT t.all_hidden",
+        // Archived is done, as in the folder's count and the Overview.
         (Some(Folder::Assigned), _) => {
-            "EXISTS (SELECT 1 FROM assignments a WHERE a.inbox_id = t.inbox_id AND a.thread_id = t.thread_id AND a.assignee_id = $1)"
+            "t.in_inbox AND EXISTS (SELECT 1 FROM assignments a WHERE a.inbox_id = t.inbox_id AND a.thread_id = t.thread_id AND a.assignee_id = $1)"
         }
         (Some(Folder::Waiting), _) => crate::stats::WAITING_COND,
         (Some(Folder::Sent), _) => "t.any_sent AND NOT t.all_hidden",
@@ -375,13 +376,14 @@ pub(crate) async fn summaries_of(s: &AppState, user: &CurrentUser, inboxes: &[In
     Ok(summaries(s, user, inboxes, f).await?.threads)
 }
 
-/// Shared drafts as list rows: the newest, or just the ones named.
+/// Shared drafts as list rows: the newest 200, or all the ones named.
 pub(crate) async fn draft_summaries(s: &AppState, inboxes: &[InboxRow], only: Option<&[Uuid]>) -> ApiResult<ThreadPage> {
     let ids: Vec<Uuid> = inboxes.iter().map(|i| i.id).collect();
     let rows: Vec<(Uuid, Uuid, String, String, String, DateTime<Utc>, String, String)> = sqlx::query_as(
         "SELECT d.id, d.inbox_id, d.subject, d.body, d.to_field, d.updated_at, u.name, u.email
          FROM drafts d JOIN users u ON u.id = d.editor_id WHERE d.inbox_id = ANY($1)
-           AND ($2::uuid[] IS NULL OR d.id = ANY($2)) ORDER BY d.updated_at DESC LIMIT 200",
+           AND ($2::uuid[] IS NULL OR d.id = ANY($2)) ORDER BY d.updated_at DESC
+           LIMIT CASE WHEN $2::uuid[] IS NULL THEN 200 END",
     )
     .bind(&ids)
     .bind(only)
