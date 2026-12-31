@@ -13,6 +13,7 @@ mod activity;
 mod contacts;
 mod auth;
 mod bots;
+mod cli;
 mod config;
 mod dns;
 mod error;
@@ -89,9 +90,20 @@ fn version() -> String {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    if matches!(args.get(1).map(String::as_str), Some("--version" | "version")) {
-        println!("poposta-server {}", version());
-        return Ok(());
+    match cli::ask(args.get(1..).unwrap_or_default()) {
+        cli::Ask::Help => {
+            print!("{}", cli::HELP);
+            return Ok(());
+        }
+        cli::Ask::Version => {
+            println!("poposta-server {}", version());
+            return Ok(());
+        }
+        cli::Ask::Unknown(c) => {
+            eprintln!("poposta-server: unknown command: {c} (poposta-server --help lists them)");
+            std::process::exit(64);
+        }
+        cli::Ask::Run => {}
     }
 
     let cmd = args.get(1).map(String::as_str).unwrap_or("");

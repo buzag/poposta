@@ -67,6 +67,7 @@ Run inside the container. All are safe to repeat.
 | `poposta-server admin-key --email <admin> [--name n] [--expires-days n]` | A new admin key. **Prints the key.** |
 | `poposta-server sign-in-link [--email <email>]` | One-time browser sign-in link (15 minutes) when no admin can sign in. **Prints a secret.** |
 | `poposta-server --version` | The running version. |
+| `poposta-server --help` | Lists the commands. An unknown command is refused (exit 64). |
 
 Example: `docker exec poposta poposta-server doctor --json`.
 

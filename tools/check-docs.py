@@ -37,7 +37,7 @@ MAIN = (ROOT / "crates/server/src/main.rs").read_text()
 commands = set(re.findall(r'Some\("([a-z][a-z-]+)"\)', MAIN))
 commands |= set(re.findall(r'cmd == "([a-z-]+)"', MAIN))
 commands |= set(re.findall(r'"([a-z-]+)"', re.search(r"matches!\(cmd, ([^)]*)\)", MAIN).group(1)))
-commands |= {"--version", "version", "seed"}
+commands |= {"--version", "--help", "version", "seed"}
 setup = (ROOT / "crates/server/src/setup.rs").read_text()
 commands |= set(re.findall(r'"(stalwart-[a-z-]+)"', setup))
 
