@@ -55,7 +55,7 @@ tag the server runs:
 
 ```bash
 docker stop poposta
-docker run --rm --entrypoint tar -v poposta:/data -v /srv/backup:/backup ghcr.io/buzag/poposta:0.9 \
+docker run --rm --entrypoint tar -v poposta:/data -v /srv/backup:/backup ghcr.io/buzag/poposta:0.10 \
   --numeric-owner -czf /backup/poposta-data-$(date +%F).tar.gz -C /data .
 docker start poposta
 ```
